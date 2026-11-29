@@ -189,6 +189,7 @@ interface SettingsViewProps {
   parentVerifyToken?: string | null;
   parentVerifyTeenUid?: string | null;
   onClearParentVerify?: () => void;
+  onBackFromProfile?: () => void;
 }
 
 type SettingsSection =
@@ -336,7 +337,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClearInitialSettingsSection,
   parentVerifyToken,
   parentVerifyTeenUid,
-  onClearParentVerify
+  onClearParentVerify,
+  onBackFromProfile
 }) => {
   const {
     currentUser,
@@ -1879,19 +1881,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           onOpenUpgradePro={() => setActiveSettingsSection('pro')}
         />
 
-        {/* Back to My Profile banner when viewing another person's profile */}
+        {/* Back banner when viewing another person's profile */}
         {!isOwnProfile && (
           <div className="px-4 pt-2 flex items-center justify-between">
             <button
               type="button"
               onClick={() => {
+                if (onBackFromProfile) {
+                  onBackFromProfile();
+                  return;
+                }
                 setInternalViewedUserId(null);
                 onSelectUserProfile?.(null);
               }}
-              className="min-h-[38px] px-3 py-1.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs font-extrabold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-3.5 py-2 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs font-extrabold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
             >
               <ArrowLeft size={14} />
-              <span>{language === 'sw' ? 'Wasifu Wangu' : 'My Profile'}</span>
+              <span>
+                {onBackFromProfile
+                  ? language === 'sw'
+                    ? 'Rudi kwenye Reels'
+                    : 'Back to Reels'
+                  : language === 'sw'
+                    ? 'Wasifu Wangu'
+                    : 'My Profile'}
+              </span>
             </button>
           </div>
         )}

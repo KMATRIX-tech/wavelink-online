@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType, getCachedUserProfile } from '../firebase';
+import {
+  db,
+  handleFirestoreError,
+  OperationType,
+  getCachedUserProfile,
+  fetchUserProfileCached
+} from '../firebase';
 import {
   collection,
   query,
@@ -9,9 +15,11 @@ import {
   limit,
   getDocs,
   startAfter,
+  onSnapshot,
   QueryDocumentSnapshot,
   DocumentData,
   doc,
+  setDoc,
   updateDoc
 } from 'firebase/firestore';
 import { CreatorChallenge, Post } from '../types';
@@ -35,9 +43,10 @@ import {
 } from './InterestPickerModal';
 import {
   EXPLORE_CATEGORIES,
-  requestUploadTimeVideoTagging,
-  sanitizeVideoCaptionText
+  requestUploadTimeVideoTagging
 } from '../services/videoAiTagger';
+import { cleanCaption } from '../utils/cleanCaption';
+import { isMobileDataOrSlowConnection, useDataSaver } from '../services/dataSaverService';
 import { formatCompactNumber } from '../utils/safetyFilters';
 import {
   cloneVideoFileToMemory,
@@ -76,14 +85,25 @@ import {
   SlidersHorizontal,
   EyeOff,
   Wand2,
-  Layers
+  Layers,
+  LayoutGrid,
+  Play,
+  Pause,
+  RotateCcw,
+  UserPlus,
+  UserCheck,
+  Film
 } from 'lucide-react';
 
 interface VideosHubViewProps {
   onNavigateToFeed: () => void;
+  onExitExplore?: () => void;
   onJoinChallenge?: (challenge: CreatorChallenge) => void;
   onOpenChallengesTab?: () => void;
   onViewProfile?: (userId: string) => void;
+  onOpenProfileFromReels?: (userId: string, postId: string, index: number) => void;
+  restoreReelTarget?: { postId: string; index: number } | null;
+  onClearRestoreReelTarget?: () => void;
 }
 
 export interface OpenReelsQueueEventDetail {
@@ -93,9 +113,10 @@ export interface OpenReelsQueueEventDetail {
 
 const SOUND_PREF_STORAGE_KEY = 'wavelink_feed_video_sound_pref';
 const SOUND_PREF_EVENT = 'wavelink:video-sound-pref';
-const EXPLORE_PAGE_SIZE = 14;
+const EXPLORE_MOBILE_VIEW_PREF_KEY = 'wavelink_explore_mobile_view';
+const EXPLORE_PAGE_SIZE = 10;
 
-// Module-level in-memory session cache so returning from Reels or switching tabs costs 0 Firestore reads
+// Module-level in-memory session cache so returning from Reels or creator profile costs 0 Firestore reads
 interface ExploreSessionCacheState {
   posts: Post[];
   lastVisibleDoc: QueryDocumentSnapshot<DocumentData> | null;
@@ -118,9 +139,13 @@ let hasUserUnmutedInSession = false;
 
 function getRememberedMuted(): boolean {
   if (typeof window === 'undefined') return true;
+  if (hasUserUnmutedInSession) return false;
   try {
     const saved = localStorage.getItem(SOUND_PREF_STORAGE_KEY);
-    if (saved === 'unmuted') return false;
+    if (saved === 'unmuted') {
+      hasUserUnmutedInSession = true;
+      return false;
+    }
     if (saved === 'muted') return true;
   } catch {
     // ignore storage error
@@ -137,6 +162,53 @@ function saveRememberedMuted(muted: boolean): void {
   } catch {
     // ignore storage error
   }
+}
+
+function isMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.innerWidth < 768;
+}
+
+function getRememberedMobileExploreView(): 'reels' | 'grid' {
+  if (typeof window === 'undefined') return 'reels';
+  try {
+    const saved = localStorage.getItem(EXPLORE_MOBILE_VIEW_PREF_KEY);
+    if (saved === 'grid') return 'grid';
+  } catch {
+    // ignore
+  }
+  return 'reels';
+}
+
+function saveRememberedMobileExploreView(mode: 'reels' | 'grid'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(EXPLORE_MOBILE_VIEW_PREF_KEY, mode);
+  } catch {
+    // ignore
+  }
+}
+
+function isLiteModeOrExplicitDataSaver(): boolean {
+  if (typeof window === 'undefined') return false;
+  const htmlEl = document.documentElement;
+  if (
+    htmlEl.getAttribute('data-lite-mode') === 'true' ||
+    htmlEl.getAttribute('data-data-saver') === 'true'
+  ) {
+    return true;
+  }
+  try {
+    if (
+      localStorage.getItem('wavelink_data_saver_v1') === 'true' ||
+      localStorage.getItem('wavelink_data_saver') === 'true'
+    ) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return isMobileDataOrSlowConnection();
 }
 
 function isQuotaExceededError(err: unknown): boolean {
@@ -170,17 +242,51 @@ function inferPostCategory(post: Post): string {
   return 'Other';
 }
 
+function isLocalPost(post: Post, userCountryCode?: string): boolean {
+  if (userCountryCode && post.countryCode) {
+    if (post.countryCode.toLowerCase() === userCountryCode.toLowerCase()) return true;
+  }
+  const text = `${post.content || ''} ${post.locationTag || ''} ${(post.hashtags || []).join(' ')} ${(post.keywords || []).join(' ')}`.toLowerCase();
+  return /(tanzania|dar es salaam|arusha|zanzibar|mwanza|dodoma|kenya|nairobi|mombasa|uganda|kampala|rwanda|kigali|east africa|swahili|bongo|local)/.test(
+    text
+  );
+}
+
+function extractDisplayHashtags(post: Post, cleanedCaptionText: string): string[] {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  const pushTag = (raw: string) => {
+    const clean = raw.trim().replace(/^#+/, '');
+    if (!clean || clean.length < 2 || clean.length > 32) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    tags.push(`#${clean}`);
+  };
+  (post.hashtags || []).forEach(pushTag);
+  const inlineMatches = cleanedCaptionText.match(/#([a-zA-Z0-9_]{2,32})/g) || [];
+  inlineMatches.forEach(pushTag);
+  return tags.slice(0, 6);
+}
+
 interface ReelSlideItemProps {
   post: Post;
   isActive: boolean;
   shouldMountVideo: boolean;
   shouldPreloadNext: boolean;
+  shouldBlockAutoplay: boolean;
   isMuted: boolean;
   onToggleSound: (e: React.MouseEvent) => void;
   isLiked: boolean;
   isSaved: boolean;
   isCopied: boolean;
+  isOwnPost: boolean;
+  isFollowingAuthor: boolean;
+  onToggleFollow: (post: Post) => void;
+  onOpenAuthorProfile: (authorId: string) => void;
+  onSelectHashtag: (tag: string) => void;
   onToggleLike: (post: Post) => void;
+  onDoubleTapLike: (post: Post) => void;
   onOpenComments: (post: Post) => void;
   onShare: (post: Post) => void;
   onToggleSave: (postId: string) => void;
@@ -193,25 +299,25 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   isActive,
   shouldMountVideo,
   shouldPreloadNext,
+  shouldBlockAutoplay,
   isMuted,
   onToggleSound,
   isLiked,
   isSaved,
   isCopied,
+  isOwnPost,
+  isFollowingAuthor,
+  onToggleFollow,
+  onOpenAuthorProfile,
+  onSelectHashtag,
   onToggleLike,
+  onDoubleTapLike,
   onOpenComments,
   onShare,
   onToggleSave,
   onOpenTip,
   onReport
 }) => {
-  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(() => {
-    if (post.videoWidth && post.videoHeight && post.videoWidth > 0 && post.videoHeight > 0) {
-      return { width: post.videoWidth, height: post.videoHeight };
-    }
-    return null;
-  });
-
   const initialResolvedVideo = resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl || '');
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
     if (
@@ -228,9 +334,19 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
 
   const [isBuffering, setIsBuffering] = useState<boolean>(false);
   const [isVideoReady, setIsVideoReady] = useState<boolean>(false);
+  const [isPaused, setIsPaused] = useState<boolean>(shouldBlockAutoplay);
+  const [hasEnded, setHasEnded] = useState<boolean>(false);
+  const [progressPct, setProgressPct] = useState<number>(0);
+  const [captionExpanded, setCaptionExpanded] = useState<boolean>(false);
+  const [tapFlash, setTapFlash] = useState<{ key: number; mode: 'play' | 'pause' } | null>(null);
+  const [heartBursts, setHeartBursts] = useState<Array<{ id: number; x: number; y: number }>>([]);
+  const [userInitiatedPlay, setUserInitiatedPlay] = useState<boolean>(false);
+
   const mainVideoRef = useRef<HTMLVideoElement | null>(null);
   const bgBlurVideoRef = useRef<HTMLVideoElement | null>(null);
   const userPausedRef = useRef<boolean>(false);
+  const lastTapTimeRef = useRef<number>(0);
+  const singleTapTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!shouldMountVideo) return;
@@ -265,6 +381,14 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     }
   }, [isMuted]);
 
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+      }
+    };
+  }, []);
+
   const pauseReel = useCallback(() => {
     if (mainVideoRef.current && !mainVideoRef.current.paused) {
       mainVideoRef.current.pause();
@@ -273,6 +397,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
       bgBlurVideoRef.current.pause();
     }
     setIsBuffering(false);
+    setIsPaused(true);
   }, []);
 
   const playReel = useCallback(() => {
@@ -281,12 +406,14 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
 
     const wantUnmuted = !isMuted && hasUserUnmutedInSession;
     vid.muted = !wantUnmuted;
+    setHasEnded(false);
 
     const playPromise = vid.play();
     if (playPromise !== undefined) {
       playPromise
         .then(() => {
           setIsBuffering(false);
+          setIsPaused(false);
           if (bgBlurVideoRef.current) {
             bgBlurVideoRef.current.currentTime = vid.currentTime;
             bgBlurVideoRef.current.play().catch(() => {});
@@ -299,12 +426,14 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               .play()
               .then(() => {
                 setIsBuffering(false);
+                setIsPaused(false);
                 if (bgBlurVideoRef.current) {
                   bgBlurVideoRef.current.play().catch(() => {});
                 }
               })
               .catch(() => {
                 setIsBuffering(false);
+                setIsPaused(true);
               });
           }
         });
@@ -318,11 +447,19 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     }
 
     if (isActive) {
+      if (shouldBlockAutoplay && !userInitiatedPlay) {
+        pauseReel();
+        return;
+      }
       if (!userPausedRef.current) {
         playReel();
       }
     } else {
       userPausedRef.current = false;
+      setUserInitiatedPlay(false);
+      setCaptionExpanded(false);
+      setHasEnded(false);
+      setProgressPct(0);
       pauseReel();
       if (mainVideoRef.current) {
         try {
@@ -330,58 +467,142 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
         } catch {}
       }
     }
-  }, [isActive, shouldMountVideo, resolvedSrc, playReel, pauseReel]);
+  }, [isActive, shouldMountVideo, resolvedSrc, shouldBlockAutoplay, userInitiatedPlay, playReel, pauseReel]);
 
-  const handleTapVideo = (e: React.MouseEvent) => {
+  const showTapIndicator = (mode: 'play' | 'pause') => {
+    const key = Date.now();
+    setTapFlash({ key, mode });
+    window.setTimeout(() => {
+      setTapFlash((prev) => (prev && prev.key === key ? null : prev));
+    }, 660);
+  };
+
+  const triggerHeartBurst = (clientX: number, clientY: number, containerEl: HTMLElement) => {
+    const rect = containerEl.getBoundingClientRect();
+    const x = Math.max(48, Math.min(rect.width - 48, clientX - rect.left));
+    const y = Math.max(80, Math.min(rect.height - 120, clientY - rect.top));
+    const id = Date.now() + Math.random();
+    setHeartBursts((prev) => [...prev.slice(-3), { id, x, y }]);
+    window.setTimeout(() => {
+      setHeartBursts((prev) => prev.filter((h) => h.id !== id));
+    }, 800);
+  };
+
+  const handleReplay = (e: React.MouseEvent) => {
     e.stopPropagation();
     const vid = mainVideoRef.current;
     if (!vid) return;
+    try {
+      vid.currentTime = 0;
+    } catch {}
+    userPausedRef.current = false;
+    setUserInitiatedPlay(true);
+    setHasEnded(false);
+    setProgressPct(0);
+    playReel();
+    showTapIndicator('play');
+  };
 
-    if (vid.paused) {
-      userPausedRef.current = false;
-      playReel();
-    } else {
-      userPausedRef.current = true;
-      pauseReel();
+  const handleVideoSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const now = Date.now();
+    const elapsed = now - lastTapTimeRef.current;
+    const containerEl = e.currentTarget;
+    const tapX = e.clientX;
+    const tapY = e.clientY;
+
+    if (elapsed > 0 && elapsed < 270) {
+      // Double tap -> Like with big heart burst (cancel pending single tap)
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      lastTapTimeRef.current = 0;
+      triggerHeartBurst(tapX, tapY, containerEl);
+      onDoubleTapLike(post);
+      return;
     }
+
+    lastTapTimeRef.current = now;
+    if (singleTapTimerRef.current !== null) {
+      window.clearTimeout(singleTapTimerRef.current);
+    }
+
+    singleTapTimerRef.current = window.setTimeout(() => {
+      singleTapTimerRef.current = null;
+      const vid = mainVideoRef.current;
+      if (!vid) return;
+
+      if (vid.paused) {
+        userPausedRef.current = false;
+        setUserInitiatedPlay(true);
+        if (hasEnded) {
+          try {
+            vid.currentTime = 0;
+          } catch {}
+        }
+        playReel();
+        showTapIndicator('play');
+      } else {
+        userPausedRef.current = true;
+        pauseReel();
+        showTapIndicator('pause');
+      }
+    }, 240);
   };
 
   const handleLoadedMetadata = () => {
-    const vid = mainVideoRef.current;
-    if (!vid) return;
-    if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-      setNaturalSize({ width: vid.videoWidth, height: vid.videoHeight });
-    }
     setIsVideoReady(true);
     setIsBuffering(false);
-    if (isActive && !userPausedRef.current) {
+    if (isActive && !userPausedRef.current && (!shouldBlockAutoplay || userInitiatedPlay)) {
       playReel();
     }
   };
 
-  const sharpImageUrl = post.imageUrl || post.thumbnailUrl || undefined;
-  const preloadMode = isActive || shouldPreloadNext ? 'auto' : 'metadata';
-  const cleanCaption = sanitizeVideoCaptionText(post.content);
+  const posterUrl = resolveMediaDisplayUrl(
+    post.thumbnailUrl || post.thumbUrl || post.imageUrl || ''
+  ) || undefined;
+  // Preload ONLY the next video; active/previous stay metadata until played
+  const preloadMode: 'auto' | 'metadata' = shouldPreloadNext ? 'auto' : 'metadata';
+  const cleanedCaptionText = useMemo(
+    () => cleanCaption(post.content || post.text || ''),
+    [post.content, post.text]
+  );
+  const displayHashtags = useMemo(
+    () => extractDisplayHashtags(post, cleanedCaptionText),
+    [post, cleanedCaptionText]
+  );
+  // Strip inline hashtags if we render them as clean clickable pills when caption is purely hashtags, else keep inline text cleanly
+  const hasExpandableCaption =
+    cleanedCaptionText.length > 86 || cleanedCaptionText.includes('\n');
 
-  const mediaConstrainStyle: React.CSSProperties | undefined = naturalSize
-    ? {
-        maxWidth: `min(100%, ${naturalSize.width}px)`,
-        maxHeight: `min(100%, ${naturalSize.height}px)`
-      }
-    : undefined;
+  const cachedAuthor = post.authorId ? getCachedUserProfile(post.authorId) : null;
+  const authorDisplayName = cachedAuthor?.displayName || post.authorName || 'Waver';
+  const authorDisplayPhoto = resolveMediaDisplayUrl(
+    cachedAuthor?.photoURL ||
+      post.authorPhotoURL ||
+      post.authorPhoto ||
+      `https://api.dicebear.com/7.x/shapes/svg?seed=${post.authorId}`
+  );
+  const authorDisplayEmail = cachedAuthor?.email || post.authorEmail || '';
+
+  const showTapToPlayDataSaver =
+    isActive && shouldBlockAutoplay && !userInitiatedPlay && isPaused;
 
   return (
     <div
-      onClick={handleTapVideo}
+      onClick={handleVideoSurfaceClick}
       className="relative w-full h-full bg-[#0C0A09] overflow-hidden flex items-center justify-center cursor-pointer select-none"
     >
-      {!isVideoReady && !sharpImageUrl && (
+      {/* Loading skeleton shimmer before poster/video renders */}
+      {!isVideoReady && (
         <div
           aria-hidden="true"
-          className="absolute inset-0 z-[1] bg-gradient-to-b from-stone-900 via-stone-800 to-stone-950 animate-pulse pointer-events-none"
+          className="absolute inset-0 z-[1] bg-gradient-to-b from-stone-900 via-stone-800/95 to-stone-950 animate-pulse pointer-events-none"
         />
       )}
 
+      {/* Subtle top buffering shimmer bar */}
       {isBuffering && isActive && (
         <div
           aria-hidden="true"
@@ -391,26 +612,33 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
         </div>
       )}
 
+      {/* Blurred ambient backdrop strictly on desktop/tablet (>= 768px) where center pillar is framed */}
       {shouldMountVideo && resolvedSrc ? (
-        <div aria-hidden="true" className="absolute inset-0 z-[1] overflow-hidden pointer-events-none">
+        <div
+          aria-hidden="true"
+          className="hidden md:block absolute inset-0 z-[1] overflow-hidden pointer-events-none"
+        >
           <video
             ref={bgBlurVideoRef}
             src={resolvedSrc}
-            poster={sharpImageUrl}
+            poster={posterUrl}
             muted
             playsInline
             webkit-playsinline="true"
             loop
-            preload={preloadMode}
+            preload="metadata"
             className="w-full h-full object-cover scale-110 blur-2xl opacity-65 brightness-50"
           />
           <div className="absolute inset-0 bg-black/35" />
         </div>
       ) : (
-        sharpImageUrl && (
-          <div aria-hidden="true" className="absolute inset-0 z-[1] overflow-hidden pointer-events-none">
+        posterUrl && (
+          <div
+            aria-hidden="true"
+            className="hidden md:block absolute inset-0 z-[1] overflow-hidden pointer-events-none"
+          >
             <img
-              src={sharpImageUrl}
+              src={posterUrl}
               alt=""
               className="w-full h-full object-cover scale-110 blur-2xl opacity-65 brightness-50"
             />
@@ -419,29 +647,25 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
         )
       )}
 
+      {/* Main Video Stage: full-bleed 100dvh object-cover on mobile (<768px), clean theater frame on desktop */}
       <div className="relative z-10 w-full h-full flex items-center justify-center">
-        <div className="relative w-full sm:w-[456px] sm:min-w-[420px] sm:max-w-[480px] h-full flex items-center justify-center overflow-hidden sm:shadow-[0_0_48px_rgba(0,0,0,0.55)]">
-          {sharpImageUrl && (!shouldMountVideo || !isVideoReady || !resolvedSrc) && (
+        <div className="relative w-full md:w-[456px] md:min-w-[420px] md:max-w-[480px] h-full flex items-center justify-center overflow-hidden md:shadow-[0_0_48px_rgba(0,0,0,0.55)]">
+          {/* Poster thumbnail shown while video loads or when Data Saver blocks autoplay */}
+          {posterUrl && (!shouldMountVideo || !isVideoReady || !resolvedSrc || showTapToPlayDataSaver) && (
             <img
-              src={sharpImageUrl}
-              alt={cleanCaption || 'Reel preview'}
+              src={posterUrl}
+              alt={cleanedCaptionText || 'Video preview'}
               decoding="async"
-              onLoad={(e) => {
-                const img = e.currentTarget;
-                if (img.naturalWidth > 0 && img.naturalHeight > 0 && !naturalSize) {
-                  setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
-                }
-              }}
-              style={mediaConstrainStyle}
-              className="relative z-[2] w-full h-full object-contain pointer-events-none"
+              className="absolute inset-0 z-[2] w-full h-full object-cover md:object-contain pointer-events-none"
             />
           )}
 
+          {/* Video element mounted ONLY for current, previous, and next slides */}
           {shouldMountVideo && resolvedSrc && (
             <video
               ref={mainVideoRef}
               src={resolvedSrc}
-              poster={sharpImageUrl}
+              poster={posterUrl}
               playsInline
               webkit-playsinline="true"
               loop
@@ -456,82 +680,249 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               onPlaying={() => {
                 setIsVideoReady(true);
                 setIsBuffering(false);
+                setIsPaused(false);
+                setHasEnded(false);
+              }}
+              onPause={() => setIsPaused(true)}
+              onEnded={() => {
+                setHasEnded(true);
+                setIsPaused(true);
               }}
               onTimeUpdate={() => {
+                const vid = mainVideoRef.current;
+                if (!vid) return;
+                if (vid.duration && Number.isFinite(vid.duration) && vid.duration > 0) {
+                  setProgressPct(Math.min(100, (vid.currentTime / vid.duration) * 100));
+                }
                 if (
                   bgBlurVideoRef.current &&
-                  mainVideoRef.current &&
-                  Math.abs(bgBlurVideoRef.current.currentTime - mainVideoRef.current.currentTime) > 0.4
+                  Math.abs(bgBlurVideoRef.current.currentTime - vid.currentTime) > 0.4
                 ) {
-                  bgBlurVideoRef.current.currentTime = mainVideoRef.current.currentTime;
+                  bgBlurVideoRef.current.currentTime = vid.currentTime;
                 }
               }}
-              style={mediaConstrainStyle}
-              className="relative z-[2] w-full h-full object-contain pointer-events-none"
+              className="relative z-[2] w-full h-full object-cover md:object-contain pointer-events-none"
             />
           )}
 
+          {/* Soft Dark Top Gradient for legibility over bright videos */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-0 top-0 h-44 z-[9] bg-gradient-to-b from-black/75 via-black/35 to-transparent pointer-events-none"
+          />
+
+          {/* Soft Dark Bottom Gradient for caption & buttons legibility over bright videos */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-0 bottom-0 h-64 z-[9] bg-gradient-to-t from-black/88 via-black/48 to-transparent pointer-events-none"
+          />
+
+          {/* Double-Tap Heart Burst Overlay */}
+          {heartBursts.map((burst) => (
+            <div
+              key={burst.id}
+              aria-hidden="true"
+              style={{ left: `${burst.x}px`, top: `${burst.y}px` }}
+              className="wavelink-reel-heart-burst absolute z-30 pointer-events-none drop-shadow-[0_6px_22px_rgba(244,63,94,0.65)]"
+            >
+              <Heart size={88} className="text-[#F43F5E] fill-[#F43F5E]" />
+            </div>
+          ))}
+
+          {/* Single-Tap Brief Play/Pause Icon Flash */}
+          {tapFlash && (
+            <div
+              key={tapFlash.key}
+              aria-hidden="true"
+              className="wavelink-reel-tap-indicator absolute inset-0 z-25 flex items-center justify-center pointer-events-none"
+            >
+              <div className="w-16 h-16 rounded-full bg-black/55 backdrop-blur-md border border-white/25 text-white flex items-center justify-center shadow-2xl">
+                {tapFlash.mode === 'pause' ? (
+                  <Pause size={30} className="fill-white" />
+                ) : (
+                  <Play size={30} className="fill-white ml-0.5" />
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tap-to-Play Overlay when Lite Mode / Data Saver blocks autoplay OR when user paused/ended */}
+          {(showTapToPlayDataSaver || hasEnded || (isPaused && isActive && userPausedRef.current)) && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 pointer-events-none">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (hasEnded) {
+                    handleReplay(e);
+                  } else {
+                    userPausedRef.current = false;
+                    setUserInitiatedPlay(true);
+                    playReel();
+                    showTapIndicator('play');
+                  }
+                }}
+                aria-label={hasEnded ? 'Replay video' : 'Play video'}
+                className="pointer-events-auto min-w-[60px] min-h-[60px] w-16 h-16 rounded-full bg-black/55 hover:bg-black/70 backdrop-blur-md border border-white/30 text-white flex items-center justify-center shadow-2xl transition active:scale-95 cursor-pointer"
+              >
+                {hasEnded ? (
+                  <RotateCcw size={26} />
+                ) : (
+                  <Play size={28} className="fill-white ml-1" />
+                )}
+              </button>
+              {showTapToPlayDataSaver && (
+                <span className="px-3 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-[11px] font-bold text-white/95 shadow-md">
+                  Data Saver • Tap to play
+                </span>
+              )}
+              {!showTapToPlayDataSaver && !hasEnded && progressPct > 4 && (
+                <button
+                  type="button"
+                  onClick={handleReplay}
+                  className="pointer-events-auto min-h-[38px] px-3.5 py-1.5 rounded-full bg-black/60 hover:bg-black/75 backdrop-blur-md border border-white/25 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-md transition active:scale-95 cursor-pointer"
+                >
+                  <RotateCcw size={13} />
+                  <span>Replay</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Top-Left Creator Pill (Avatar, Name, Follow Button) with safe-area padding */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              top: 'calc(max(0.5rem, env(safe-area-inset-top, 0px)) + 3.6rem)',
+              left: 'max(0.75rem, env(safe-area-inset-left, 0px))'
+            }}
+            className="absolute right-16 z-20 flex items-center gap-2 pointer-events-none"
+          >
+            <div className="inline-flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/20 shadow-lg max-w-full pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => onOpenAuthorProfile(post.authorId)}
+                className="flex items-center gap-2 min-w-0 min-h-[36px] text-left cursor-pointer group"
+                aria-label={`View ${authorDisplayName}'s profile`}
+              >
+                <Avatar
+                  uid={post.authorId}
+                  src={authorDisplayPhoto}
+                  alt={authorDisplayName}
+                  fallbackName={authorDisplayName}
+                  size={34}
+                  showStatus={false}
+                  ringClassName="ring-1.5 ring-white/85 bg-stone-800 shrink-0"
+                />
+                <div className="min-w-0 pr-0.5">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="font-extrabold text-xs sm:text-sm text-white truncate max-w-[125px] sm:max-w-[175px] group-hover:underline">
+                      {authorDisplayName}
+                    </span>
+                    <CrystalBadge email={authorDisplayEmail} name="" size="sm" />
+                    {post.aiGenerated && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-white/15 text-white/90 text-[9px] font-bold uppercase tracking-wider inline-flex items-center gap-0.5 shrink-0">
+                        <Sparkles size={8} />
+                        <span>AI</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </button>
+
+              {!isOwnPost && (
+                <button
+                  type="button"
+                  onClick={() => onToggleFollow(post)}
+                  aria-label={
+                    isFollowingAuthor
+                      ? `Unfollow ${authorDisplayName}`
+                      : `Follow ${authorDisplayName}`
+                  }
+                  className={`min-h-[32px] px-3 py-1 rounded-full text-[11px] font-extrabold flex items-center gap-1 transition active:scale-95 cursor-pointer shrink-0 ${
+                    isFollowingAuthor
+                      ? 'bg-white/20 text-white border border-white/30'
+                      : 'bg-[#2563EB] hover:bg-blue-600 text-white shadow-xs'
+                  }`}
+                >
+                  {isFollowingAuthor ? (
+                    <>
+                      <UserCheck size={12} />
+                      <span>Following</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus size={12} />
+                      <span>Follow</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Top-Right Mute/Unmute Round Glass Button (symmetrical with Creator Pill, >= 44px tap target) */}
           <button
             type="button"
             onClick={onToggleSound}
-            aria-label={isMuted ? 'Unmute reel' : 'Mute reel'}
+            aria-label={isMuted ? 'Unmute video' : 'Mute video'}
             title={isMuted ? 'Unmute' : 'Mute'}
-            className="absolute top-16 right-3.5 sm:right-4 z-25 min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer"
+            style={{
+              top: 'calc(max(0.5rem, env(safe-area-inset-top, 0px)) + 3.6rem)',
+              right: 'max(0.75rem, env(safe-area-inset-right, 0px))'
+            }}
+            className="absolute z-20 min-w-[44px] min-h-[44px] rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shadow-lg transition active:scale-95 cursor-pointer"
           >
-            <span className="w-9 h-9 rounded-2xl bg-black/50 hover:bg-black/70 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shadow-md transition active:scale-95">
-              {isMuted ? <VolumeX size={16} /> : <Volume2 size={16} className="text-[#10B981]" />}
-            </span>
+            {isMuted ? <VolumeX size={18} /> : <Volume2 size={18} className="text-[#10B981]" />}
           </button>
 
-          <div
-            aria-hidden="true"
-            className="absolute inset-x-0 bottom-0 h-64 z-10 bg-gradient-to-t from-black/90 via-black/50 to-transparent pointer-events-none"
-          />
-
+          {/* Bottom-Left Clean Caption & Clickable Hashtags (2 lines with "more" expand, safe-area padded) */}
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute left-3.5 sm:left-4 right-20 sm:right-4 bottom-4 sm:bottom-6 z-20 flex flex-col gap-2 text-white pointer-events-auto"
+            style={{
+              left: 'max(0.875rem, env(safe-area-inset-left, 0px))',
+              bottom: 'calc(max(1rem, env(safe-area-inset-bottom, 0px)) + 0.5rem)'
+            }}
+            className="absolute right-[4.75rem] md:right-4 z-20 flex flex-col gap-2 text-white pointer-events-auto max-w-[calc(100%-5.75rem)] md:max-w-[calc(100%-2rem)]"
           >
-            <div className="flex items-center gap-2.5">
-              <Avatar
-                uid={post.authorId}
-                src={
-                  post.authorPhotoURL ||
-                  `https://api.dicebear.com/7.x/shapes/svg?seed=${post.authorId}`
-                }
-                alt={post.authorName}
-                fallbackName={post.authorName}
-                size={40}
-                showStatus={true}
-                ringClassName="ring-2 ring-white/85 shadow-md bg-stone-800"
-              />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-extrabold text-sm sm:text-base text-white drop-shadow-xs truncate">
-                    {post.authorName}
-                  </span>
-                  <CrystalBadge email={post.authorEmail} name="" size="sm" />
-                  {post.aiGenerated && (
-                    <span className="px-1.5 py-0.5 rounded-md bg-white/15 text-white/90 text-[9px] font-bold uppercase tracking-wider flex items-center gap-0.5">
-                      <Sparkles size={9} />
-                      <span>AI</span>
-                    </span>
-                  )}
-                </div>
-                <span className="text-[11px] font-mono text-white/80 block truncate">
-                  {post.authorUsername || '@waver'}
-                </span>
+            {cleanedCaptionText && (
+              <div className="space-y-1">
+                <p
+                  className={`text-[13px] sm:text-sm text-white/95 leading-snug break-words drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] ${
+                    captionExpanded ? 'max-h-40 overflow-y-auto pr-1' : 'line-clamp-2'
+                  }`}
+                >
+                  {cleanedCaptionText}
+                </p>
+                {hasExpandableCaption && (
+                  <button
+                    type="button"
+                    onClick={() => setCaptionExpanded((prev) => !prev)}
+                    className="text-xs font-extrabold text-white/85 hover:text-white underline-offset-2 hover:underline cursor-pointer"
+                  >
+                    {captionExpanded ? 'less' : 'more'}
+                  </button>
+                )}
               </div>
-            </div>
+            )}
 
-            {cleanCaption && (
-              <p className="text-xs sm:text-sm text-white/95 leading-snug line-clamp-3 break-words drop-shadow-xs">
-                {cleanCaption}
-              </p>
+            {displayHashtags.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {displayHashtags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => onSelectHashtag(tag)}
+                    className="px-2 py-0.5 rounded-full bg-black/40 hover:bg-black/65 backdrop-blur-xs border border-white/15 text-[11px] font-bold text-sky-300 transition active:scale-95 cursor-pointer"
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
             )}
 
             {post.songTitle && (
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/90 truncate max-w-xs">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/90 truncate max-w-full drop-shadow-xs">
                 <Music size={12} className="text-[#10B981] shrink-0" />
                 <span className="truncate">
                   {post.songTitle}
@@ -540,28 +931,45 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               </div>
             )}
           </div>
+
+          {/* Thin Progress Line pinned to the bottom edge */}
+          <div
+            aria-hidden="true"
+            style={{ bottom: 'env(safe-area-inset-bottom, 0px)' }}
+            className="absolute inset-x-0 z-25 h-[3px] bg-white/20 pointer-events-none"
+          >
+            <div
+              className="h-full bg-white/95 transition-[width] duration-150 ease-linear"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
         </div>
 
+        {/* Right-Side Column of Round Glass Action Buttons (Like, Comment, Share, Save, Tip + Report) */}
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute right-3 bottom-4 sm:static sm:ml-3.5 sm:self-end sm:mb-6 z-20 flex flex-col items-center gap-3 pointer-events-auto"
+          style={{
+            right: 'max(0.625rem, env(safe-area-inset-right, 0px))',
+            bottom: 'calc(max(1rem, env(safe-area-inset-bottom, 0px)) + 0.5rem)'
+          }}
+          className="absolute md:static md:ml-3.5 md:self-end md:mb-6 z-20 flex flex-col items-center gap-3 pointer-events-auto"
         >
           <button
             type="button"
             onClick={() => onToggleLike(post)}
-            aria-label="Like reel"
-            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px]"
+            aria-label={isLiked ? 'Unlike video' : 'Like video'}
+            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px] min-h-[44px]"
           >
             <span
-              className={`w-11 h-11 rounded-2xl flex items-center justify-center border transition active:scale-90 shadow-md ${
+              className={`w-11 h-11 rounded-full flex items-center justify-center border transition active:scale-90 shadow-lg ${
                 isLiked
-                  ? 'bg-[#F43F5E] border-[#F43F5E] text-white shadow-[#F43F5E]/30'
+                  ? 'bg-[#F43F5E] border-[#F43F5E] text-white shadow-[#F43F5E]/35'
                   : 'bg-black/45 hover:bg-black/65 backdrop-blur-md border-white/25 text-white'
               }`}
             >
-              <Heart size={20} className={isLiked ? 'fill-white' : ''} />
+              <Heart size={21} className={isLiked ? 'fill-white' : ''} />
             </span>
-            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-xs">
+            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
               {formatCompactNumber(post.likesCount || 0)}
             </span>
           </button>
@@ -570,12 +978,12 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             type="button"
             onClick={() => onOpenComments(post)}
             aria-label="Open comments"
-            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px]"
+            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px] min-h-[44px]"
           >
-            <span className="w-11 h-11 rounded-2xl bg-black/45 hover:bg-[#2563EB] backdrop-blur-md border border-white/25 text-white flex items-center justify-center transition active:scale-90 shadow-md">
+            <span className="w-11 h-11 rounded-full bg-black/45 hover:bg-[#2563EB] backdrop-blur-md border border-white/25 text-white flex items-center justify-center transition active:scale-90 shadow-lg">
               <MessageCircle size={20} />
             </span>
-            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-xs">
+            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
               {formatCompactNumber(post.commentsCount || 0)}
             </span>
           </button>
@@ -583,11 +991,11 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
           <button
             type="button"
             onClick={() => onShare(post)}
-            aria-label="Share reel"
-            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px]"
+            aria-label="Share video"
+            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px] min-h-[44px]"
           >
             <span
-              className={`w-11 h-11 rounded-2xl flex items-center justify-center border transition active:scale-90 shadow-md ${
+              className={`w-11 h-11 rounded-full flex items-center justify-center border transition active:scale-90 shadow-lg ${
                 isCopied
                   ? 'bg-[#10B981] border-[#10B981] text-white'
                   : 'bg-black/45 hover:bg-[#0284C7] backdrop-blur-md border-white/25 text-white'
@@ -595,7 +1003,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             >
               {isCopied ? <Check size={19} /> : <Share2 size={19} />}
             </span>
-            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-xs">
+            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
               {isCopied ? 'Shared' : post.sharesCount ? formatCompactNumber(post.sharesCount) : 'Share'}
             </span>
           </button>
@@ -603,19 +1011,19 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
           <button
             type="button"
             onClick={() => onToggleSave(post.id)}
-            aria-label={isSaved ? 'Remove from saved' : 'Save reel'}
-            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px]"
+            aria-label={isSaved ? 'Remove from saved' : 'Save video'}
+            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px] min-h-[44px]"
           >
             <span
-              className={`w-11 h-11 rounded-2xl flex items-center justify-center border transition active:scale-90 shadow-md ${
+              className={`w-11 h-11 rounded-full flex items-center justify-center border transition active:scale-90 shadow-lg ${
                 isSaved
-                  ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-[#2563EB]/30'
+                  ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-[#2563EB]/35'
                   : 'bg-black/45 hover:bg-black/65 backdrop-blur-md border-white/25 text-white'
               }`}
             >
               <Bookmark size={19} className={isSaved ? 'fill-white' : ''} />
             </span>
-            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-xs">
+            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
               {formatCompactNumber(post.savesCount || 0)}
             </span>
           </button>
@@ -623,25 +1031,26 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
           <button
             type="button"
             onClick={() => onOpenTip(post)}
-            aria-label={`Tip ${post.authorName}`}
-            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px]"
+            aria-label={`Tip ${authorDisplayName}`}
+            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px] min-h-[44px]"
           >
-            <span className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-[#0D9488] to-[#2563EB] hover:opacity-95 border border-white/35 text-white flex items-center justify-center transition active:scale-90 shadow-md shadow-[#0D9488]/30">
+            <span className="w-11 h-11 rounded-full bg-gradient-to-tr from-[#0D9488] to-[#2563EB] hover:opacity-95 border border-white/35 text-white flex items-center justify-center transition active:scale-90 shadow-lg shadow-[#0D9488]/30">
               <HandCoins size={19} />
             </span>
-            <span className="text-[10px] font-extrabold text-white drop-shadow-xs">Tip</span>
+            <span className="text-[10px] font-extrabold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
+              Tip
+            </span>
           </button>
 
           <button
             type="button"
             onClick={() => onReport(post)}
-            aria-label="Report reel"
-            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px]"
+            aria-label="Report video"
+            className="flex flex-col items-center gap-0.5 group cursor-pointer min-w-[44px] min-h-[44px]"
           >
-            <span className="w-10 h-10 rounded-2xl bg-black/45 hover:bg-rose-600/80 backdrop-blur-md border border-white/25 text-white/85 hover:text-white flex items-center justify-center transition active:scale-90 shadow-md">
-              <Flag size={16} />
+            <span className="w-10 h-10 rounded-full bg-black/40 hover:bg-rose-600/80 backdrop-blur-md border border-white/20 text-white/85 hover:text-white flex items-center justify-center transition active:scale-90 shadow-md">
+              <Flag size={15} />
             </span>
-            <span className="text-[10px] font-bold text-white/85 drop-shadow-xs">Report</span>
           </button>
         </div>
       </div>
@@ -651,9 +1060,13 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
 
 export const VideosHubView: React.FC<VideosHubViewProps> = ({
   onNavigateToFeed,
+  onExitExplore,
   onJoinChallenge,
   onOpenChallengesTab,
-  onViewProfile
+  onViewProfile,
+  onOpenProfileFromReels,
+  restoreReelTarget,
+  onClearRestoreReelTarget
 }) => {
   const {
     currentUser,
@@ -669,6 +1082,11 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   const maxVideoSeconds = getMaxVideoDurationSeconds(isProTier);
   const { jobs: videoUploadJobs } = useVideoUploadQueue();
   const activeOrFailedVideoJobs = videoUploadJobs.filter((j) => j.status !== 'completed');
+  const dataSaverState = useDataSaver();
+  const shouldBlockReelAutoplay = useMemo(
+    () => isLiteModeOrExplicitDataSaver() || dataSaverState.isMobileData,
+    [dataSaverState.enabled, dataSaverState.isMobileData]
+  );
 
   // Active Weekly Challenge banner (uses shared 5-min memory/localStorage cache — 0 extra reads)
   const [activeExploreChallenge, setActiveExploreChallenge] = useState<CreatorChallenge | null>(null);
@@ -688,10 +1106,34 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   }, []);
 
   // Explore vs Full-Screen Reels Player state
-  const [viewMode, setViewMode] = useState<'explore' | 'reels'>('explore');
+  // On mobile (<768px), open straight into Full-Screen Reels unless user explicitly chose Grid view (remembered in localStorage)
+  // On desktop (>=768px), keep Explore Grid layout unchanged as default
+  const [viewMode, setViewMode] = useState<'explore' | 'reels'>(() => {
+    if (restoreReelTarget) return 'reels';
+    if (isMobileViewport() && getRememberedMobileExploreView() !== 'grid') {
+      return 'reels';
+    }
+    return 'explore';
+  });
+  const reelsEntryOriginRef = useRef<'explore-tab' | 'grid'>(
+    restoreReelTarget || (isMobileViewport() && getRememberedMobileExploreView() !== 'grid')
+      ? 'explore-tab'
+      : 'grid'
+  );
   const [reelsQueue, setReelsQueue] = useState<Post[]>([]);
-  const [activeIndex, setActiveIndex] = useState<number>(0);
+  const [activeIndex, setActiveIndex] = useState<number>(() =>
+    restoreReelTarget ? Math.max(0, restoreReelTarget.index) : 0
+  );
   const savedScrollYRef = useRef<number>(exploreSessionCache.scrollY);
+  const [isSearchOpenInReels, setIsSearchOpenInReels] = useState<boolean>(false);
+  const [followedIds, setFollowedIds] = useState<string[]>(() => userProfile?.followingIds || []);
+  const [, setAuthorCacheTick] = useState<number>(0);
+
+  useEffect(() => {
+    if (userProfile?.followingIds) {
+      setFollowedIds(userProfile.followingIds);
+    }
+  }, [userProfile?.followingIds]);
 
   // Explore Posts state (seeded from in-memory session cache for 0 extra Firestore reads)
   const [explorePosts, setExplorePosts] = useState<Post[]>(() => exploreSessionCache.posts);
@@ -771,6 +1213,12 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   const videoInputRef = useRef<HTMLInputElement>(null);
   const pagerRef = useRef<HTMLDivElement | null>(null);
   const slideRefs = useRef<Map<number, HTMLElement>>(new Map());
+  const autoVideoTopUpCountRef = useRef<number>(0);
+  const ignoreNextPopstateRef = useRef<boolean>(false);
+  const prevSheetOpenInReelsRef = useRef<boolean>(false);
+  const pendingScrollRestoreIdxRef = useRef<number | null>(
+    restoreReelTarget ? Math.max(0, restoreReelTarget.index) : null
+  );
 
   // Prompt user to choose interests on first visit to Explore
   useEffect(() => {
@@ -895,7 +1343,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
   // Targeted 1-page query when a user taps a specific category chip (cached per session so each chip queries at most once)
   useEffect(() => {
-    if (selectedCategory === 'All') return;
+    if (selectedCategory === 'All' || selectedCategory === 'Local') return;
     if (exploreSessionCache.fetchedCategories.has(selectedCategory)) return;
 
     const runCategoryQuery = async () => {
@@ -974,9 +1422,12 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       );
       savedScrollYRef.current = window.scrollY;
       exploreSessionCache.scrollY = window.scrollY;
+      reelsEntryOriginRef.current = 'grid';
+      externalQueueOverrideRef.current = true;
       setActiveHoverPostId(null);
       setReelsQueue(queue);
       setActiveIndex(idx);
+      pendingScrollRestoreIdxRef.current = idx;
       setViewMode('reels');
     };
 
@@ -1040,7 +1491,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         const postCategory = inferPostCategory(post).toLowerCase();
         const postKeywords = (post.keywords || []).map((k) => k.toLowerCase());
         const postHashtags = (post.hashtags || []).map((h) => h.toLowerCase());
-        const cleanText = sanitizeVideoCaptionText(post.content).toLowerCase();
+        const cleanText = cleanCaption(post.content || post.text).toLowerCase();
         const creatorText = `${post.authorName || ''} ${post.authorUsername || ''}`.toLowerCase();
 
         return searchTokens.every(
@@ -1054,6 +1505,9 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       }
 
       // When a specific category chip is selected, show ONLY posts in that category
+      if (selectedCategory === 'Local') {
+        return isLocalPost(post, userProfile?.countryCode);
+      }
       if (selectedCategory !== 'All') {
         const postCat = inferPostCategory(post);
         return postCat.toLowerCase() === selectedCategory.toLowerCase();
@@ -1063,41 +1517,55 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     });
 
     // When on "All" ("Made for you") with no active search query, rank posts matching user's interests
-    // mixed with trending posts (~30%) for variety
-    if (selectedCategory === 'All' && searchTokens.length === 0 && userInterestCategories.length > 0) {
-      const interestMatched: Post[] = [];
-      const trendingOther: Post[] = [];
+    // mixed with trending posts (~30%) for variety (or newest + most liked if no interests saved)
+    if (selectedCategory === 'All' && searchTokens.length === 0) {
+      if (userInterestCategories.length > 0) {
+        const interestMatched: Post[] = [];
+        const trendingOther: Post[] = [];
 
-      for (const post of eligible) {
-        const cat = inferPostCategory(post);
-        const score = scorePostByInterests(post, userInterests);
-        if (userInterestCategories.includes(cat) || score >= 3) {
-          interestMatched.push(post);
-        } else {
-          trendingOther.push(post);
+        for (const post of eligible) {
+          const cat = inferPostCategory(post);
+          const score = scorePostByInterests(post, userInterests);
+          if (userInterestCategories.includes(cat) || score >= 3) {
+            interestMatched.push(post);
+          } else {
+            trendingOther.push(post);
+          }
         }
+
+        trendingOther.sort(
+          (a, b) =>
+            (b.likesCount || 0) * 2 +
+            (b.commentsCount || 0) * 3 -
+            ((a.likesCount || 0) * 2 + (a.commentsCount || 0) * 3)
+        );
+
+        // Interleave 2 interest-matched posts with 1 trending post for discovery variety
+        const mixed: Post[] = [];
+        let iIdx = 0;
+        let tIdx = 0;
+        while (iIdx < interestMatched.length || tIdx < trendingOther.length) {
+          for (let k = 0; k < 2 && iIdx < interestMatched.length; k++) {
+            mixed.push(interestMatched[iIdx++]);
+          }
+          if (tIdx < trendingOther.length) {
+            mixed.push(trendingOther[tIdx++]);
+          }
+        }
+        return mixed;
       }
 
-      trendingOther.sort(
-        (a, b) =>
-          (b.likesCount || 0) * 2 +
-          (b.commentsCount || 0) * 3 -
-          ((a.likesCount || 0) * 2 + (a.commentsCount || 0) * 3)
-      );
-
-      // Interleave 2-3 interest-matched posts with 1 trending post for discovery variety
-      const mixed: Post[] = [];
-      let iIdx = 0;
-      let tIdx = 0;
-      while (iIdx < interestMatched.length || tIdx < trendingOther.length) {
-        for (let k = 0; k < 2 && iIdx < interestMatched.length; k++) {
-          mixed.push(interestMatched[iIdx++]);
-        }
-        if (tIdx < trendingOther.length) {
-          mixed.push(trendingOther[tIdx++]);
-        }
-      }
-      return mixed;
+      // No saved interests yet: blend newest + most liked
+      return [...eligible].sort((a, b) => {
+        const scoreA = (a.likesCount || 0) * 2 + (a.commentsCount || 0) * 3;
+        const scoreB = (b.likesCount || 0) * 2 + (b.commentsCount || 0) * 3;
+        const timeA = Date.parse(String(a.createdAt || '')) || 0;
+        const timeB = Date.parse(String(b.createdAt || '')) || 0;
+        // Blend recency (hours) with engagement so newest popular videos lead
+        const rankA = timeA / 3_600_000 + Math.min(48, scoreA * 1.5);
+        const rankB = timeB / 3_600_000 + Math.min(48, scoreB * 1.5);
+        return rankB - rankA;
+      });
     }
 
     return eligible;
@@ -1109,6 +1577,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     userProfile?.blockedUserIds,
     userProfile?.mutedUserIds,
     userProfile?.followingIds,
+    userProfile?.countryCode,
     hideAiGenerated,
     searchQuery,
     selectedCategory,
@@ -1116,7 +1585,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     userInterestCategories
   ]);
 
-  // Video queue extracted from the current visible Explore list for swipe navigation in Reels
+  // Videos-only queue extracted from visible Explore list for swipe navigation in Reels (no photos or text posts)
   const exploreVideoQueue = useMemo(
     () =>
       visibleExplorePosts.filter((p) =>
@@ -1124,6 +1593,81 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       ),
     [visibleExplorePosts]
   );
+
+  const reelsQueueRef = useRef<Post[]>(reelsQueue);
+  reelsQueueRef.current = reelsQueue;
+  const activeIndexRef = useRef<number>(activeIndex);
+  activeIndexRef.current = activeIndex;
+  const externalQueueOverrideRef = useRef<boolean>(false);
+
+  // Auto-sync reelsQueue with exploreVideoQueue when in Reels mode (initial load, pagination, category/search filter, restore from profile)
+  useEffect(() => {
+    if (viewMode !== 'reels') {
+      externalQueueOverrideRef.current = false;
+      return;
+    }
+    if (externalQueueOverrideRef.current) return;
+
+    if (exploreVideoQueue.length === 0) {
+      setReelsQueue([]);
+      return;
+    }
+
+    // Restoring exact video position after returning from a creator profile
+    if (restoreReelTarget) {
+      const foundIdx = exploreVideoQueue.findIndex((v) => v.id === restoreReelTarget.postId);
+      const targetIdx =
+        foundIdx >= 0
+          ? foundIdx
+          : Math.min(Math.max(0, restoreReelTarget.index), exploreVideoQueue.length - 1);
+      pendingScrollRestoreIdxRef.current = targetIdx;
+      setReelsQueue(exploreVideoQueue);
+      setActiveIndex(targetIdx);
+      onClearRestoreReelTarget?.();
+      return;
+    }
+
+    // Preserve the current visible video if it is still in the updated queue (e.g. after load-more pagination)
+    const prevQueue = reelsQueueRef.current;
+    const prevIdx = activeIndexRef.current;
+    const currentPostId = prevQueue[prevIdx]?.id;
+    if (currentPostId) {
+      const nextIdx = exploreVideoQueue.findIndex((v) => v.id === currentPostId);
+      if (nextIdx >= 0) {
+        setReelsQueue(exploreVideoQueue);
+        if (nextIdx !== prevIdx) {
+          setActiveIndex(nextIdx);
+        }
+        return;
+      }
+    }
+
+    // Filter/category/search changed or fresh start: jump cleanly to top of queue
+    setReelsQueue(exploreVideoQueue);
+    setActiveIndex(0);
+    pendingScrollRestoreIdxRef.current = 0;
+  }, [viewMode, exploreVideoQueue, restoreReelTarget, onClearRestoreReelTarget]);
+
+  // If the first page of 10 mixed posts has fewer than 3 videos while in Reels mode, fetch at most 1 extra page automatically
+  useEffect(() => {
+    if (viewMode !== 'reels') return;
+    if (isLoading || isLoadingMore || !hasMorePosts || quotaErrorBanner) return;
+    if (selectedCategory !== 'All' || searchQuery.trim().length > 0) return;
+    if (exploreVideoQueue.length < 3 && autoVideoTopUpCountRef.current < 1) {
+      autoVideoTopUpCountRef.current += 1;
+      void loadMoreExplorePosts();
+    }
+  }, [
+    viewMode,
+    isLoading,
+    isLoadingMore,
+    hasMorePosts,
+    quotaErrorBanner,
+    selectedCategory,
+    searchQuery,
+    exploreVideoQueue.length,
+    loadMoreExplorePosts
+  ]);
 
   // Big top featured card: pick top-engaged video or photo from the current visible list
   const featuredExplorePost = useMemo(() => {
@@ -1151,12 +1695,178 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     return visibleExplorePosts.filter((p) => p.id !== featuredExplorePost.id);
   }, [visibleExplorePosts, featuredExplorePost]);
 
-  // Open full-screen Reels starting at the exact tapped video with the rest of the Explore list as the swipe queue
+  // (b) Smoothly hide mobile floating pill bottom bar + floating blue assistant (mobile & desktop) while Reels is open
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (viewMode === 'reels') {
+      document.documentElement.setAttribute('data-explore-reels-open', 'true');
+    } else {
+      document.documentElement.removeAttribute('data-explore-reels-open');
+    }
+    return () => {
+      document.documentElement.removeAttribute('data-explore-reels-open');
+    };
+  }, [viewMode]);
+
+  // Sheet open state inside Reels (for Back priority: close sheet first, then leave Explore)
+  const hasOpenSheetInReels = Boolean(
+    activeCommentsPost ||
+      activeSharePost ||
+      tippingPost ||
+      quickActionPost ||
+      isSearchOpenInReels ||
+      isInterestModalOpen ||
+      showUploadBox ||
+      selectedDetailPost
+  );
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+  const hasOpenSheetInReelsRef = useRef(hasOpenSheetInReels);
+  hasOpenSheetInReelsRef.current = hasOpenSheetInReels;
+
+  const closeAllReelsSheets = useCallback(() => {
+    setActiveCommentsPost(null);
+    setActiveSharePost(null);
+    setTippingPost(null);
+    setQuickActionPost(null);
+    setIsSearchOpenInReels(false);
+    setIsInterestModalOpen(false);
+    setShowUploadBox(false);
+    setSelectedDetailPost(null);
+  }, []);
+
+  const exitReelsDirect = useCallback(() => {
+    closeAllReelsSheets();
+    if (reelsEntryOriginRef.current === 'grid') {
+      setViewMode('explore');
+      const targetY = savedScrollYRef.current;
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: targetY, behavior: 'instant' as ScrollBehavior });
+      });
+      return;
+    }
+    if (onExitExplore) {
+      onExitExplore();
+    } else {
+      onNavigateToFeed();
+    }
+  }, [closeAllReelsSheets, onExitExplore, onNavigateToFeed]);
+
+  // (c) History API: push ONE entry when entering Explore Reels (never pushed on swipe between videos)
+  useEffect(() => {
+    if (typeof window === 'undefined' || viewMode !== 'reels') return;
+    const currentNav = window.history.state?.wavelinkNav;
+    if (currentNav !== 'explore_reels' && currentNav !== 'explore_reels_sheet') {
+      try {
+        window.history.pushState(
+          { wavelinkNav: 'explore_reels', origin: reelsEntryOriginRef.current },
+          ''
+        );
+      } catch {
+        // ignore history error
+      }
+    }
+  }, [viewMode]);
+
+  // Push ONE transient sheet entry when any sheet opens inside Reels, and pop cleanly if closed via X/backdrop
+  useEffect(() => {
+    if (typeof window === 'undefined' || viewMode !== 'reels') {
+      prevSheetOpenInReelsRef.current = false;
+      return;
+    }
+    const wasOpen = prevSheetOpenInReelsRef.current;
+    prevSheetOpenInReelsRef.current = hasOpenSheetInReels;
+
+    if (!wasOpen && hasOpenSheetInReels) {
+      if (window.history.state?.wavelinkNav !== 'explore_reels_sheet') {
+        try {
+          window.history.pushState({ wavelinkNav: 'explore_reels_sheet' }, '');
+        } catch {
+          // ignore
+        }
+      }
+    } else if (wasOpen && !hasOpenSheetInReels) {
+      if (window.history.state?.wavelinkNav === 'explore_reels_sheet') {
+        ignoreNextPopstateRef.current = true;
+        window.history.back();
+      }
+    }
+  }, [viewMode, hasOpenSheetInReels]);
+
+  // Handle Android hardware back, 3-button nav back, iOS/Samsung swipe-back, and browser back
+  useEffect(() => {
+    const handlePopState = () => {
+      if (ignoreNextPopstateRef.current) {
+        ignoreNextPopstateRef.current = false;
+        return;
+      }
+      if (viewModeRef.current !== 'reels') return;
+
+      // Priority 1: If any bottom sheet or search overlay is open, close it first and stay on Reels
+      if (hasOpenSheetInReelsRef.current) {
+        prevSheetOpenInReelsRef.current = false;
+        closeAllReelsSheets();
+        return;
+      }
+
+      // Priority 2: Leave Explore Reels cleanly (back to Home or Explore Grid)
+      exitReelsDirect();
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [closeAllReelsSheets, exitReelsDirect]);
+
+  // Top-left Back arrow inside Reels (unified with hardware back when history state is present)
+  const handleBackButtonInReels = useCallback(() => {
+    if (hasOpenSheetInReelsRef.current) {
+      closeAllReelsSheets();
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      (window.history.state?.wavelinkNav === 'explore_reels' ||
+        window.history.state?.wavelinkNav === 'explore_reels_sheet')
+    ) {
+      window.history.back();
+      return;
+    }
+    exitReelsDirect();
+  }, [closeAllReelsSheets, exitReelsDirect]);
+
+  // Switch from Reels -> Explore Grid (remembered in localStorage)
+  const handleSwitchToGridFromReels = useCallback(() => {
+    saveRememberedMobileExploreView('grid');
+    closeAllReelsSheets();
+    reelsEntryOriginRef.current = 'grid';
+    if (
+      typeof window !== 'undefined' &&
+      window.history.state?.wavelinkNav === 'explore_reels'
+    ) {
+      ignoreNextPopstateRef.current = true;
+      window.history.back();
+    }
+    setViewMode('explore');
+  }, [closeAllReelsSheets]);
+
+  // Switch from Explore Grid -> Full-Screen Reels on mobile (remembered in localStorage)
+  const handleSwitchToReelsFromGrid = useCallback(() => {
+    saveRememberedMobileExploreView('reels');
+    reelsEntryOriginRef.current = 'explore-tab';
+    setActiveHoverPostId(null);
+    setReelsQueue(exploreVideoQueue);
+    setActiveIndex(0);
+    pendingScrollRestoreIdxRef.current = 0;
+    setViewMode('reels');
+  }, [exploreVideoQueue]);
+
+  // Open full-screen Reels starting at the exact tapped video from Explore Grid
   const handleOpenVideoInReels = useCallback(
     (targetVideoPost: Post) => {
       savedScrollYRef.current = window.scrollY;
       exploreSessionCache.scrollY = window.scrollY;
       setActiveHoverPostId(null);
+      reelsEntryOriginRef.current = 'grid';
 
       const queue =
         exploreVideoQueue.length > 0 &&
@@ -1170,36 +1880,100 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       );
       setReelsQueue(queue);
       setActiveIndex(startIdx);
+      pendingScrollRestoreIdxRef.current = startIdx;
       setViewMode('reels');
     },
     [exploreVideoQueue]
   );
 
-  // Return to Explore from Reels at the exact same scroll position without re-fetching
-  const handleReturnToExploreFromReels = useCallback(() => {
-    setViewMode('explore');
-    const targetY = savedScrollYRef.current;
-    window.requestAnimationFrame(() => {
-      window.scrollTo({ top: targetY, behavior: 'instant' as ScrollBehavior });
-    });
-  }, []);
-
-  // Scroll Reels pager to activeIndex when opening Reels
+  // Scroll Reels pager to activeIndex when entering Reels or restoring saved position from profile
   useEffect(() => {
     if (viewMode !== 'reels') return;
+    const targetIdx = pendingScrollRestoreIdxRef.current;
+    if (targetIdx === null) return;
     const root = pagerRef.current;
-    if (!root) return;
+    if (!root || reelsQueue.length === 0) return;
+
+    const clamped = Math.min(Math.max(0, targetIdx), reelsQueue.length - 1);
+    pendingScrollRestoreIdxRef.current = null;
     window.requestAnimationFrame(() => {
       if (root.clientHeight > 0) {
         root.scrollTo({
-          top: activeIndex * root.clientHeight,
+          top: clamped * root.clientHeight,
           behavior: 'instant' as ScrollBehavior
         });
       }
     });
-  }, [viewMode]);
+  }, [viewMode, reelsQueue.length, activeIndex]);
 
-  // Observe which reel slide is snapped in view while in Reels mode
+  // ONE single-doc real-time listener ONLY for the currently visible video's live counts — detached immediately when swiping away
+  const activeVisibleReel = viewMode === 'reels' ? reelsQueue[activeIndex] || null : null;
+  const activeVisibleReelId = activeVisibleReel?.id || null;
+  const activeVisibleAuthorId = activeVisibleReel?.authorId || null;
+
+  useEffect(() => {
+    if (viewMode !== 'reels' || !activeVisibleReelId) return;
+
+    const unsubscribe = onSnapshot(
+      doc(db, 'posts', activeVisibleReelId),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, any>;
+        const patchLiveCounts = (item: Post): Post => {
+          if (item.id !== activeVisibleReelId) return item;
+          return {
+            ...item,
+            likes: Array.isArray(data.likes) ? data.likes : item.likes,
+            likesCount:
+              typeof data.likesCount === 'number' ? data.likesCount : item.likesCount,
+            commentsCount:
+              typeof data.commentsCount === 'number' ? data.commentsCount : item.commentsCount,
+            savesCount:
+              typeof data.savesCount === 'number' ? data.savesCount : item.savesCount,
+            sharesCount:
+              typeof data.sharesCount === 'number' ? data.sharesCount : item.sharesCount
+          };
+        };
+
+        setExplorePosts((prev) => {
+          const next = prev.map(patchLiveCounts);
+          exploreSessionCache.posts = next;
+          return next;
+        });
+        setReelsQueue((prev) => prev.map(patchLiveCounts));
+      },
+      (err) => {
+        if (isQuotaExceededError(err)) {
+          setQuotaErrorBanner(
+            'Daily database read quota reached. Showing cached Explore videos — tap Retry shortly.'
+          );
+        }
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [viewMode, activeVisibleReelId]);
+
+  // Cache visible creator's profile once per session (0 duplicate reads if already cached)
+  useEffect(() => {
+    if (viewMode !== 'reels' || !activeVisibleAuthorId) return;
+    if (getCachedUserProfile(activeVisibleAuthorId)) return;
+    let mounted = true;
+    fetchUserProfileCached(activeVisibleAuthorId)
+      .then((profile) => {
+        if (mounted && profile) {
+          setAuthorCacheTick((t) => t + 1);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [viewMode, activeVisibleAuthorId]);
+
+  // Observe which reel slide is >60% visible (autoplay threshold >= 0.6) and load next 10-video page when 3 from end
   useEffect(() => {
     if (viewMode !== 'reels') return;
     const root = pagerRef.current;
@@ -1210,7 +1984,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         let bestIdx = -1;
         let bestRatio = 0;
         entries.forEach((entry) => {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.55) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
             const idxAttr = entry.target.getAttribute('data-reel-index');
             const idx = idxAttr !== null ? Number(idxAttr) : -1;
             if (idx >= 0 && entry.intersectionRatio > bestRatio) {
@@ -1221,14 +1995,19 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         });
         if (bestIdx !== -1) {
           setActiveIndex((prev) => (prev === bestIdx ? prev : bestIdx));
-          if (bestIdx >= reelsQueue.length - 3 && hasMorePosts && !isLoadingMore) {
+          if (
+            bestIdx >= reelsQueue.length - 3 &&
+            hasMorePosts &&
+            !isLoadingMore &&
+            !quotaErrorBanner
+          ) {
             void loadMoreExplorePosts();
           }
         }
       },
       {
         root,
-        threshold: [0.55, 0.75, 0.9]
+        threshold: [0.6, 0.75, 0.9]
       }
     );
 
@@ -1237,7 +2016,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     });
 
     return () => observer.disconnect();
-  }, [viewMode, reelsQueue.length, hasMorePosts, isLoadingMore, loadMoreExplorePosts]);
+  }, [viewMode, reelsQueue.length, hasMorePosts, isLoadingMore, quotaErrorBanner, loadMoreExplorePosts]);
 
   const handlePagerScroll = () => {
     const root = pagerRef.current;
@@ -1245,6 +2024,14 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     const nextIdx = Math.round(root.scrollTop / root.clientHeight);
     if (nextIdx >= 0 && nextIdx < reelsQueue.length && nextIdx !== activeIndex) {
       setActiveIndex(nextIdx);
+      if (
+        nextIdx >= reelsQueue.length - 3 &&
+        hasMorePosts &&
+        !isLoadingMore &&
+        !quotaErrorBanner
+      ) {
+        void loadMoreExplorePosts();
+      }
     }
   };
 
@@ -1285,6 +2072,78 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       }
     },
     [currentUser]
+  );
+
+  // Double-tap always likes (never unlikes) if not yet liked
+  const handleDoubleTapLikeReel = useCallback(
+    (post: Post) => {
+      if (!currentUser) return;
+      const alreadyLiked = Boolean(post.likes?.includes(currentUser.uid));
+      if (!alreadyLiked) {
+        void handleToggleLike(post);
+      }
+    },
+    [currentUser, handleToggleLike]
+  );
+
+  // Follow / Unfollow creator directly from top-left creator pill in Reels
+  const handleToggleFollowAuthor = useCallback(
+    async (post: Post) => {
+      if (!currentUser || !post.authorId || post.authorId === currentUser.uid) return;
+      const targetUid = post.authorId;
+      const isAlreadyFollowing = followedIds.includes(targetUid);
+
+      if (!isAlreadyFollowing) {
+        const cachedAuthor = getCachedUserProfile(targetUid);
+        if (cachedAuthor) {
+          try {
+            const { getTeenRestrictionState, submitTeenFollowRequest } = await import(
+              '../services/parentalService'
+            );
+            const targetTeen = getTeenRestrictionState(cachedAuthor);
+            if (targetTeen.isTeen && targetTeen.requireFollowerApproval) {
+              await submitTeenFollowRequest(targetUid);
+              showGlobalToast('Follow request sent.');
+              return;
+            }
+          } catch {
+            // continue normal follow
+          }
+        }
+      }
+
+      const nextFollowing = isAlreadyFollowing
+        ? followedIds.filter((id) => id !== targetUid)
+        : [...followedIds, targetUid];
+      setFollowedIds(nextFollowing);
+
+      try {
+        await updateUserProfile({ followingIds: nextFollowing });
+        if (!isAlreadyFollowing) {
+          await setDoc(doc(db, 'follows', `${currentUser.uid}_${targetUid}`), {
+            followerId: currentUser.uid,
+            followingId: targetUid,
+            createdAt: new Date().toISOString()
+          });
+        }
+      } catch (err) {
+        console.warn('Follow update notice:', err);
+      }
+    },
+    [currentUser, followedIds, updateUserProfile, showGlobalToast]
+  );
+
+  const handleOpenCreatorProfileFromReel = useCallback(
+    (authorId: string) => {
+      if (!authorId) return;
+      const currentPost = reelsQueue[activeIndex];
+      if (onOpenProfileFromReels && currentPost) {
+        onOpenProfileFromReels(authorId, currentPost.id, activeIndex);
+      } else if (onViewProfile) {
+        onViewProfile(authorId);
+      }
+    },
+    [reelsQueue, activeIndex, onOpenProfileFromReels, onViewProfile]
   );
 
   const handleToggleHideAi = async () => {
@@ -1370,7 +2229,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
         const updatedPost: Post = {
           ...post,
-          content: sanitizeVideoCaptionText(post.content),
+          content: cleanCaption(post.content),
           category: tagRes.category,
           keywords: tagRes.keywords,
           language: tagRes.language,
@@ -1516,7 +2375,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         userProfile?.photoURL ||
         currentUser.photoURL ||
         `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`,
-      content: sanitizeVideoCaptionText(videoCaption),
+      content: cleanCaption(videoCaption),
       trimStart: videoTrimStart,
       trimEnd: videoTrimEnd,
       isProUser: isProTier
@@ -1532,7 +2391,25 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     setTimeout(() => setUploadNotice(null), 4000);
   };
 
-  const allCategoryChips = useMemo(() => ['All', ...EXPLORE_CATEGORIES], []);
+  const allCategoryChips = useMemo(
+    () => [
+      'All',
+      'Art',
+      'Fashion',
+      'Travel',
+      'Music',
+      'Sports',
+      'Food',
+      'Comedy',
+      'Tech',
+      'Local',
+      ...EXPLORE_CATEGORIES.filter(
+        (c) =>
+          !['Art', 'Fashion', 'Travel', 'Music', 'Sports', 'Food', 'Comedy', 'Tech'].includes(c)
+      )
+    ],
+    []
+  );
 
   return (
     <div className="relative w-full min-h-full select-none">
@@ -1575,8 +2452,17 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
             )}
           </div>
 
-          {/* Action Pills: Interests, Hide AI Toggle, Admin Backfill, New Reel */}
+          {/* Action Pills: Mobile Reels Switch, Interests, Hide AI Toggle, Admin Backfill, New Reel */}
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+            <button
+              type="button"
+              onClick={handleSwitchToReelsFromGrid}
+              className="md:hidden min-h-[44px] px-3.5 py-2 rounded-2xl bg-[var(--accent-primary)] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Film size={14} />
+              <span>Reels</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setIsInterestModalOpen(true)}
@@ -1844,88 +2730,272 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       </div>
 
       {/* =====================================================================
-          2. FULL-SCREEN REELS PLAYER OVERLAY (Starts at Tapped Video + Swipe Queue)
+          2. FULL-SCREEN VERTICAL REELS EXPERIENCE (100dvh, scroll-snap mandatory)
           ===================================================================== */}
       {viewMode === 'reels' && (
-        <div className="fixed inset-0 z-40 bg-[#0C0A09] overflow-hidden select-none">
-          {/* Top Bar with Back to Explore Button (Restores Exact Scroll Position) */}
+        <div
+          style={{ height: '100dvh', maxHeight: '100dvh' }}
+          className="fixed inset-0 z-40 w-full bg-[#0C0A09] overflow-hidden select-none"
+        >
+          {/* Compact Safe-Area Top Bar: Round Back Arrow + Scrollable Category Chips + Search + Grid Toggle */}
           <div
-            style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))' }}
-            className="absolute top-0 inset-x-0 z-30 px-3.5 sm:px-6 pb-3 bg-gradient-to-b from-black/80 via-black/40 to-transparent flex items-center justify-between gap-2 pointer-events-none"
+            style={{
+              paddingTop: 'max(0.5rem, env(safe-area-inset-top, 0px))',
+              paddingLeft: 'max(0.625rem, env(safe-area-inset-left, 0px))',
+              paddingRight: 'max(0.625rem, env(safe-area-inset-right, 0px))'
+            }}
+            className="absolute top-0 inset-x-0 z-30 pb-2 flex flex-col gap-2 pointer-events-none"
           >
-            <button
-              type="button"
-              onClick={handleReturnToExploreFromReels}
-              className="min-h-[42px] px-3.5 py-2 rounded-2xl bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/20 text-white text-xs font-extrabold flex items-center gap-2 shadow-md transition active:scale-95 pointer-events-auto cursor-pointer"
-            >
-              <ArrowLeft size={16} />
-              <span>Explore</span>
-            </button>
+            <div className="w-full max-w-full flex items-center gap-1.5 min-w-0">
+              {/* Small Round Back Arrow (>= 44px tap target) */}
+              <button
+                type="button"
+                onClick={handleBackButtonInReels}
+                aria-label="Back"
+                className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shadow-lg transition active:scale-95 pointer-events-auto cursor-pointer shrink-0"
+              >
+                <ArrowLeft size={19} />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => videoInputRef.current?.click()}
-              className="min-h-[40px] px-3.5 py-2 rounded-2xl bg-[#0D9488] hover:bg-[#0f766e] text-white font-extrabold text-xs flex items-center gap-1.5 shadow-md transition active:scale-95 pointer-events-auto cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Plus size={16} strokeWidth={2.5} />
-              <span>New Reel</span>
-            </button>
-          </div>
+              {/* Horizontally Scrollable Glass Category Chips */}
+              <div
+                role="tablist"
+                aria-label="Explore video categories"
+                className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 pointer-events-auto"
+              >
+                {allCategoryChips.map((cat) => {
+                  const isSelected = selectedCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap transition active:scale-95 cursor-pointer shrink-0 backdrop-blur-md border ${
+                        isSelected
+                          ? 'bg-white text-stone-950 border-white shadow-md'
+                          : 'bg-black/40 hover:bg-black/60 text-white/95 border-white/20'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
 
-          <div
-            ref={pagerRef}
-            onScroll={handlePagerScroll}
-            className="wavelink-reels-pager"
-          >
-            {reelsQueue.map((post, idx) => {
-              const isLiked = Boolean(post.likes?.includes(currentUser?.uid || ''));
-              const isSaved = Boolean((userProfile?.savedPostIds || []).includes(post.id));
-              const shouldMountVideo = Math.abs(idx - activeIndex) <= 1;
-              const shouldPreloadNext = idx === activeIndex + 1;
-
-              return (
-                <section
-                  key={post.id}
-                  data-reel-index={idx}
-                  ref={(el) => {
-                    if (el) {
-                      slideRefs.current.set(idx, el);
-                    } else {
-                      slideRefs.current.delete(idx);
-                    }
-                  }}
-                  className="wavelink-reel-slide"
+              {/* Right Controls: Search Icon + Grid View Switch */}
+              <div className="flex items-center gap-1.5 shrink-0 pointer-events-auto">
+                <button
+                  type="button"
+                  onClick={() => setIsSearchOpenInReels((prev) => !prev)}
+                  aria-label={isSearchOpenInReels ? 'Close search' : 'Search videos'}
+                  title="Search videos"
+                  className={`min-w-[44px] min-h-[44px] w-11 h-11 rounded-full backdrop-blur-md border flex items-center justify-center shadow-lg transition active:scale-95 cursor-pointer ${
+                    isSearchOpenInReels || searchQuery.trim().length > 0
+                      ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                      : 'bg-black/45 hover:bg-black/70 border-white/20 text-white'
+                  }`}
                 >
-                  <ReelSlideItem
-                    post={post}
-                    isActive={idx === activeIndex}
-                    shouldMountVideo={shouldMountVideo}
-                    shouldPreloadNext={shouldPreloadNext}
-                    isMuted={isMuted}
-                    onToggleSound={handleToggleSound}
-                    isLiked={isLiked}
-                    isSaved={isSaved}
-                    isCopied={copiedId === post.id}
-                    onToggleLike={handleToggleLike}
-                    onOpenComments={(targetPost) => setActiveCommentsPost(targetPost)}
-                    onShare={handleShare}
-                    onToggleSave={handleToggleSave}
-                    onOpenTip={(targetPost) => setTippingPost(targetPost)}
-                    onReport={async (targetPost) => {
-                      await reportContent({
-                        targetType: 'video',
-                        targetId: targetPost.id,
-                        targetSummary: `${targetPost.authorName}: ${(targetPost.content || 'Video Reel').slice(0, 80)}`,
-                        reason: 'Reported from Reels Hub for safety review'
-                      });
-                      setUploadNotice('Reel reported to WaveLink Safety Team for review.');
-                      setTimeout(() => setUploadNotice(null), 3500);
-                    }}
-                  />
-                </section>
-              );
-            })}
+                  <Search size={18} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSwitchToGridFromReels}
+                  aria-label="Switch to Explore Grid view"
+                  title="Grid view"
+                  className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shadow-lg transition active:scale-95 cursor-pointer"
+                >
+                  <LayoutGrid size={18} />
+                </button>
+              </div>
+            </div>
+
+            {/* Expandable Glass Search Bar inside Reels */}
+            {isSearchOpenInReels && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-md mx-auto pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/75 backdrop-blur-xl border border-white/25 shadow-2xl"
+              >
+                <Search size={16} className="text-white/75 shrink-0" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search videos, #hashtags, topics or @creators..."
+                  className="flex-1 min-w-0 min-h-[36px] bg-transparent text-sm text-white placeholder:text-white/60 focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setSearchQuery('')}
+                    className="min-w-[36px] min-h-[36px] rounded-full hover:bg-white/15 text-white/80 flex items-center justify-center cursor-pointer"
+                  >
+                    <X size={15} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Close search bar"
+                  onClick={() => setIsSearchOpenInReels(false)}
+                  className="px-2.5 py-1 rounded-full bg-white/15 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                >
+                  Done
+                </button>
+              </div>
+            )}
+
+            {/* Friendly Quota Retry Banner inside Reels */}
+            {quotaErrorBanner && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-md mx-auto pointer-events-auto px-3.5 py-2.5 rounded-2xl bg-black/80 backdrop-blur-xl border border-amber-400/50 text-white text-xs flex items-center justify-between gap-2 shadow-xl"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle size={15} className="text-amber-400 shrink-0" />
+                  <span className="font-semibold leading-snug">{quotaErrorBanner}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => loadInitialExplorePosts(true)}
+                  className="min-h-[36px] px-3 py-1 rounded-full bg-[#2563EB] text-white text-xs font-extrabold shrink-0 cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
           </div>
+
+          {/* Full-Screen Vertical Snap Video Pager */}
+          {isLoading && reelsQueue.length === 0 ? (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-4 px-6 text-center bg-gradient-to-b from-stone-900 via-stone-950 to-black">
+              <div className="w-12 h-12 rounded-full border-3 border-white/25 border-t-white animate-spin" />
+              <p className="text-sm font-bold text-white/85">Loading Explore videos...</p>
+            </div>
+          ) : reelsQueue.length === 0 ? (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-4 px-6 text-center bg-gradient-to-b from-stone-900 via-stone-950 to-black text-white">
+              <div className="w-14 h-14 rounded-full bg-white/10 border border-white/20 flex items-center justify-center">
+                <VideoIcon size={26} className="text-white/85" />
+              </div>
+              <div className="space-y-1 max-w-xs">
+                <h3 className="text-base font-extrabold">
+                  {searchQuery.trim()
+                    ? `No videos found for "${searchQuery.trim()}"`
+                    : selectedCategory !== 'All'
+                    ? `No ${selectedCategory} videos yet`
+                    : 'No videos available yet'}
+                </h3>
+                <p className="text-xs text-white/70 leading-relaxed">
+                  {quotaErrorBanner
+                    ? 'Database quota was reached. Tap Retry or try again shortly.'
+                    : 'Try another category, clear your search, or browse all posts in Grid view.'}
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2.5 flex-wrap">
+                {(searchQuery.trim() || selectedCategory !== 'All') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedCategory('All');
+                    }}
+                    className="min-h-[44px] px-5 py-2 rounded-full bg-white text-stone-950 text-xs font-extrabold cursor-pointer"
+                  >
+                    Show All Videos
+                  </button>
+                )}
+                {quotaErrorBanner && (
+                  <button
+                    type="button"
+                    onClick={() => loadInitialExplorePosts(true)}
+                    className="min-h-[44px] px-5 py-2 rounded-full bg-[#2563EB] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSwitchToGridFromReels}
+                  className="min-h-[44px] px-5 py-2 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  Open Grid View
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div
+              ref={pagerRef}
+              onScroll={handlePagerScroll}
+              className="wavelink-reels-pager wavelink-reels-pager--fullscreen"
+            >
+              {reelsQueue.map((post, idx) => {
+                const isLiked = Boolean(post.likes?.includes(currentUser?.uid || ''));
+                const isSaved = Boolean((userProfile?.savedPostIds || []).includes(post.id));
+                const isOwnPost = Boolean(currentUser?.uid && post.authorId === currentUser.uid);
+                const isFollowingAuthor = Boolean(
+                  post.authorId && followedIds.includes(post.authorId)
+                );
+                // Mount ONLY current, previous, and next video elements
+                const shouldMountVideo = Math.abs(idx - activeIndex) <= 1;
+                // Preload ONLY the next video
+                const shouldPreloadNext = idx === activeIndex + 1;
+
+                return (
+                  <section
+                    key={post.id}
+                    data-reel-index={idx}
+                    ref={(el) => {
+                      if (el) {
+                        slideRefs.current.set(idx, el);
+                      } else {
+                        slideRefs.current.delete(idx);
+                      }
+                    }}
+                    className="wavelink-reel-slide"
+                  >
+                    <ReelSlideItem
+                      post={post}
+                      isActive={idx === activeIndex}
+                      shouldMountVideo={shouldMountVideo}
+                      shouldPreloadNext={shouldPreloadNext}
+                      shouldBlockAutoplay={shouldBlockReelAutoplay}
+                      isMuted={isMuted}
+                      onToggleSound={handleToggleSound}
+                      isLiked={isLiked}
+                      isSaved={isSaved}
+                      isCopied={copiedId === post.id}
+                      isOwnPost={isOwnPost}
+                      isFollowingAuthor={isFollowingAuthor}
+                      onToggleFollow={handleToggleFollowAuthor}
+                      onOpenAuthorProfile={handleOpenCreatorProfileFromReel}
+                      onSelectHashtag={(tag) => {
+                        setSearchQuery(tag);
+                        setIsSearchOpenInReels(true);
+                      }}
+                      onToggleLike={handleToggleLike}
+                      onDoubleTapLike={handleDoubleTapLikeReel}
+                      onOpenComments={(targetPost) => setActiveCommentsPost(targetPost)}
+                      onShare={handleShare}
+                      onToggleSave={handleToggleSave}
+                      onOpenTip={(targetPost) => setTippingPost(targetPost)}
+                      onReport={async (targetPost) => {
+                        await reportContent({
+                          targetType: 'video',
+                          targetId: targetPost.id,
+                          targetSummary: `${targetPost.authorName}: ${(cleanCaption(targetPost.content || targetPost.text) || 'Video Reel').slice(0, 80)}`,
+                          reason: 'Reported from Reels Hub for safety review'
+                        });
+                        showGlobalToast('Video reported to WaveLink Safety Team.');
+                      }}
+                    />
+                  </section>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1990,9 +3060,9 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                 </div>
               )}
 
-              {sanitizeVideoCaptionText(selectedDetailPost.content) && (
+              {cleanCaption(selectedDetailPost.content || selectedDetailPost.text) && (
                 <p className="text-sm sm:text-base text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
-                  {sanitizeVideoCaptionText(selectedDetailPost.content)}
+                  {cleanCaption(selectedDetailPost.content || selectedDetailPost.text)}
                 </p>
               )}
 

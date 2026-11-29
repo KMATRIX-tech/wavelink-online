@@ -489,6 +489,11 @@ html[data-theme-mode="dark"] .wavelink-app-shell select {
   scrollbar-width: none;
 }
 
+.wavelink-reels-pager--fullscreen {
+  height: 100dvh;
+  max-height: 100dvh;
+}
+
 .wavelink-reels-pager::-webkit-scrollbar {
   display: none;
 }
@@ -505,10 +510,79 @@ html[data-theme-mode="dark"] .wavelink-app-shell select {
   user-select: none;
 }
 
-/* Hide floating action overlays globally across all viewports while any bottom sheet or full-screen editor is active */
+.wavelink-reels-pager--fullscreen .wavelink-reel-slide {
+  height: 100dvh;
+  min-height: 100dvh;
+  max-height: 100dvh;
+}
+
+/* Explore Reels tap & double-tap feedback animations */
+@keyframes wavelink-reel-heart-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.35) rotate(-8deg);
+  }
+  28% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.18) rotate(4deg);
+  }
+  65% {
+    opacity: 0.96;
+    transform: translate(-50%, -58%) scale(1) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -78%) scale(1.28) rotate(0deg);
+  }
+}
+
+@keyframes wavelink-reel-tap-flash {
+  0% {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  75% {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.14);
+  }
+}
+
+.wavelink-reel-heart-burst {
+  animation: wavelink-reel-heart-pop 760ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.wavelink-reel-tap-indicator {
+  animation: wavelink-reel-tap-flash 620ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+/* Smooth default transitions so floating bars restore smoothly when leaving Explore Reels */
+.wavelink-mobile-bottom-nav,
+.wavelink-floating-ai-btn,
+.wavelink-floating-ai-toast,
+.wavelink-floating-new-chat-btn,
+.wavelink-floating-upload-chip {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+}
+
+/* Hide floating action overlays globally across all viewports (mobile + desktop) while bottom sheets or Explore Reels are active */
 html[data-bottom-sheet-open="true"] .wavelink-floating-ai-btn,
+html[data-bottom-sheet-open="true"] .wavelink-floating-ai-toast,
 html[data-bottom-sheet-open="true"] .wavelink-floating-new-chat-btn,
-html[data-bottom-sheet-open="true"] .wavelink-floating-upload-chip {
+html[data-bottom-sheet-open="true"] .wavelink-floating-upload-chip,
+html[data-explore-reels-open="true"] .wavelink-floating-ai-btn,
+html[data-explore-reels-open="true"] .wavelink-floating-ai-toast,
+html[data-explore-reels-open="true"] .wavelink-floating-new-chat-btn,
+html[data-explore-reels-open="true"] .wavelink-floating-upload-chip {
   transform: translate3d(0, 4rem, 0) scale(0.85) !important;
   opacity: 0 !important;
   pointer-events: none !important;
@@ -516,11 +590,30 @@ html[data-bottom-sheet-open="true"] .wavelink-floating-upload-chip {
 }
 
 @media (max-width: 767px) {
-  html[data-bottom-sheet-open="true"] .wavelink-mobile-bottom-nav {
+  html[data-bottom-sheet-open="true"] .wavelink-mobile-bottom-nav,
+  html[data-explore-reels-open="true"] .wavelink-mobile-bottom-nav {
     transform: translate3d(0, 7rem, 0) !important;
     opacity: 0 !important;
     pointer-events: none !important;
     transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wavelink-reel-heart-burst,
+  .wavelink-reel-tap-indicator {
+    animation-duration: 280ms !important;
+  }
+
+  .wavelink-mobile-bottom-nav,
+  .wavelink-floating-ai-btn,
+  .wavelink-floating-ai-toast,
+  .wavelink-floating-new-chat-btn,
+  .wavelink-floating-upload-chip,
+  html[data-explore-reels-open="true"] .wavelink-floating-ai-btn,
+  html[data-explore-reels-open="true"] .wavelink-floating-ai-toast,
+  html[data-explore-reels-open="true"] .wavelink-mobile-bottom-nav {
+    transition: opacity 120ms linear !important;
   }
 }
 

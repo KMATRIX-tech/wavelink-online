@@ -252,6 +252,33 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     }
   });
 
+  // Track which tab the user came from before opening Explore Reels, and preserve exact Reel position when viewing a creator profile
+  const previousTabBeforeExploreRef = useRef<ActiveTab>('feed');
+  const [exploreReelsRestore, setExploreReelsRestore] = useState<{
+    postId: string;
+    index: number;
+  } | null>(null);
+  const [profileOpenedFromReels, setProfileOpenedFromReels] = useState<boolean>(false);
+  const profileOpenedFromReelsRef = useRef<boolean>(false);
+  profileOpenedFromReelsRef.current = profileOpenedFromReels;
+
+  useEffect(() => {
+    const handleProfileFromReelsPopState = () => {
+      if (!profileOpenedFromReelsRef.current) return;
+      // Returning via hardware/gesture/browser back from a creator profile opened inside Explore Reels
+      setProfileOpenedFromReels(false);
+      setViewedProfileUserId(null);
+      setActiveTabState('videos');
+      try {
+        localStorage.setItem('wavelink_last_active_tab', 'videos');
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('popstate', handleProfileFromReelsPopState);
+    return () => window.removeEventListener('popstate', handleProfileFromReelsPopState);
+  }, []);
+
   useEffect(() => {
     if (parentVerifyToken) {
       setActiveTabState('settings');
@@ -680,6 +707,15 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
   const setActiveTab = (tab: ActiveTab) => {
     triggerHaptic(tab === 'studio' ? 'medium' : 'tab');
+    if (tab === 'videos' && activeTab !== 'videos') {
+      previousTabBeforeExploreRef.current = activeTab;
+      // Fresh entry into Explore from navigation menu always starts at the top (index 0)
+      setExploreReelsRestore(null);
+      setProfileOpenedFromReels(false);
+    } else if (tab !== 'videos') {
+      setProfileOpenedFromReels(false);
+      setExploreReelsRestore(null);
+    }
     if (tab === 'settings') {
       setViewedProfileUserId(null);
     }
@@ -702,6 +738,60 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       });
     }
   };
+
+  const handleExitExploreReels = useCallback(() => {
+    const returnTab =
+      previousTabBeforeExploreRef.current && previousTabBeforeExploreRef.current !== 'videos'
+        ? previousTabBeforeExploreRef.current
+        : 'feed';
+    setProfileOpenedFromReels(false);
+    setExploreReelsRestore(null);
+    if (returnTab === 'feed') {
+      markFeedVisitedNow();
+    }
+    setActiveTabState(returnTab);
+    try {
+      localStorage.setItem('wavelink_last_active_tab', returnTab);
+    } catch {
+      // ignore
+    }
+  }, [markFeedVisitedNow]);
+
+  const handleOpenCreatorProfileFromReels = useCallback(
+    (uid: string, postId: string, index: number) => {
+      setExploreReelsRestore({ postId, index });
+      setProfileOpenedFromReels(true);
+      try {
+        window.history.pushState(
+          { wavelinkNav: 'profile_from_reels', uid, postId, index },
+          ''
+        );
+      } catch {
+        // ignore history error
+      }
+      setViewedProfileUserId(uid);
+      setActiveTabState('settings');
+    },
+    []
+  );
+
+  const handleBackFromReelsProfile = useCallback(() => {
+    if (
+      typeof window !== 'undefined' &&
+      window.history.state?.wavelinkNav === 'profile_from_reels'
+    ) {
+      window.history.back();
+      return;
+    }
+    setProfileOpenedFromReels(false);
+    setViewedProfileUserId(null);
+    setActiveTabState('videos');
+    try {
+      localStorage.setItem('wavelink_last_active_tab', 'videos');
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const handleStartChatWithUser = (userId: string) => {
     setTargetChatChannelId(undefined);
@@ -1765,15 +1855,21 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           {activeTab === 'videos' && (
             <VideosHubView
               onNavigateToFeed={() => setActiveTab('feed')}
+              onExitExplore={handleExitExploreReels}
               onJoinChallenge={(challenge) => {
                 setJoiningChallenge(challenge);
                 setActiveTab('feed');
               }}
               onOpenChallengesTab={() => setActiveTab('trending')}
               onViewProfile={(uid) => {
+                setProfileOpenedFromReels(false);
+                setExploreReelsRestore(null);
                 setViewedProfileUserId(uid);
-                setActiveTab('settings');
+                setActiveTabState('settings');
               }}
+              onOpenProfileFromReels={handleOpenCreatorProfileFromReels}
+              restoreReelTarget={exploreReelsRestore}
+              onClearRestoreReelTarget={() => setExploreReelsRestore(null)}
             />
           )}
           {activeTab === 'announcements' && <AnnouncementsView />}
@@ -1814,6 +1910,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                   setParentVerifyToken(null);
                   setParentVerifyTeenUid(null);
                 }}
+                onBackFromProfile={profileOpenedFromReels ? handleBackFromReelsProfile : undefined}
               />
             </div>
           )}
@@ -1861,7 +1958,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         <>
           {latestUnseenToast && (
             <div
-              className="fixed bottom-36 lg:bottom-20 right-4 sm:right-6 z-40 max-w-[270px] sm:max-w-xs rounded-2xl p-3 border shadow-xl flex items-start gap-2.5 animate-in fade-in slide-in-from-bottom-2"
+              className="wavelink-floating-ai-toast fixed bottom-36 lg:bottom-20 right-4 sm:right-6 z-40 max-w-[270px] sm:max-w-xs rounded-2xl p-3 border shadow-xl flex items-start gap-2.5 animate-in fade-in slide-in-from-bottom-2"
               style={{
                 background: 'var(--bg-surface, rgba(17, 24, 39, 0.94))',
                 backdropFilter: 'blur(16px)',
