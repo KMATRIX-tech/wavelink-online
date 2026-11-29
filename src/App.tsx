@@ -37,7 +37,11 @@ import { VideosHubView } from './components/VideosHubView';
 import { TrendingChallengesView } from './components/TrendingChallengesView';
 import { InterestPickerModal, hasUserCompletedOrSkippedInterests } from './components/InterestPickerModal';
 import { AnnouncementsView } from './components/AnnouncementsView';
-import { ChatChannelsView, computeDmConversationId } from './components/ChatChannelsView';
+import {
+  ChatChannelsView,
+  computeDmConversationId,
+  getOtherDmParticipantId
+} from './components/ChatChannelsView';
 import { UserDirectoryView } from './components/UserDirectoryView';
 import { AdminDashboard } from './components/AdminDashboard';
 import AdminGuard from './components/AdminGuard';
@@ -165,8 +169,36 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   const { appearanceTheme, setAppearanceTheme } = useTheme();
   const { setLanguage, language, t } = useLanguage();
 
-  // Remember user's session tab from where they left off
+  const readChatIdFromUrl = (): string => {
+    if (typeof window === 'undefined') return '';
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return (params.get('chat') || params.get('channelId') || '').trim();
+    } catch {
+      return '';
+    }
+  };
+
+  const normalizeChatConversationId = useCallback(
+    (rawId: string): string => {
+      const trimmed = String(rawId || '').trim();
+      if (!trimmed) return '';
+      if (trimmed.startsWith('dm_')) {
+        if (!currentUser?.uid) return trimmed;
+        const otherUid = getOtherDmParticipantId(trimmed, currentUser.uid);
+        if (!otherUid || otherUid === currentUser.uid) return '';
+        return computeDmConversationId(currentUser.uid, otherUid);
+      }
+      return trimmed;
+    },
+    [currentUser?.uid]
+  );
+
+  // Remember user's session tab from where they left off (explicit ?chat= URL always opens chat)
   const [activeTab, setActiveTabState] = useState<ActiveTab>(() => {
+    if (readChatIdFromUrl()) {
+      return 'chat';
+    }
     try {
       const saved = localStorage.getItem('wavelink_last_active_tab') as ActiveTab;
       const validTabs: ActiveTab[] = [
@@ -187,15 +219,114 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       return 'feed';
     }
   });
+  const activeTabRef = useRef<ActiveTab>(activeTab);
+  activeTabRef.current = activeTab;
 
-  const [targetChatUserId, setTargetChatUserId] = useState<string | undefined>(() => {
-    try {
-      return localStorage.getItem('wavelink_last_chat_target') || undefined;
-    } catch {
-      return undefined;
+  // Single source of truth for the open conversation ID (URL `?chat=<conversationId>`).
+  // Auto-restore from localStorage ONLY on initial startup if the app opened directly on the Chat tab with no explicit choice.
+  const [activeChatId, setActiveChatId] = useState<string>(() => {
+    const urlChat = readChatIdFromUrl();
+    if (urlChat) {
+      if (urlChat.startsWith('dm_') && currentUser?.uid) {
+        const otherUid = getOtherDmParticipantId(urlChat, currentUser.uid);
+        return otherUid && otherUid !== currentUser.uid
+          ? computeDmConversationId(currentUser.uid, otherUid)
+          : '';
+      }
+      return urlChat;
     }
+    try {
+      const urlParams =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const urlUserId = urlParams?.get('userId')?.trim() || '';
+      const urlTab = urlParams?.get('tab')?.trim() || '';
+      if (urlTab === 'chat' && urlUserId && currentUser?.uid && urlUserId !== currentUser.uid) {
+        return computeDmConversationId(currentUser.uid, urlUserId);
+      }
+      const savedTab = localStorage.getItem('wavelink_last_active_tab');
+      if (savedTab === 'chat') {
+        const lastChannel = (localStorage.getItem('wavelink_last_chat_channel') || '').trim();
+        if (lastChannel) {
+          if (lastChannel.startsWith('dm_') && currentUser?.uid) {
+            const otherUid = getOtherDmParticipantId(lastChannel, currentUser.uid);
+            // Only restore if this DM actually includes the signed-in user
+            if (otherUid && otherUid !== currentUser.uid && lastChannel.includes(currentUser.uid)) {
+              return computeDmConversationId(currentUser.uid, otherUid);
+            }
+            return '';
+          }
+          return lastChannel;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return '';
   });
-  const [targetChatChannelId, setTargetChatChannelId] = useState<string | undefined>(undefined);
+  const activeChatIdRef = useRef<string>(activeChatId);
+  activeChatIdRef.current = activeChatId;
+
+  const syncChatIdToUrl = useCallback((channelId: string, mode: 'replace' | 'push' = 'replace') => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      const currentParam = url.searchParams.get('chat') || '';
+      if (channelId) {
+        url.searchParams.set('chat', channelId);
+      } else {
+        url.searchParams.delete('chat');
+      }
+      url.searchParams.delete('channelId');
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      if (currentParam === channelId && !window.location.search.includes('channelId=')) {
+        return;
+      }
+      if (mode === 'push') {
+        window.history.pushState({ wavelinkChatId: channelId }, '', nextUrl);
+      } else {
+        window.history.replaceState(window.history.state, '', nextUrl);
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+
+  const handleSelectChatConversation = useCallback(
+    (rawChannelId: string) => {
+      const normalizedId = normalizeChatConversationId(rawChannelId);
+      const prevId = activeChatIdRef.current;
+      setActiveChatId(normalizedId);
+      activeChatIdRef.current = normalizedId;
+      // Push one history entry when opening a conversation from the inbox list so Back returns to inbox;
+      // replace when switching directly between conversations or closing.
+      const historyMode = !prevId && Boolean(normalizedId) ? 'push' : 'replace';
+      syncChatIdToUrl(normalizedId, historyMode);
+      try {
+        localStorage.removeItem('wavelink_last_chat_target');
+        if (normalizedId) {
+          localStorage.setItem('wavelink_last_chat_channel', normalizedId);
+        } else {
+          localStorage.removeItem('wavelink_last_chat_channel');
+        }
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [normalizeChatConversationId, syncChatIdToUrl]
+  );
+
+  // Purge legacy sticky `wavelink_last_chat_target` key on startup and keep URL `?chat=` synced on initial chat launch
+  useEffect(() => {
+    try {
+      localStorage.removeItem('wavelink_last_chat_target');
+    } catch {
+      // ignore
+    }
+    if (activeTabRef.current === 'chat' && activeChatIdRef.current) {
+      syncChatIdToUrl(activeChatIdRef.current, 'replace');
+    }
+  }, [syncChatIdToUrl]);
+
   const [focusedPostId, setFocusedPostId] = useState<string | null>(null);
   const [foregroundBanner, setForegroundBanner] = useState<{
     id: string;
@@ -264,21 +395,37 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   profileOpenedFromReelsRef.current = profileOpenedFromReels;
 
   useEffect(() => {
-    const handleProfileFromReelsPopState = () => {
-      if (!profileOpenedFromReelsRef.current) return;
-      // Returning via hardware/gesture/browser back from a creator profile opened inside Explore Reels
-      setProfileOpenedFromReels(false);
-      setViewedProfileUserId(null);
-      setActiveTabState('videos');
-      try {
-        localStorage.setItem('wavelink_last_active_tab', 'videos');
-      } catch {
-        // ignore
+    const handlePopState = () => {
+      if (profileOpenedFromReelsRef.current) {
+        // Returning via hardware/gesture/browser back from a creator profile opened inside Explore Reels
+        setProfileOpenedFromReels(false);
+        setViewedProfileUserId(null);
+        setActiveTabState('videos');
+        try {
+          localStorage.setItem('wavelink_last_active_tab', 'videos');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (activeTabRef.current === 'chat') {
+        const urlChat = normalizeChatConversationId(readChatIdFromUrl());
+        setActiveChatId(urlChat);
+        activeChatIdRef.current = urlChat;
+        try {
+          if (urlChat) {
+            localStorage.setItem('wavelink_last_chat_channel', urlChat);
+          } else {
+            localStorage.removeItem('wavelink_last_chat_channel');
+          }
+        } catch {
+          // ignore
+        }
       }
     };
-    window.addEventListener('popstate', handleProfileFromReelsPopState);
-    return () => window.removeEventListener('popstate', handleProfileFromReelsPopState);
-  }, []);
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [normalizeChatConversationId]);
 
   useEffect(() => {
     if (parentVerifyToken) {
@@ -724,6 +871,11 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       markFeedVisitedNow();
     }
     setActiveTabState(tab);
+    if (tab !== 'chat') {
+      syncChatIdToUrl('', 'replace');
+    } else if (activeChatIdRef.current) {
+      syncChatIdToUrl(activeChatIdRef.current, 'replace');
+    }
     try {
       localStorage.setItem('wavelink_last_active_tab', tab);
     } catch {
@@ -794,16 +946,22 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     }
   }, []);
 
-  const handleStartChatWithUser = (userId: string) => {
-    setTargetChatChannelId(undefined);
-    setTargetChatUserId(userId);
-    try {
-      localStorage.setItem('wavelink_last_chat_target', userId);
-    } catch {
-      // ignore
-    }
-    setActiveTab('chat');
-  };
+  const handleStartChatWithUser = useCallback(
+    (userId: string) => {
+      const targetUid = String(userId || '').trim();
+      if (!targetUid || !currentUser?.uid || targetUid === currentUser.uid) return;
+      const dmId = computeDmConversationId(currentUser.uid, targetUid);
+      if (!dmId) return;
+      handleSelectChatConversation(dmId);
+      setActiveTabState('chat');
+      try {
+        localStorage.setItem('wavelink_last_active_tab', 'chat');
+      } catch {
+        // ignore
+      }
+    },
+    [currentUser?.uid, handleSelectChatConversation]
+  );
 
   const navigateFromNotificationPayload = useCallback(
     (payloadData?: Record<string, string>) => {
@@ -817,9 +975,21 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           : '');
       const actorId = payloadData.actorId || (nType === 'follow' ? payloadData.entityId : '');
 
-      if (nType === 'message' && channelId) {
-        setTargetChatChannelId(channelId);
+      if (nType === 'message' && (channelId || actorId)) {
+        const resolvedConvId = channelId
+          ? normalizeChatConversationId(channelId)
+          : actorId && currentUser?.uid && actorId !== currentUser.uid
+          ? computeDmConversationId(currentUser.uid, actorId)
+          : '';
+        if (resolvedConvId) {
+          handleSelectChatConversation(resolvedConvId);
+        }
         setActiveTabState('chat');
+        try {
+          localStorage.setItem('wavelink_last_active_tab', 'chat');
+        } catch {
+          // ignore
+        }
       } else if (nType === 'follow' && actorId) {
         setViewedProfileUserId(actorId);
         setActiveTabState('settings');
@@ -827,26 +997,30 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         setFocusedPostId(postId);
         setActiveTabState('feed');
       } else if (nType === 'missed_call' && actorId) {
-        setTargetChatUserId(actorId);
-        setActiveTabState('chat');
+        handleStartChatWithUser(actorId);
       } else if (payloadData.url) {
         try {
           const parsed = new URL(payloadData.url, window.location.origin);
           const tabParam = parsed.searchParams.get('tab') as ActiveTab | null;
-          const chParam = parsed.searchParams.get('channelId');
+          const chParam = parsed.searchParams.get('chat') || parsed.searchParams.get('channelId');
           const uParam = parsed.searchParams.get('userId');
           const pParam = parsed.searchParams.get('postId');
-          if (chParam) setTargetChatChannelId(chParam);
-          if (uParam && tabParam === 'chat') setTargetChatUserId(uParam);
-          if (uParam && tabParam === 'settings') setViewedProfileUserId(uParam);
-          if (pParam) setFocusedPostId(pParam);
-          if (tabParam) setActiveTabState(tabParam);
+          if (chParam) {
+            handleSelectChatConversation(chParam);
+            setActiveTabState('chat');
+          } else if (uParam && tabParam === 'chat') {
+            handleStartChatWithUser(uParam);
+          } else {
+            if (uParam && tabParam === 'settings') setViewedProfileUserId(uParam);
+            if (pParam) setFocusedPostId(pParam);
+            if (tabParam) setActiveTabState(tabParam);
+          }
         } catch {
           // ignore invalid URL
         }
       }
     },
-    []
+    [currentUser?.uid, handleSelectChatConversation, handleStartChatWithUser, normalizeChatConversationId]
   );
 
   useEffect(() => {
@@ -1655,11 +1829,10 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         window.history.replaceState({}, '', nextUrl);
       } else if (urlTab || urlChannelId || urlUserId || urlPostId) {
         if (urlChannelId) {
-          setTargetChatChannelId(urlChannelId);
+          handleSelectChatConversation(urlChannelId);
           setActiveTabState('chat');
         } else if (urlUserId && urlTab === 'chat') {
-          setTargetChatUserId(urlUserId);
-          setActiveTabState('chat');
+          handleStartChatWithUser(urlUserId);
         } else if (urlUserId && urlTab === 'settings') {
           setViewedProfileUserId(urlUserId);
           setActiveTabState('settings');
@@ -1670,6 +1843,16 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           setActiveTabState(urlTab);
         }
         ['tab', 'channelId', 'userId', 'postId'].forEach((k) => params.delete(k));
+        if (urlChannelId || (urlUserId && urlTab === 'chat')) {
+          const resolved = urlChannelId
+            ? normalizeChatConversationId(urlChannelId)
+            : currentUser?.uid && urlUserId && urlUserId !== currentUser.uid
+            ? computeDmConversationId(currentUser.uid, urlUserId)
+            : '';
+          if (resolved) {
+            params.set('chat', resolved);
+          }
+        }
         const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
         window.history.replaceState({}, '', nextUrl);
       }
@@ -1711,7 +1894,15 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       };
     }
-  }, [currentUser?.uid, incomingCall, stopIncomingRingtone, navigateFromNotificationPayload]);
+  }, [
+    currentUser?.uid,
+    incomingCall,
+    stopIncomingRingtone,
+    navigateFromNotificationPayload,
+    handleSelectChatConversation,
+    handleStartChatWithUser,
+    normalizeChatConversationId
+  ]);
 
   // Subscribe to foreground FCM pushes and render a clean in-app banner when the tab is open & visible
   useEffect(() => {
@@ -1881,8 +2072,8 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             {activeTab === 'chat' && (
               <ChatChannelsView
                 onOpenCall={handleOpenCall}
-                initialTargetUserId={targetChatUserId}
-                initialTargetChannelId={targetChatChannelId}
+                activeConversationId={activeChatId}
+                onSelectConversation={handleSelectChatConversation}
               />
             )}
             {activeTab === 'directory' && (

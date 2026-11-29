@@ -61,6 +61,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         sessionStorage.clear();
         localStorage.removeItem('wavelink_last_active_tab');
         localStorage.removeItem('wavelink_last_chat_target');
+        localStorage.removeItem('wavelink_last_chat_channel');
       }
     } catch {
       // ignore storage access errors

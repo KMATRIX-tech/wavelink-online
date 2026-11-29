@@ -16,6 +16,7 @@ import {
   isRealUserPhotoUrl,
   getBestAuthUserPhotoUrl,
   fetchUserProfileCached,
+  getCachedUserProfile,
   resolveUserAvatarUrl
 } from '../firebase';
 import {
@@ -311,6 +312,7 @@ const VoiceNoteBubblePlayer: React.FC<VoiceNoteBubblePlayerProps> = ({ src, dura
 export const computeDmConversationId = (uidA: string, uidB: string): string => {
   const cleanA = String(uidA || '').trim();
   const cleanB = String(uidB || '').trim();
+  if (!cleanA || !cleanB || cleanA === cleanB) return '';
   const sorted = [cleanA, cleanB].sort();
   return `dm_${sorted[0]}_${sorted[1]}`;
 };
@@ -318,18 +320,22 @@ export const computeDmConversationId = (uidA: string, uidB: string): string => {
 /**
  * Safely extracts the other participant's UID from a `dm_<uid1>_<uid2>` conversationId,
  * even if one of the UIDs contains underscores (e.g. `wavelink_support_bot`).
+ * Returns empty string if `myUid` is not one of the two participants.
  */
 export const getOtherDmParticipantId = (conversationId: string, myUid: string): string => {
-  if (!conversationId || !conversationId.startsWith('dm_') || !myUid) return '';
-  const body = conversationId.slice(3);
-  if (body.startsWith(`${myUid}_`)) {
-    return body.slice(myUid.length + 1);
+  const cleanId = String(conversationId || '').trim();
+  const cleanMyUid = String(myUid || '').trim();
+  if (!cleanId || !cleanId.startsWith('dm_') || !cleanMyUid) return '';
+  const body = cleanId.slice(3);
+  if (body.startsWith(`${cleanMyUid}_`)) {
+    const other = body.slice(cleanMyUid.length + 1);
+    return other && other !== cleanMyUid ? other : '';
   }
-  if (body.endsWith(`_${myUid}`)) {
-    return body.slice(0, body.length - (myUid.length + 1));
+  if (body.endsWith(`_${cleanMyUid}`)) {
+    const other = body.slice(0, body.length - (cleanMyUid.length + 1));
+    return other && other !== cleanMyUid ? other : '';
   }
-  const parts = body.split('_');
-  return parts.find((p) => p !== myUid) || '';
+  return '';
 };
 
 /**
@@ -362,8 +368,8 @@ const getMessageTimestampMs = (msg: Partial<ChannelMessage> & { timestamp?: any 
 
 interface ChatChannelsViewProps {
   onOpenCall: (type: 'video' | 'voice', recipient?: CallRecipient) => void;
-  initialTargetUserId?: string;
-  initialTargetChannelId?: string;
+  activeConversationId: string;
+  onSelectConversation: (conversationId: string) => void;
 }
 
 const EMOJI_LIST = [
@@ -696,8 +702,8 @@ const ChatPersonGridCard: React.FC<ChatPersonGridCardProps> = ({
 
 export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   onOpenCall,
-  initialTargetUserId,
-  initialTargetChannelId
+  activeConversationId,
+  onSelectConversation
 }) => {
   const {
     currentUser,
@@ -718,13 +724,19 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     usePresenceManager();
   const [isBotReplying, setIsBotReplying] = useState(false);
 
-  // Active channel identifier: can be a groupId (e.g. `grp_...`) or DM id (`dm_...`)
-  const [activeChannel, setActiveChannel] = useState<string>(() => initialTargetChannelId || '');
-  // On mobile/tablet (< 1024px), start on the Chat List screen unless a specific target user or channel was requested
-  const [showMobileChannels, setShowMobileChannels] = useState<boolean>(() => {
-    if (initialTargetUserId || initialTargetChannelId) return false;
-    return typeof window !== 'undefined' ? window.innerWidth < 1024 : true;
-  });
+  // Single source of truth for the active conversation ID, owned by App.tsx and synced with URL `?chat=<id>`
+  const activeChannel = activeConversationId || '';
+  const setActiveChannel = onSelectConversation;
+  // On mobile/tablet (< 1024px), show inbox list whenever no conversation is open
+  const showMobileChannels = !activeChannel;
+  const activeChannelRef = useRef<string>(activeChannel);
+  activeChannelRef.current = activeChannel;
+  const showMobileChannelsRef = useRef<boolean>(showMobileChannels);
+  showMobileChannelsRef.current = showMobileChannels;
+  const activeOtherParticipantId =
+    activeChannel.startsWith('dm_') && currentUser?.uid
+      ? getOtherDmParticipantId(activeChannel, currentUser.uid)
+      : '';
   const [messages, setMessages] = useState<ChannelMessage[]>([]);
   const [chatLoadError, setChatLoadError] = useState<string | null>(null);
   const [retryTrigger, setRetryTrigger] = useState<number>(0);
@@ -918,20 +930,55 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     setFollowingMap((prev) => ({ ...prev, ...baseMap }));
   }, [currentUser?.uid, userProfile?.followingIds]);
 
+  // When opening a DM (from Profile, Search, People, Notification, or URL `?chat=`), allow texting and hydrate the recipient profile once if not yet cached
   useEffect(() => {
-    if (initialTargetUserId) {
-      setSearchedAllowedUserIds((prev) => {
-        if (prev.includes(initialTargetUserId)) return prev;
-        const next = [initialTargetUserId, ...prev].slice(0, 100);
-        try {
-          localStorage.setItem('wavelink_searched_chat_uids', JSON.stringify(next));
-        } catch {
-          // ignore
-        }
-        return next;
-      });
+    if (
+      !activeOtherParticipantId ||
+      activeOtherParticipantId === currentUser?.uid ||
+      activeOtherParticipantId === SUPPORT_BOT_ID
+    ) {
+      return;
     }
-  }, [initialTargetUserId]);
+
+    setSearchedAllowedUserIds((prev) => {
+      if (prev.includes(activeOtherParticipantId)) return prev;
+      const next = [activeOtherParticipantId, ...prev].slice(0, 100);
+      try {
+        localStorage.setItem('wavelink_searched_chat_uids', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+
+    const cached =
+      chatProfileMemoryCache.get(activeOtherParticipantId) ||
+      getCachedUserProfile(activeOtherParticipantId);
+    if (cached && cached.id) {
+      chatProfileMemoryCache.set(cached.id, cached);
+      setMembers((prev) => (prev.some((m) => m.id === cached.id) ? prev : [...prev, cached]));
+      return;
+    }
+
+    let isCancelled = false;
+    fetchUserProfileCached(activeOtherParticipantId)
+      .then((fetched) => {
+        if (isCancelled || !fetched || !fetched.id) return;
+        chatProfileMemoryCache.set(fetched.id, fetched);
+        batchCacheUserProfiles([fetched]);
+        setMembers((prev) => {
+          const exists = prev.some((m) => m.id === fetched.id);
+          return exists
+            ? prev.map((m) => (m.id === fetched.id ? { ...m, ...fetched } : m))
+            : [...prev, fetched];
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [activeOtherParticipantId, currentUser?.uid]);
 
   const handleToggleFollowInChat = async (targetPerson: UserProfile) => {
     if (!currentUser) return;
@@ -1192,13 +1239,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const [confirmDeleteChannelId, setConfirmDeleteChannelId] = useState<string | null>(null);
   const [focusedRowIndex, setFocusedRowIndex] = useState<number>(-1);
 
-  useEffect(() => {
-    if (initialTargetChannelId) {
-      setActiveChannel(initialTargetChannelId);
-      setShowMobileChannels(false);
-    }
-  }, [initialTargetChannelId]);
-
   // Detect virtual keyboard open/close on mobile via window.visualViewport and adjust chat bounds without clipping
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1375,21 +1415,22 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     };
   }, [showMobileChannels, activeChannel]);
 
-  // 1. Load ONLY the current user's followed contacts, invite-link contacts, and initialTargetUserId via in-memory cache (NEVER load the full users collection)
+  // Stable primitive keys so userProfile `lastSeen` updates never re-trigger contact loading
+  const followingIdsKey = (userProfile?.followingIds || []).join(',');
+  const contactIdsKey = (userProfile?.contactIds || []).join(',');
+
+  // 1. Load ONLY the current user's followed contacts and invite-link contacts via in-memory cache (NEVER auto-selects or overrides activeChannel)
   useEffect(() => {
     let isMounted = true;
     const loadKnownContacts = async () => {
       try {
         const contactUidSet = new Set<string>();
-        (userProfile?.followingIds || []).forEach((id) => {
+        followingIdsKey.split(',').forEach((id) => {
           if (id && id !== currentUser?.uid && id !== SUPPORT_BOT_ID) contactUidSet.add(id);
         });
-        (userProfile?.contactIds || []).forEach((id) => {
+        contactIdsKey.split(',').forEach((id) => {
           if (id && id !== currentUser?.uid && id !== SUPPORT_BOT_ID) contactUidSet.add(id);
         });
-        if (initialTargetUserId && initialTargetUserId !== currentUser?.uid && initialTargetUserId !== SUPPORT_BOT_ID) {
-          contactUidSet.add(initialTargetUserId);
-        }
 
         const uidsToFetch = Array.from(contactUidSet).filter((uid) => !chatProfileMemoryCache.has(uid));
         if (uidsToFetch.length > 0) {
@@ -1415,15 +1456,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         );
         setMembers([SUPPORT_BOT_PROFILE, ...cachedUsers]);
         setIsLoadingConversations(false);
-
-        if (initialTargetChannelId) {
-          setActiveChannel(initialTargetChannelId);
-          setShowMobileChannels(false);
-        } else if (initialTargetUserId && currentUser?.uid) {
-          const dmId = computeDmConversationId(currentUser.uid, initialTargetUserId);
-          setActiveChannel(dmId);
-          setShowMobileChannels(false);
-        }
       } catch {
         if (isMounted) {
           setMembers([SUPPORT_BOT_PROFILE]);
@@ -1435,7 +1467,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [currentUser?.uid, initialTargetUserId, initialTargetChannelId, userProfile?.followingIds, userProfile?.contactIds]);
+  }, [currentUser?.uid, followingIdsKey, contactIdsKey]);
 
   // 1b. Debounced (400ms) New Chat user search ONLY after typing at least 2 characters (limit 10, no listing of everyone)
   useEffect(() => {
@@ -1637,13 +1669,16 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       const otherUid = getOtherDmParticipantId(meta.id, currentUser.uid);
       if (otherUid && otherUid !== currentUser.uid && !knownIds.has(otherUid)) {
         knownIds.add(otherUid);
-        const cached = chatProfileMemoryCache.get(otherUid);
+        const cached =
+          chatProfileMemoryCache.get(otherUid) || getCachedUserProfile(otherUid);
         if (cached) {
           extraMembers.push({
             ...cached,
             photoURL: resolveUserAvatarUrl(otherUid, cached.photoURL, cached as Record<string, any>)
           });
         } else {
+          // Temporary display stub only — NEVER write synthetic placeholders into chatProfileMemoryCache
+          // so the real profile fetch always runs and replaces it cleanly.
           const synth: UserProfile = {
             id: otherUid,
             email: `${otherUid.slice(0, 8)}@wavelink.user`,
@@ -1657,7 +1692,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             isBanned: false,
             createdAt: meta.updatedAt || new Date().toISOString()
           };
-          chatProfileMemoryCache.set(otherUid, synth);
           extraMembers.push(synth);
         }
       }
@@ -1672,15 +1706,45 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     : '';
   const isDirectMessage = activeChannel.startsWith('dm_');
   const activeGroup = !isDirectMessage ? groups.find((g) => g.id === activeChannel) : null;
-  const activeOtherParticipantId =
-    isDirectMessage && currentUser?.uid
-      ? getOtherDmParticipantId(activeChannel, currentUser.uid)
-      : '';
-  const directRecipient = isDirectMessage
-    ? allMembers.find((m) => m.id === activeOtherParticipantId) ||
-      allMembers.find((m) => activeChannel.includes(m.id)) ||
-      (activeChannel.includes(SUPPORT_BOT_ID) ? SUPPORT_BOT_PROFILE : null)
-    : null;
+  const directRecipient: UserProfile | null = (() => {
+    if (!isDirectMessage || !activeOtherParticipantId) return null;
+    if (activeOtherParticipantId === SUPPORT_BOT_ID) return SUPPORT_BOT_PROFILE;
+    const matchedMember = allMembers.find((m) => m.id === activeOtherParticipantId);
+    if (matchedMember) return matchedMember;
+    const cachedProfile =
+      chatProfileMemoryCache.get(activeOtherParticipantId) ||
+      getCachedUserProfile(activeOtherParticipantId);
+    if (cachedProfile) {
+      return {
+        ...cachedProfile,
+        photoURL: resolveUserAvatarUrl(
+          activeOtherParticipantId,
+          cachedProfile.photoURL,
+          cachedProfile as Record<string, any>
+        )
+      };
+    }
+    // Temporary non-cached stub while 1-shot fetchUserProfileCached completes for a brand-new draft chat
+    const activeMeta = channelMetaMap[activeChannel];
+    return {
+      id: activeOtherParticipantId,
+      email: `${activeOtherParticipantId.slice(0, 8)}@wavelink.user`,
+      username: `@waver_${activeOtherParticipantId.slice(0, 6)}`,
+      displayName:
+        activeMeta?.lastMessageSenderId === activeOtherParticipantId &&
+        activeMeta?.lastMessageSenderName
+          ? activeMeta.lastMessageSenderName
+          : 'Loading...',
+      photoURL: resolveUserAvatarUrl(
+        activeOtherParticipantId,
+        undefined,
+        activeMeta as Record<string, any> | undefined
+      ),
+      status: 'active',
+      isBanned: false,
+      createdAt: activeMeta?.updatedAt || new Date().toISOString()
+    };
+  })();
   const isChattingWithSupportBot =
     isDirectMessage &&
     Boolean(
@@ -1855,7 +1919,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   );
 
   // 2b. Single real-time listener for DM channels metadata (where participants array-contains myUid, limit(convoFetchLimit), default 20)
-  // NOTE: Real-time message subcollection listener is strictly scoped ONLY to the open `activeChannel`.
+  // NOTE: Uses activeChannelRef so switching chats NEVER tears down or re-subscribes this listener,
+  // and incoming messages NEVER switch the open conversation.
   useEffect(() => {
     if (!currentUser?.uid) return;
 
@@ -1874,22 +1939,67 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           { text: string; senderId: string; senderName: string; createdAt: string }
         > = {};
         const nextBaselineUnread: Record<string, number> = {};
+        const currentOpenChannel = activeChannelRef.current;
+        const isMobileListShowing = showMobileChannelsRef.current;
 
         snapshot.forEach((docSnap) => {
           const data = docSnap.data() as ChatChannelMeta & {
             lastMessageSenderPhotoURL?: string;
             participantPhotos?: Record<string, string>;
           };
-          const chanId = docSnap.id;
 
           // Hide any empty conversation document that has zero messages (without deleting data)
           if (!data?.lastMessageText && !data?.lastMessageAt) {
             return;
           }
 
-          nextMetaMap[chanId] = { ...data, id: chanId };
+          // Canonicalize DM channel ID using BOTH participant UIDs so duplicate/legacy channel docs
+          // for the same pair merge cleanly under one deterministic ID without deleting any messages.
+          const participantsArr = Array.isArray(data?.participants)
+            ? data.participants.filter((uid): uid is string => typeof uid === 'string' && uid.trim().length > 0)
+            : [];
+          const otherUidFromParticipants = participantsArr.find((uid) => uid !== currentUser.uid) || '';
+          const otherUidFromDocId = docSnap.id.startsWith('dm_')
+            ? getOtherDmParticipantId(docSnap.id, currentUser.uid)
+            : '';
+          const resolvedOtherUid = otherUidFromParticipants || otherUidFromDocId;
+          const chanId =
+            resolvedOtherUid && resolvedOtherUid !== currentUser.uid
+              ? computeDmConversationId(currentUser.uid, resolvedOtherUid)
+              : docSnap.id;
+          if (!chanId) return;
+
+          const existingMeta = nextMetaMap[chanId];
+          const incomingMsgAt = data.lastMessageAt || data.updatedAt || '';
+          const existingMsgAt = existingMeta?.lastMessageAt || existingMeta?.updatedAt || '';
+          const incomingMs = incomingMsgAt ? Date.parse(incomingMsgAt) || 0 : 0;
+          const existingMs = existingMsgAt ? Date.parse(existingMsgAt) || 0 : 0;
+          const mergedLastSeen: Record<string, string> = {
+            ...(existingMeta?.lastSeen || {}),
+            ...(data?.lastSeen || {})
+          };
+
+          if (!existingMeta || incomingMs >= existingMs) {
+            nextMetaMap[chanId] = {
+              ...(existingMeta || {}),
+              ...data,
+              id: chanId,
+              lastSeen: mergedLastSeen
+            };
+          } else {
+            nextMetaMap[chanId] = {
+              ...data,
+              ...existingMeta,
+              id: chanId,
+              lastSeen: mergedLastSeen
+            };
+          }
+
           if (data?.typing && typeof data.typing === 'object') {
-            nextTypingMap[chanId] = data.typing as Record<string, TypingStatusEntry>;
+            nextTypingMap[chanId] = {
+              ...(nextTypingMap[chanId] || {}),
+              ...(data.typing as Record<string, TypingStatusEntry>)
+            };
             Object.entries(data.typing).forEach(([tUid, tEntry]) => {
               if (tUid && tEntry?.photoURL && isRealUserPhotoUrl(tEntry.photoURL)) {
                 recordDiscoveredUserAvatar(tUid, tEntry.photoURL, true);
@@ -1906,39 +2016,44 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           if (data?.lastMessageSenderId && isRealUserPhotoUrl(data.lastMessageSenderPhotoURL)) {
             recordDiscoveredUserAvatar(data.lastMessageSenderId, data.lastMessageSenderPhotoURL, true);
           }
-          if (chanId === activeChannel) {
-            setChannelLastSeen((data?.lastSeen as Record<string, string>) || {});
+          if (chanId === currentOpenChannel) {
+            setChannelLastSeen(mergedLastSeen);
           }
           if (data?.lastMessageText && data?.lastMessageSenderId) {
-            const msgAt = data.lastMessageAt || data.updatedAt || '';
-            nextLatestMap[chanId] = {
-              text: data.lastMessageText,
-              senderId: data.lastMessageSenderId,
-              senderName: data.lastMessageSenderName || 'Waver',
-              createdAt: msgAt
-            };
+            const prevLatest = nextLatestMap[chanId];
+            const prevLatestMs = prevLatest?.createdAt ? Date.parse(prevLatest.createdAt) || 0 : 0;
+            if (!prevLatest || incomingMs >= prevLatestMs) {
+              nextLatestMap[chanId] = {
+                text: data.lastMessageText,
+                senderId: data.lastMessageSenderId,
+                senderName: data.lastMessageSenderName || 'Waver',
+                createdAt: incomingMsgAt
+              };
+            }
             const isConvoCurrentlyOpen =
-              chanId === activeChannel &&
-              (!showMobileChannels || (typeof window !== 'undefined' && window.innerWidth >= 1024));
+              chanId === currentOpenChannel &&
+              (!isMobileListShowing || (typeof window !== 'undefined' && window.innerWidth >= 1024));
             const explicitUnread =
               typeof data?.unread?.[currentUser.uid] === 'number'
                 ? data.unread[currentUser.uid]
                 : typeof data?.unreadCounts?.[currentUser.uid] === 'number'
                 ? data.unreadCounts[currentUser.uid]
                 : undefined;
-            const mySeenIso = data?.lastSeen?.[currentUser.uid] || '';
+            const mySeenIso = mergedLastSeen[currentUser.uid] || '';
             const mySeenMs = mySeenIso ? Date.parse(mySeenIso) || 0 : 0;
-            const msgMs = msgAt ? Date.parse(msgAt) || 0 : 0;
 
+            let docUnread = 0;
             if (isConvoCurrentlyOpen) {
-              nextBaselineUnread[chanId] = 0;
+              docUnread = 0;
             } else if (typeof explicitUnread === 'number') {
-              nextBaselineUnread[chanId] = Math.max(0, explicitUnread);
-            } else if (data.lastMessageSenderId !== currentUser.uid && msgMs > mySeenMs) {
-              nextBaselineUnread[chanId] = 1;
-            } else {
-              nextBaselineUnread[chanId] = 0;
+              docUnread = Math.max(0, explicitUnread);
+            } else if (data.lastMessageSenderId !== currentUser.uid && incomingMs > mySeenMs) {
+              docUnread = 1;
             }
+
+            nextBaselineUnread[chanId] = isConvoCurrentlyOpen
+              ? 0
+              : Math.max(nextBaselineUnread[chanId] || 0, docUnread);
           }
         });
         setChannelMetaMap(nextMetaMap);
@@ -1958,7 +2073,17 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     );
 
     return () => unsub();
-  }, [currentUser?.uid, activeChannel, convoFetchLimit]);
+  }, [currentUser?.uid, convoFetchLimit]);
+
+  // Keep read-receipt `channelLastSeen` synced when switching activeChannel (0 extra Firestore reads)
+  useEffect(() => {
+    if (!activeChannel) {
+      setChannelLastSeen({});
+      return;
+    }
+    const meta = channelMetaMap[activeChannel];
+    setChannelLastSeen((meta?.lastSeen as Record<string, string>) || {});
+  }, [activeChannel, channelMetaMap]);
 
   // Cache participant user profiles in memory so each profile is read at most once (0 extra collection scans)
   useEffect(() => {
@@ -3847,7 +3972,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       setNewGroupDesc('');
       setSelectedMemberIds([]);
       setActiveChannel(groupId);
-      setShowMobileChannels(false);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'groups');
     } finally {
@@ -3890,9 +4014,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       }
 
       setIsGroupInfoOpen(false);
-      // Fallback active channel to next available
-      const remaining = groups.filter((g) => g.id !== group.id);
-      setActiveChannel(remaining[0]?.id || '');
+      // Return cleanly to inbox list without auto-jumping into another chat
+      setActiveChannel('');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `groups/${group.id}`);
     }
@@ -4025,8 +4148,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     try {
       await deleteDoc(doc(db, 'groups', activeGroup.id));
       setIsGroupInfoOpen(false);
-      const remaining = groups.filter((g) => g.id !== activeGroup.id);
-      setActiveChannel(remaining[0]?.id || '');
+      setActiveChannel('');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `groups/${activeGroup.id}`);
     }
@@ -4747,11 +4869,12 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   );
 
   const handleOpenMemberChat = (memberId: string, fromSearch = false) => {
-    if (!currentUser?.uid) return;
+    const targetId = String(memberId || '').trim();
+    if (!currentUser?.uid || !targetId || targetId === currentUser.uid) return;
     if (fromSearch || isSearchingUsers || isNewChatSheetOpen) {
       setSearchedAllowedUserIds((prev) => {
-        if (prev.includes(memberId)) return prev;
-        const next = [memberId, ...prev].slice(0, 100);
+        if (prev.includes(targetId)) return prev;
+        const next = [targetId, ...prev].slice(0, 100);
         try {
           localStorage.setItem('wavelink_searched_chat_uids', JSON.stringify(next));
         } catch {
@@ -4760,7 +4883,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         return next;
       });
     }
-    const dmId = computeDmConversationId(currentUser.uid, memberId);
+    const dmId = computeDmConversationId(currentUser.uid, targetId);
+    if (!dmId) return;
     setUnreadCountsByChannel((prev) => (prev[dmId] === 0 ? prev : { ...prev, [dmId]: 0 }));
     setActiveChannel(dmId);
     setReplyingTo(null);
@@ -4770,10 +4894,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     setIsMobileComposerOpen(false);
     setIsNewChatSheetOpen(false);
     setSwipedRowId(null);
-    setShowMobileChannels(false);
   };
 
   const handleOpenGroupChat = (groupId: string) => {
+    if (!groupId) return;
     setUnreadCountsByChannel((prev) => (prev[groupId] === 0 ? prev : { ...prev, [groupId]: 0 }));
     setActiveChannel(groupId);
     setReplyingTo(null);
@@ -4782,7 +4906,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     setShowMobileAttachTray(false);
     setIsMobileComposerOpen(false);
     setSwipedRowId(null);
-    setShowMobileChannels(false);
   };
 
   // Mark a single conversation as unread
@@ -4897,7 +5020,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     if (activeChannel === channelId) {
       setActiveChannel('');
       setMessages([]);
-      setShowMobileChannels(true);
     }
 
     if (channelId.startsWith('dm_') && channelMetaMap[channelId]) {
@@ -5827,7 +5949,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         return (
                           <div
                             key={group.id}
-                            className="wavelink-msg-row-wrap"
+                            data-swiped={isSwipedOpen ? 'true' : 'false'}
+                            className="wavelink-msg-row-wrap group/row"
                             onTouchStart={handleRowTouchStart}
                             onTouchMove={handleRowTouchMove}
                             onTouchEnd={handleRowTouchEnd}
@@ -5836,8 +5959,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                               setActionMenuRowId(group.id);
                             }}
                           >
-                            {/* Swipe-left Action Tray: Mute & Delete */}
-                            <div className="wavelink-msg-row-actions-tray">
+                            {/* Swipe-left Action Tray: Mute & Delete (hidden until swiped) */}
+                            <div
+                              className="wavelink-msg-row-actions-tray"
+                              aria-hidden={!isSwipedOpen}
+                            >
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -5927,8 +6053,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                     )}
                                   </div>
 
-                                  {/* Right side: Time + Mute Bell + Unread Badge */}
-                                  <div className="flex items-center gap-1.5 shrink-0">
+                                  {/* Right side: Time + muted badge (only when muted) + Desktop hover-only actions */}
+                                  <div className="flex items-center gap-1 shrink-0">
                                     {timeLabel && (
                                       <span
                                         className={`text-[11px] ${
@@ -5940,22 +6066,45 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                         {timeLabel}
                                       </span>
                                     )}
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        toggleMuteChannel(group.id);
-                                      }}
-                                      className={`p-1 rounded-full transition cursor-pointer ${
-                                        isMuted
-                                          ? 'text-amber-500 bg-amber-500/10'
-                                          : 'text-[var(--text-secondary)]/70 hover:text-[var(--text-primary)]'
-                                      }`}
-                                      title={isMuted ? 'Unmute group' : 'Mute group'}
-                                      aria-label={isMuted ? 'Unmute group' : 'Mute group'}
-                                    >
-                                      {isMuted ? <BellOff size={13} /> : <Bell size={13} />}
-                                    </button>
+                                    {isMuted && (
+                                      <span
+                                        className="inline-flex items-center justify-center text-amber-500"
+                                        title="Muted"
+                                        aria-label="Muted"
+                                      >
+                                        <BellOff size={12} />
+                                      </span>
+                                    )}
+                                    <div className="hidden lg:flex items-center gap-0.5 opacity-0 pointer-events-none group-hover/row:opacity-100 group-hover/row:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto transition-opacity">
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          toggleMuteChannel(group.id);
+                                        }}
+                                        className={`p-1 rounded-full transition cursor-pointer ${
+                                          isMuted
+                                            ? 'text-amber-500 bg-amber-500/10'
+                                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                                        }`}
+                                        title={isMuted ? 'Unmute group' : 'Mute group'}
+                                        aria-label={isMuted ? 'Unmute group' : 'Mute group'}
+                                      >
+                                        {isMuted ? <BellOff size={13} /> : <Bell size={13} />}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setActionMenuRowId(group.id);
+                                        }}
+                                        className="p-1 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition cursor-pointer"
+                                        title="Conversation actions"
+                                        aria-label="Conversation actions"
+                                      >
+                                        <MoreHorizontal size={14} />
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
 
@@ -6018,7 +6167,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       return (
                         <div
                           key={dmId}
-                          className="wavelink-msg-row-wrap"
+                          data-swiped={isSwipedOpen ? 'true' : 'false'}
+                          className="wavelink-msg-row-wrap group/row"
                           onTouchStart={handleRowTouchStart}
                           onTouchMove={handleRowTouchMove}
                           onTouchEnd={handleRowTouchEnd}
@@ -6027,8 +6177,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                             setActionMenuRowId(dmId);
                           }}
                         >
-                          {/* Swipe-left Action Tray: Mute & Delete */}
-                          <div className="wavelink-msg-row-actions-tray">
+                          {/* Swipe-left Action Tray: Mute & Delete (hidden until swiped) */}
+                          <div
+                            className="wavelink-msg-row-actions-tray"
+                            aria-hidden={!isSwipedOpen}
+                          >
                             <button
                               type="button"
                               onClick={(e) => {
@@ -6149,8 +6302,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                   ) : null}
                                 </div>
 
-                                {/* Right side: Time ("2m", "08:24", "Yesterday") + Small Bell Icon to Mute/Unmute */}
-                                <div className="flex items-center gap-1.5 shrink-0">
+                                {/* Right side: Time + muted badge (only when muted) + Desktop hover-only actions */}
+                                <div className="flex items-center gap-1 shrink-0">
                                   {compactTime && (
                                     <span
                                       className={`text-[11px] ${
@@ -6162,22 +6315,45 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                       {compactTime}
                                     </span>
                                   )}
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      toggleMuteChannel(dmId);
-                                    }}
-                                    className={`p-1 rounded-full transition cursor-pointer ${
-                                      isMuted
-                                        ? 'text-amber-500 bg-amber-500/10'
-                                        : 'text-[var(--text-secondary)]/70 hover:text-[var(--text-primary)]'
-                                    }`}
-                                    title={isMuted ? 'Unmute chat' : 'Mute chat'}
-                                    aria-label={isMuted ? 'Unmute chat' : 'Mute chat'}
-                                  >
-                                    {isMuted ? <BellOff size={13} /> : <Bell size={13} />}
-                                  </button>
+                                  {isMuted && (
+                                    <span
+                                      className="inline-flex items-center justify-center text-amber-500"
+                                      title="Muted"
+                                      aria-label="Muted"
+                                    >
+                                      <BellOff size={12} />
+                                    </span>
+                                  )}
+                                  <div className="hidden lg:flex items-center gap-0.5 opacity-0 pointer-events-none group-hover/row:opacity-100 group-hover/row:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto transition-opacity">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleMuteChannel(dmId);
+                                      }}
+                                      className={`p-1 rounded-full transition cursor-pointer ${
+                                        isMuted
+                                          ? 'text-amber-500 bg-amber-500/10'
+                                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                                      }`}
+                                      title={isMuted ? 'Unmute chat' : 'Mute chat'}
+                                      aria-label={isMuted ? 'Unmute chat' : 'Mute chat'}
+                                    >
+                                      {isMuted ? <BellOff size={13} /> : <Bell size={13} />}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setActionMenuRowId(dmId);
+                                      }}
+                                      className="p-1 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition cursor-pointer"
+                                      title="Conversation actions"
+                                      aria-label="Conversation actions"
+                                    >
+                                      <MoreHorizontal size={14} />
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
 
@@ -6957,7 +7133,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setShowMobileChannels(true);
                   setActiveChannel('');
                   setShowHeaderMenu(false);
                   setShowMobileAttachTray(false);
@@ -7356,7 +7531,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setShowMobileChannels(true);
                   setActiveChannel('');
                 }}
                 className="lg:hidden min-w-[44px] min-h-[44px] px-2 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-primary)] hover:border-[var(--accent-primary)] flex items-center justify-center shrink-0 cursor-pointer"
@@ -7679,7 +7853,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     type="button"
                     onClick={() => {
                       setActiveChannel('');
-                      setShowMobileChannels(true);
                       setShowHeaderMenu(false);
                     }}
                     className="hidden lg:flex w-full min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] items-center gap-2.5 cursor-pointer"

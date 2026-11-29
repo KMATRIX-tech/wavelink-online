@@ -5651,6 +5651,16 @@ html[data-has-custom-bg="true"] .wavelink-feed-vivid-bg {
   display: flex;
   align-items: stretch;
   z-index: 1;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 160ms ease, visibility 160ms ease;
+}
+
+.wavelink-msg-row-wrap[data-swiped="true"] .wavelink-msg-row-actions-tray {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .wavelink-msg-row-card {
