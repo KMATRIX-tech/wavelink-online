@@ -3,6 +3,11 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useDataSaver } from '../services/dataSaverService';
 import { useAfricanRegion, AFRICAN_COUNTRIES, KANGA_PATTERN_FRAMES } from '../utils/africanCultureConfig';
+import {
+  fetchChallengesCached,
+  getActiveChallengeFromList,
+  getChallengeNormalizedStatus,
+} from '../services/challengesService';
 import { ActiveTab, AfricanCountryCode } from '../types';
 import { triggerHaptic } from '../utils/haptics';
 import {
@@ -15,10 +20,10 @@ import {
   Plus,
   Check,
   Zap,
-  Globe,
   HelpCircle,
   Compass,
   LogOut,
+  Trophy,
   X
 } from 'lucide-react';
 import { inviteFriends } from '../utils/share.js';
@@ -38,6 +43,7 @@ interface TopHeaderProps {
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
+  activeTab,
   onNavigateTab,
   onStartChat,
   onSelectHashtag,
@@ -47,7 +53,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 }) => {
   const { currentUser, userProfile, updateUserProfile, signOut } = useAuth();
   const { language, setLanguage, t } = useLanguage();
-  const { enabled: isDataSaverOn, setEnabled: toggleDataSaver, formattedSaved } = useDataSaver();
+  const { enabled: isDataSaverOn, setEnabled: toggleDataSaver } = useDataSaver();
   const { countryMeta, setCountryCode, patternFrame } = useAfricanRegion(userProfile);
 
   const activeFrameClass =
@@ -61,10 +67,52 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const [isLangCountryOpen, setIsLangCountryOpen] = useState(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
+  const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
+  const [hasUnjoinedActiveChallenge, setHasUnjoinedActiveChallenge] = useState(false);
 
   const langCountryRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
+
+  // Check cached challenges once on mount (uses 5-min cache, 0 real-time listeners) for active unjoined challenge dot
+  useEffect(() => {
+    if (!currentUser?.uid) {
+      setHasUnjoinedActiveChallenge(false);
+      return;
+    }
+    let mounted = true;
+    const evaluateActiveChallengeDot = async () => {
+      try {
+        const list = await fetchChallengesCached(false);
+        if (!mounted) return;
+        const active = getActiveChallengeFromList(list);
+        if (!active) {
+          setHasUnjoinedActiveChallenge(false);
+          return;
+        }
+        const st = getChallengeNormalizedStatus(active);
+        if (st !== 'open' && st !== 'voting') {
+          setHasUnjoinedActiveChallenge(false);
+          return;
+        }
+        const joinedKey = `wavelink_joined_challenge_${currentUser.uid}_${active.id}`;
+        const alreadyJoined = localStorage.getItem(joinedKey) === '1';
+        setHasUnjoinedActiveChallenge(!alreadyJoined);
+      } catch {
+        // non-fatal
+      }
+    };
+    void evaluateActiveChallengeDot();
+
+    const handleChallengeJoined = () => {
+      setHasUnjoinedActiveChallenge(false);
+    };
+    window.addEventListener('wavelink:challenge-joined', handleChallengeJoined);
+    return () => {
+      mounted = false;
+      window.removeEventListener('wavelink:challenge-joined', handleChallengeJoined);
+    };
+  }, [currentUser?.uid]);
 
   // Close menus on outside click
   useEffect(() => {
@@ -100,6 +148,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   }, []);
 
   const pointsCount = (userProfile?.wavePoints ?? 15).toLocaleString();
+  const isChallengesActive = activeTab === 'trending';
 
   return (
     <header className="sticky top-0 z-30 w-full bg-[var(--bg-surface)]/95 backdrop-blur-md border-b border-[var(--border-hairline)] safe-area-top transition-all">
@@ -116,7 +165,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       )}
 
       <div className="w-full max-w-7xl mx-auto px-2 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-14 sm:h-16 gap-1.5 sm:gap-4 min-w-0">
+        <div className="flex items-center justify-between h-14 sm:h-16 gap-1 sm:gap-3 min-w-0">
           {/* 1. Left: Single Logo & Brand Mark */}
           <div
             onClick={() => {
@@ -131,15 +180,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             <div className="w-8 h-8 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shadow-xs shrink-0">
               <Waves size={16} />
             </div>
-            <span className="hidden min-[400px]:inline font-extrabold text-base sm:text-lg tracking-tight text-[#1C1917] dark:text-stone-100">
+            <span className="hidden min-[440px]:inline font-extrabold text-base sm:text-lg tracking-tight text-[#1C1917] dark:text-stone-100">
               Wave<span className="text-[#2563EB]">Link</span>
             </span>
           </div>
 
-          {/* 2. Center: One Search Box that expands when tapped */}
+          {/* 2. Center: Search Box on >= 480px, or Compact Search Icon Button on < 480px */}
           <div
             ref={searchContainerRef}
-            className={`min-w-0 transition-all duration-200 ${
+            className={`hidden min-[480px]:block min-w-0 transition-all duration-200 ${
               isSearchExpanded
                 ? 'flex-1 max-w-lg'
                 : 'flex-1 max-w-xs sm:max-w-sm md:max-w-md'
@@ -166,8 +215,25 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             </div>
           </div>
 
-          {/* 3. Right: Exactly 5 items visible (Points Chip, Country/Lang, More Menu, Bell, Avatar) */}
+          {/* 3. Right Cluster: Compact on mobile (360px/390px) with zero horizontal overflow */}
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            {/* Mobile (< 480px) Search Toggle Button */}
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setIsMobileSearchOpen((prev) => !prev);
+                setIsLangCountryOpen(false);
+                setIsMoreMenuOpen(false);
+              }}
+              className="min-[480px]:hidden h-9 w-9 rounded-xl bg-stone-100 hover:bg-stone-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 border border-stone-200/80 dark:border-stone-700 flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0"
+              title={t('search.placeholder') || 'Search'}
+              aria-label="Search"
+              aria-expanded={isMobileSearchOpen}
+            >
+              {isMobileSearchOpen ? <X size={15} /> : <Search size={15} />}
+            </button>
+
             {/* Item 1: Points Chip */}
             <button
               type="button"
@@ -176,15 +242,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 if (onNavigateTab) onNavigateTab('settings');
               }}
               title={`${pointsCount} WavePoints`}
-              className="min-h-[2.75rem] px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200/80 dark:border-amber-800/60 text-xs font-extrabold flex items-center gap-1 transition active:scale-95 cursor-pointer"
+              className="h-9 sm:min-h-[2.5rem] px-2 sm:px-3 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200/80 dark:border-amber-800/60 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 transition active:scale-95 cursor-pointer shrink-0"
             >
-              <Sparkles size={13} className="text-amber-600 shrink-0" />
+              <Sparkles size={12} className="text-amber-600 shrink-0" />
               <span className="tabular-nums">{pointsCount}</span>
-              <span className="hidden sm:inline text-[10px] text-amber-700/80 font-bold">pts</span>
+              <span className="hidden md:inline text-[10px] text-amber-700/80 font-bold">pts</span>
             </button>
 
             {/* Item 2: Small Country & Language Choice Menu */}
-            <div className="relative" ref={langCountryRef}>
+            <div className="relative shrink-0" ref={langCountryRef}>
               <button
                 type="button"
                 onClick={() => {
@@ -192,13 +258,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   setIsLangCountryOpen((prev) => !prev);
                   setIsMoreMenuOpen(false);
                 }}
-                className="min-h-[2.75rem] min-w-[2.75rem] px-2.5 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 border border-stone-200/80 dark:border-stone-700 text-xs font-extrabold flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer"
+                className="h-9 sm:min-h-[2.5rem] min-w-[2.25rem] sm:min-w-[2.5rem] px-2 py-1 rounded-xl bg-stone-100 hover:bg-stone-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 border border-stone-200/80 dark:border-stone-700 text-xs font-extrabold flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer"
                 title={`${countryMeta.flag} ${countryMeta.nameEn} · ${language === 'sw' ? 'Kiswahili' : 'English'}`}
                 aria-label="Country and Language"
                 aria-expanded={isLangCountryOpen}
               >
                 <span>{countryMeta.flag}</span>
-                <span className="hidden min-[380px]:inline text-[11px] font-bold">{language.toUpperCase()}</span>
+                <span className="hidden sm:inline text-[11px] font-bold">{language.toUpperCase()}</span>
               </button>
 
               {isLangCountryOpen && (
@@ -216,7 +282,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           updateUserProfile({ language: 'en' }).catch(() => {});
                           setIsLangCountryOpen(false);
                         }}
-                        className={`min-h-[2.75rem] py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
+                        className={`min-h-[2.5rem] py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
                           language === 'en'
                             ? 'bg-[#2563EB] text-white shadow-2xs'
                             : 'bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-200'
@@ -232,7 +298,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           updateUserProfile({ language: 'sw' }).catch(() => {});
                           setIsLangCountryOpen(false);
                         }}
-                        className={`min-h-[2.75rem] py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
+                        className={`min-h-[2.5rem] py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
                           language === 'sw'
                             ? 'bg-[#0D9488] text-white shadow-2xs'
                             : 'bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-200'
@@ -264,7 +330,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                               }).catch(() => {});
                               setIsLangCountryOpen(false);
                             }}
-                            className={`w-full min-h-[2.75rem] py-2 px-2.5 rounded-xl text-xs flex items-center justify-between transition cursor-pointer ${
+                            className={`w-full min-h-[2.5rem] py-2 px-2.5 rounded-xl text-xs flex items-center justify-between transition cursor-pointer ${
                               isSelected
                                 ? 'bg-teal-50 dark:bg-teal-950/40 text-[#0D9488] font-bold'
                                 : 'hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300'
@@ -286,8 +352,35 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               )}
             </div>
 
-            {/* Item 3: ‘+’ or ‘More’ Menu (Houses Live Talk, WELINK AI, Invite Friends, Data Saver) */}
-            <div className="relative" ref={moreMenuRef}>
+            {/* Item 3: Challenges Trophy Button (Opens same Challenges page as desktop sidebar Trophy button) */}
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('tab');
+                if (onNavigateTab) onNavigateTab('trending');
+              }}
+              className={`relative h-9 sm:min-h-[2.5rem] min-w-[2.25rem] sm:min-w-[2.5rem] px-2 sm:px-2.5 py-1 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shrink-0 ${
+                isChallengesActive
+                  ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                  : 'bg-stone-100 hover:bg-stone-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-amber-600 dark:text-amber-400 border-stone-200/80 dark:border-stone-700'
+              }`}
+              title={language === 'sw' ? 'Mashindano (Challenges)' : 'Challenges'}
+              aria-label={language === 'sw' ? 'Mashindano (Challenges)' : 'Challenges'}
+            >
+              <Trophy size={15} className="shrink-0" />
+              <span className="hidden lg:inline text-[11px] font-extrabold">
+                {language === 'sw' ? 'Mashindano' : 'Challenges'}
+              </span>
+              {hasUnjoinedActiveChallenge && (
+                <span
+                  aria-label="Active challenge available"
+                  className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-[var(--bg-surface)] animate-pulse"
+                />
+              )}
+            </button>
+
+            {/* Item 4: ‘+’ or ‘More’ Menu (Houses Live Talk, WELINK AI, Invite Friends, Help, Tour, Data Saver, Log Out) */}
+            <div className="relative shrink-0" ref={moreMenuRef}>
               <button
                 type="button"
                 onClick={() => {
@@ -295,7 +388,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   setIsMoreMenuOpen((prev) => !prev);
                   setIsLangCountryOpen(false);
                 }}
-                className="min-h-[2.75rem] min-w-[2.75rem] p-2 rounded-xl bg-stone-100 hover:bg-stone-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 border border-stone-200/80 dark:border-stone-700 text-xs font-bold flex items-center justify-center transition active:scale-95 cursor-pointer"
+                className="h-9 sm:min-h-[2.5rem] w-9 sm:min-w-[2.5rem] p-1.5 rounded-xl bg-stone-100 hover:bg-stone-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 border border-stone-200/80 dark:border-stone-700 text-xs font-bold flex items-center justify-center transition active:scale-95 cursor-pointer"
                 title={t('header.more')}
                 aria-label={t('header.more')}
                 aria-expanded={isMoreMenuOpen}
@@ -304,7 +397,26 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </button>
 
               {isMoreMenuOpen && (
-                <div className="absolute right-0 top-full mt-2 w-52 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 shadow-xl p-2 z-50 animate-in fade-in space-y-1">
+                <div className="absolute right-0 top-full mt-2 w-56 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 shadow-xl p-2 z-50 animate-in fade-in space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMoreMenuOpen(false);
+                      if (onNavigateTab) onNavigateTab('trending');
+                    }}
+                    className="w-full min-h-[2.5rem] px-3 py-2 rounded-xl hover:bg-amber-50 dark:hover:bg-amber-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center justify-between gap-2 transition cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-7 h-7 rounded-lg bg-amber-100 dark:bg-amber-900/40 text-amber-600 flex items-center justify-center shrink-0">
+                        <Trophy size={14} />
+                      </div>
+                      <span>{language === 'sw' ? 'Mashindano' : 'Challenges'}</span>
+                    </div>
+                    {hasUnjoinedActiveChallenge && (
+                      <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                    )}
+                  </button>
+
                   {onOpenWelink && (
                     <>
                       <button
@@ -313,7 +425,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           setIsMoreMenuOpen(false);
                           onOpenWelink('voice');
                         }}
-                        className="w-full min-h-[2.75rem] px-3 py-2 rounded-xl hover:bg-teal-50 dark:hover:bg-teal-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center gap-2.5 transition cursor-pointer"
+                        className="w-full min-h-[2.5rem] px-3 py-2 rounded-xl hover:bg-teal-50 dark:hover:bg-teal-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center gap-2.5 transition cursor-pointer"
                       >
                         <div className="w-7 h-7 rounded-lg bg-teal-100 dark:bg-teal-900/40 text-[#0D9488] flex items-center justify-center shrink-0">
                           <Mic size={14} />
@@ -327,7 +439,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           setIsMoreMenuOpen(false);
                           onOpenWelink('chat');
                         }}
-                        className="w-full min-h-[2.75rem] px-3 py-2 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center gap-2.5 transition cursor-pointer"
+                        className="w-full min-h-[2.5rem] px-3 py-2 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center gap-2.5 transition cursor-pointer"
                       >
                         <div className="w-7 h-7 rounded-lg bg-blue-100 dark:bg-blue-900/40 text-[#2563EB] flex items-center justify-center shrink-0">
                           <Sparkles size={14} />
@@ -343,7 +455,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       setIsMoreMenuOpen(false);
                       inviteFriends();
                     }}
-                    className="w-full min-h-[2.75rem] px-3 py-2 rounded-xl hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center gap-2.5 transition cursor-pointer"
+                    className="w-full min-h-[2.5rem] px-3 py-2 rounded-xl hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center gap-2.5 transition cursor-pointer"
                   >
                     <div className="w-7 h-7 rounded-lg bg-emerald-100 dark:bg-emerald-900/40 text-emerald-600 flex items-center justify-center shrink-0">
                       <UserPlus size={14} />
@@ -358,7 +470,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         setIsMoreMenuOpen(false);
                         window.dispatchEvent(new CustomEvent('wavelink:open-help'));
                       }}
-                      className="w-full min-h-[2.75rem] px-3 py-2 rounded-xl hover:bg-teal-50 dark:hover:bg-teal-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center gap-2.5 transition cursor-pointer"
+                      className="w-full min-h-[2.5rem] px-3 py-2 rounded-xl hover:bg-teal-50 dark:hover:bg-teal-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center gap-2.5 transition cursor-pointer"
                     >
                       <div className="w-7 h-7 rounded-lg bg-teal-100 dark:bg-teal-900/40 text-[#0D9488] flex items-center justify-center shrink-0">
                         <HelpCircle size={14} />
@@ -372,7 +484,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         setIsMoreMenuOpen(false);
                         window.dispatchEvent(new CustomEvent('wavelink:open-tour'));
                       }}
-                      className="w-full min-h-[2.75rem] px-3 py-2 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center gap-2.5 transition cursor-pointer"
+                      className="w-full min-h-[2.5rem] px-3 py-2 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-950/40 text-left text-xs font-extrabold text-stone-800 dark:text-stone-200 flex items-center gap-2.5 transition cursor-pointer"
                     >
                       <div className="w-7 h-7 rounded-lg bg-blue-100 dark:bg-blue-900/40 text-[#2563EB] flex items-center justify-center shrink-0">
                         <Compass size={14} />
@@ -385,9 +497,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        toggleDataSaver();
+                        const next = !isDataSaverOn;
+                        toggleDataSaver(next);
+                        updateUserProfile({ dataSaverEnabled: next }).catch(() => {});
                       }}
-                      className="w-full min-h-[2.75rem] px-3 py-2 rounded-xl hover:bg-stone-100 dark:hover:bg-stone-800 text-left text-xs flex items-center justify-between transition cursor-pointer"
+                      className="w-full min-h-[2.5rem] px-3 py-2 rounded-xl hover:bg-stone-100 dark:hover:bg-stone-800 text-left text-xs flex items-center justify-between transition cursor-pointer"
                     >
                       <div className="flex items-center gap-2.5">
                         <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
@@ -396,7 +510,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           <Zap size={14} />
                         </div>
                         <span className="font-extrabold text-stone-800 dark:text-stone-200">
-                          {language === 'sw' ? 'Okoa Data' : 'Data Saver'}
+                          {language === 'sw' ? 'Okoa Data (720p)' : 'Data saver (720p)'}
                         </span>
                       </div>
                       <span className={`w-2 h-2 rounded-full ${isDataSaverOn ? 'bg-[#0D9488]' : 'bg-stone-300'}`} />
@@ -410,7 +524,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           setIsMoreMenuOpen(false);
                           void signOut();
                         }}
-                        className="w-full min-h-[2.75rem] px-3 py-2 rounded-xl bg-rose-50/80 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-950/60 text-left text-xs font-extrabold text-rose-700 dark:text-rose-300 flex items-center gap-2.5 transition cursor-pointer"
+                        className="w-full min-h-[2.5rem] px-3 py-2 rounded-xl bg-rose-50/80 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-950/60 text-left text-xs font-extrabold text-rose-700 dark:text-rose-300 flex items-center gap-2.5 transition cursor-pointer"
                       >
                         <div className="w-7 h-7 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0">
                           <LogOut size={14} />
@@ -423,22 +537,22 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               )}
             </div>
 
-            {/* Direct 1-Tap Help Button */}
+            {/* Direct 1-Tap Help Button (visible on >= 640px; on mobile it lives inside + menu to prevent overflow) */}
             <button
               type="button"
               onClick={() => {
                 triggerHaptic('light');
                 window.dispatchEvent(new CustomEvent('wavelink:open-help'));
               }}
-              className="min-h-[2.75rem] min-w-[2.75rem] px-2.5 py-2 rounded-xl bg-stone-100 hover:bg-stone-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 border border-stone-200/80 dark:border-stone-700 text-xs font-extrabold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+              className="hidden sm:flex min-h-[2.5rem] min-w-[2.5rem] px-2.5 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 border border-stone-200/80 dark:border-stone-700 text-xs font-extrabold items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shrink-0"
               title={language === 'sw' ? 'Msaada' : 'Help'}
               aria-label={language === 'sw' ? 'Msaada' : 'Help'}
             >
-              <HelpCircle size={16} className="text-[#2563EB]" />
-              <span className="hidden sm:inline">{language === 'sw' ? 'Msaada' : 'Help'}</span>
+              <HelpCircle size={15} className="text-[#2563EB]" />
+              <span className="hidden md:inline">{language === 'sw' ? 'Msaada' : 'Help'}</span>
             </button>
 
-            {/* Item 4: Notifications Bell Menu */}
+            {/* Item 5: Notifications Bell Menu */}
             <NotificationsPopover
               onNavigateTab={onNavigateTab}
               onStartChat={onStartChat}
@@ -446,7 +560,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               unreadNotificationCount={unreadNotificationCount}
             />
 
-            {/* Item 5: Profile Avatar */}
+            {/* Item 6: Profile Avatar */}
             {currentUser && (
               <button
                 type="button"
@@ -454,7 +568,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   triggerHaptic('tab');
                   if (onNavigateTab) onNavigateTab('settings');
                 }}
-                className={`relative min-w-[2.75rem] min-h-[2.75rem] rounded-full focus:outline-none ring-2 ring-transparent hover:ring-[#2563EB]/20 transition shrink-0 flex items-center justify-center cursor-pointer ${activeFrameClass}`}
+                className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-full focus:outline-none ring-2 ring-transparent hover:ring-[#2563EB]/20 transition shrink-0 flex items-center justify-center cursor-pointer ${activeFrameClass}`}
                 title="Profile"
                 aria-label="Profile"
               >
@@ -467,7 +581,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   }
                   alt="Profile"
                   fallbackName={userProfile?.displayName || currentUser.displayName || 'Waver'}
-                  size={36}
+                  size={34}
                   showStatus={true}
                   onlyWhenVisible={false}
                   targetProfile={userProfile}
@@ -476,7 +590,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </button>
             )}
 
-            {/* Item 6: Direct 1-Tap Log Out Button */}
+            {/* Item 7: Direct 1-Tap Log Out Button (visible on >= 640px; on mobile it lives inside + menu to prevent overflow) */}
             {currentUser && (
               <button
                 type="button"
@@ -484,17 +598,38 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   triggerHaptic('light');
                   void signOut();
                 }}
-                className="min-h-[2.75rem] min-w-[2.75rem] px-2.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800/70 text-xs font-extrabold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+                className="hidden sm:flex min-h-[2.5rem] min-w-[2.5rem] px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800/70 text-xs font-extrabold items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shrink-0"
                 title={language === 'sw' ? 'Toka' : 'Log Out'}
                 aria-label={language === 'sw' ? 'Toka' : 'Log Out'}
               >
-                <LogOut size={16} />
+                <LogOut size={15} />
                 <span className="hidden md:inline">{language === 'sw' ? 'Toka' : 'Log Out'}</span>
               </button>
             )}
           </div>
         </div>
+
+        {/* Mobile (< 480px) Expandable Search Bar Row */}
+        {isMobileSearchOpen && (
+          <div className="min-[480px]:hidden pb-2.5 pt-0.5 animate-in fade-in duration-150">
+            <GlobalSearchBar
+              onNavigateTab={(tab) => {
+                setIsMobileSearchOpen(false);
+                if (onNavigateTab) onNavigateTab(tab);
+              }}
+              onStartChat={(uid) => {
+                setIsMobileSearchOpen(false);
+                if (onStartChat) onStartChat(uid);
+              }}
+              onSelectHashtag={(tag) => {
+                setIsMobileSearchOpen(false);
+                if (onSelectHashtag) onSelectHashtag(tag);
+              }}
+            />
+          </div>
+        )}
       </div>
     </header>
   );
 };
+

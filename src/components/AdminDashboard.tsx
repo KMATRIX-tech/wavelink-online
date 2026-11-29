@@ -65,6 +65,7 @@ import { AnnouncementsView } from './AnnouncementsView';
 import { TrendingChallengesView } from './TrendingChallengesView';
 import { ModerationQueuePanel } from './ModerationQueuePanel';
 import { AdminChallengesManager } from './AdminChallengesManager';
+import { AdminUsernameRecoveryTool } from './AdminUsernameRecoveryTool';
 import {
   SUPPORT_BOT_ID,
   SUPPORT_BOT_EMAIL,
@@ -156,7 +157,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       ADMIN_EMAILS.includes(currentUser.email.trim().toLowerCase())
   );
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'challenges' | 'complaints' | 'members' | 'updates_group' | 'verifications' | 'calls' | 'payments' | 'audit' | 'upgrades' | 'duplicates'>(() =>
+  const [activeTab, setActiveTab] = useState<'overview' | 'challenges' | 'complaints' | 'members' | 'username_recovery' | 'updates_group' | 'verifications' | 'calls' | 'payments' | 'audit' | 'upgrades' | 'duplicates'>(() =>
     isSupportHelper ? 'complaints' : 'overview'
   );
   const [serverAdminVerified, setServerAdminVerified] = useState<boolean>(
@@ -2429,6 +2430,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
           </button>
         )}
 
+        {!isSupportHelper && (
+          <button
+            onClick={() => setActiveTab('username_recovery')}
+            className={`px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap ${
+              activeTab === 'username_recovery'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100'
+            }`}
+          >
+            <ShieldCheck size={15} />
+            <span>Username Recovery (wave#### Fix)</span>
+          </button>
+        )}
+
         <button
           onClick={() => setActiveTab('audit')}
           className={`px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap ${
@@ -4323,9 +4338,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
         </div>
       )}
 
+      {/* Tab: Username Recovery (Step 2 Dry-Run + Step 3 Transactional Restore) */}
+      {activeTab === 'username_recovery' && (
+        <AdminUsernameRecoveryTool
+          initialUsers={users}
+          onUsersUpdated={(restoredMap) => {
+            setUsers((prev) =>
+              prev.map((u) =>
+                restoredMap[u.id]
+                  ? {
+                      ...u,
+                      username: restoredMap[u.id].username,
+                      usernameLower: restoredMap[u.id].usernameLower,
+                      usernameIsPlaceholder: false
+                    }
+                  : u
+              )
+            );
+          }}
+        />
+      )}
+
       {/* Tab 2: Member Moderation Directory */}
       {activeTab === 'members' && (
-        <div className="bg-white dark:bg-[#131927] border border-gray-200 dark:border-gray-800 rounded-3xl p-6 shadow-xs space-y-4">
+        <div className="space-y-6">
+          <AdminUsernameRecoveryTool
+            initialUsers={users}
+            onUsersUpdated={(restoredMap) => {
+              setUsers((prev) =>
+                prev.map((u) =>
+                  restoredMap[u.id]
+                    ? {
+                        ...u,
+                        username: restoredMap[u.id].username,
+                        usernameLower: restoredMap[u.id].usernameLower,
+                        usernameIsPlaceholder: false
+                      }
+                    : u
+                )
+              );
+            }}
+          />
+          <div className="bg-white dark:bg-[#131927] border border-gray-200 dark:border-gray-800 rounded-3xl p-6 shadow-xs space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-base text-gray-900 dark:text-white flex items-center gap-2">
               <Users className="text-purple-600" size={18} />
@@ -4584,6 +4638,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                 })}
               </tbody>
             </table>
+          </div>
           </div>
         </div>
       )}

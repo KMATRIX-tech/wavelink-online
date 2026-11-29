@@ -306,6 +306,10 @@ service cloud.firestore {
     function isValidUserProfilePayload(data) {
       return isValidOptionalString(data, 'displayName', 80) &&
         isValidOptionalString(data, 'username', 50) &&
+        isValidOptionalString(data, 'usernameLower', 50) &&
+        (!('usernameIsPlaceholder' in data) || data.usernameIsPlaceholder == null || data.usernameIsPlaceholder is bool) &&
+        isValidOptionalString(data, 'lastUsernameChangedAt', 64) &&
+        isValidOptionalString(data, 'previousPlaceholderUsername', 60) &&
         isValidOptionalString(data, 'bio', 500) &&
         isValidOptionalString(data, 'email', 160) &&
         isValidOptionalString(data, 'photoURL', 150000) &&
@@ -368,6 +372,10 @@ service cloud.firestore {
     function isValidUserProfileUpdatePayload(data, changed) {
       return (!changed.hasAny(['displayName']) || isValidOptionalString(data, 'displayName', 80)) &&
         (!changed.hasAny(['username']) || isValidOptionalString(data, 'username', 50)) &&
+        (!changed.hasAny(['usernameLower']) || isValidOptionalString(data, 'usernameLower', 50)) &&
+        (!changed.hasAny(['usernameIsPlaceholder']) || !('usernameIsPlaceholder' in data) || data.usernameIsPlaceholder == null || data.usernameIsPlaceholder is bool) &&
+        (!changed.hasAny(['lastUsernameChangedAt']) || isValidOptionalString(data, 'lastUsernameChangedAt', 64)) &&
+        (!changed.hasAny(['previousPlaceholderUsername']) || isValidOptionalString(data, 'previousPlaceholderUsername', 60)) &&
         (!changed.hasAny(['bio']) || isValidOptionalString(data, 'bio', 500)) &&
         (!changed.hasAny(['email']) || isValidOptionalString(data, 'email', 160)) &&
         (!changed.hasAny(['photoURL']) || isValidOptionalString(data, 'photoURL', 150000)) &&
@@ -494,7 +502,20 @@ service cloud.firestore {
         (!('longestStreak' in data) || (data.longestStreak is number && data.longestStreak >= 0 && data.longestStreak <= 1)) &&
         (!('badges' in data) || (data.badges is list && data.badges.size() == 0)) &&
         (!('challengeStats' in data)) &&
-        (!('recentChallenges' in data));
+        (!('recentChallenges' in data)) &&
+        (
+          data.get('usernameIsPlaceholder', false) == true ||
+          !('usernameLower' in data) ||
+          data.usernameLower == null ||
+          data.usernameLower == '' ||
+          (
+            data.usernameLower is string &&
+            data.usernameLower.size() >= 3 &&
+            data.usernameLower.size() <= 30 &&
+            existsAfter(/databases/$(database)/documents/usernames/$(data.usernameLower)) &&
+            getAfter(/databases/$(database)/documents/usernames/$(data.usernameLower)).data.uid == userId
+          )
+        );
     }
 
     // Users can update ONLY their own safe profile fields (photo, cover, bio, displayName, username, theme, language, settings),
@@ -534,6 +555,34 @@ service cloud.firestore {
         (!existing.get('isUnder18', false) || incoming.get('isUnder18', true) == true) &&
         // Owner may only dismiss (clear to null) pendingWinnerCelebration, never forge one
         (!changed.hasAny(['pendingWinnerCelebration']) || (('pendingWinnerCelebration' in incoming) && incoming.pendingWinnerCelebration == null)) &&
+        // Users cannot downgrade a real username back to usernameIsPlaceholder == true
+        !(
+          existing.get('usernameIsPlaceholder', false) == false &&
+          existing.get('username', '') != '' &&
+          !existing.get('username', '').matches('^@?wave(r)?([_.-]?(temp[_.-]?)?[0-9a-f]+)?$') &&
+          incoming.get('usernameIsPlaceholder', false) == true
+        ) &&
+        // Any real username change MUST happen in a transaction with /usernames/{usernameLower} pointing to userId
+        (
+          !changed.hasAny(['username', 'usernameLower']) ||
+          (
+            !changed.hasAny(['username']) &&
+            ('usernameLower' in incoming) &&
+            incoming.usernameLower is string &&
+            ('@' + incoming.usernameLower == existing.get('username', '').lower() || incoming.usernameLower == existing.get('username', '').lower())
+          ) ||
+          (
+            incoming.get('usernameIsPlaceholder', false) == false &&
+            ('usernameLower' in incoming) &&
+            incoming.usernameLower is string &&
+            incoming.usernameLower.size() >= 3 &&
+            incoming.usernameLower.size() <= 30 &&
+            incoming.usernameLower.matches('^[a-z0-9._]{3,30}$') &&
+            incoming.get('username', '') == '@' + incoming.usernameLower &&
+            existsAfter(/databases/$(database)/documents/usernames/$(incoming.usernameLower)) &&
+            getAfter(/databases/$(database)/documents/usernames/$(incoming.usernameLower)).data.uid == userId
+          )
+        ) &&
         !changed.hasAny([
           'role',
           'admin',
@@ -585,7 +634,10 @@ service cloud.firestore {
           'parentalStatus',
           'parentEmailMasked',
           'parentalSettings',
-          'hasLinkedTeens'
+          'hasLinkedTeens',
+          'usernameRecoveredAt',
+          'usernameRecoveredBy',
+          'usernameRecoveredSource'
         ]);
     }
 
@@ -622,6 +674,34 @@ service cloud.firestore {
           'pendingWinnerCelebration',
           'updatedAt'
         ]);
+    }
+
+    // Admin Username Recovery Transaction Rule: allows Admin to restore a user's original username
+    // ONLY when atomically reserving /usernames/{usernameLower} for that userId in the same transaction.
+    function isAdminUsernameRecoveryUpdate(userId) {
+      let incoming = request.resource.data;
+      let existing = resource.data;
+      let changed = incoming.diff(existing).affectedKeys();
+      return isAdmin() &&
+        changed.hasOnly([
+          'username',
+          'usernameLower',
+          'usernameIsPlaceholder',
+          'previousPlaceholderUsername',
+          'usernameRecoveredAt',
+          'usernameRecoveredBy',
+          'usernameRecoveredSource',
+          'updatedAt'
+        ]) &&
+        ('usernameLower' in incoming) &&
+        incoming.usernameLower is string &&
+        incoming.usernameLower.size() >= 3 &&
+        incoming.usernameLower.size() <= 30 &&
+        incoming.usernameLower.matches('^[a-z0-9._]{3,30}$') &&
+        incoming.get('username', '') == '@' + incoming.usernameLower &&
+        incoming.get('usernameIsPlaceholder', false) == false &&
+        existsAfter(/databases/$(database)/documents/usernames/$(incoming.usernameLower)) &&
+        getAfter(/databases/$(database)/documents/usernames/$(incoming.usernameLower)).data.uid == userId;
     }
 
     // Check mutual block relationship against an author/user UID
@@ -838,11 +918,56 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Atomic Username Reservations (/usernames/{usernameLower} -> { uid, username, usernameLower, createdAt, updatedAt })
+    // A username can ONLY be claimed or updated in the same transaction that updates /users/{uid}.usernameLower.
+    function isValidUsernameReservationPayload(data, usernameLower) {
+      return usernameLower is string &&
+        usernameLower.size() >= 3 &&
+        usernameLower.size() <= 30 &&
+        usernameLower.matches('^[a-z0-9._]{3,30}$') &&
+        data.keys().hasAll(['uid', 'username', 'usernameLower', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'usernameLower', 'createdAt', 'updatedAt', 'recoveredByAdmin']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.usernameLower == usernameLower &&
+        data.username == '@' + usernameLower &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    match /usernames/{usernameLower} {
+      allow get: if true;
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() &&
+        isValidUsernameReservationPayload(request.resource.data, usernameLower) &&
+        (
+          request.resource.data.uid == request.auth.uid ||
+          isAdmin()
+        ) &&
+        existsAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)) &&
+        getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.get('usernameLower', '') == usernameLower;
+      allow update: if isSignedIn() &&
+        isValidUsernameReservationPayload(request.resource.data, usernameLower) &&
+        (
+          (resource.data.uid == request.auth.uid && request.resource.data.uid == request.auth.uid) ||
+          isAdmin()
+        ) &&
+        existsAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)) &&
+        getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.get('usernameLower', '') == usernameLower;
+      allow delete: if isSignedIn() && (
+        isAdmin() ||
+        (
+          resource.data.uid == request.auth.uid &&
+          existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('usernameLower', '') != usernameLower
+        )
+      );
+    }
+
     // User profiles: directory read for signed-in users, guarded create/update (no client writes to isPro or role), owner/super-admin delete
     match /users/{userId} {
       allow read: if isSignedIn();
       allow create: if isValidId(userId) && (isSafeUserProfileCreate(userId) || isOwnerBootstrapProfile(userId));
-      allow update: if isValidId(userId) && (isSafeUserProfileUpdate(userId) || isAdminModerationUserUpdate());
+      allow update: if isValidId(userId) && (isSafeUserProfileUpdate(userId) || isAdminModerationUserUpdate() || isAdminUsernameRecoveryUpdate(userId));
       allow delete: if isSuperAdmin() || (isValidId(userId) && isOwner(userId));
 
       // Device FCM Push Notification Tokens — strictly private to the user

@@ -46,7 +46,11 @@ import {
   requestUploadTimeVideoTagging
 } from '../services/videoAiTagger';
 import { cleanCaption } from '../utils/cleanCaption';
-import { isMobileDataOrSlowConnection, useDataSaver } from '../services/dataSaverService';
+import {
+  isMobileDataOrSlowConnection,
+  isNearVertical9By16,
+  useDataSaver
+} from '../services/dataSaverService';
 import { formatCompactNumber } from '../utils/safetyFilters';
 import {
   cloneVideoFileToMemory,
@@ -92,7 +96,9 @@ import {
   RotateCcw,
   UserPlus,
   UserCheck,
-  Film
+  Film,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 
 interface VideosHubViewProps {
@@ -341,12 +347,23 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   const [tapFlash, setTapFlash] = useState<{ key: number; mode: 'play' | 'pause' } | null>(null);
   const [heartBursts, setHeartBursts] = useState<Array<{ id: number; x: number; y: number }>>([]);
   const [userInitiatedPlay, setUserInitiatedPlay] = useState<boolean>(false);
+  const [vidDimensions, setVidDimensions] = useState<{ width: number; height: number }>(() => ({
+    width: post.videoWidth || 0,
+    height: post.videoHeight || 0
+  }));
+  const [isLandscapeFullscreen, setIsLandscapeFullscreen] = useState<boolean>(false);
 
   const mainVideoRef = useRef<HTMLVideoElement | null>(null);
-  const bgBlurVideoRef = useRef<HTMLVideoElement | null>(null);
+  const slideStageRef = useRef<HTMLDivElement | null>(null);
   const userPausedRef = useRef<boolean>(false);
   const lastTapTimeRef = useRef<number>(0);
   const singleTapTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (post.videoWidth && post.videoHeight && post.videoWidth > 0 && post.videoHeight > 0) {
+      setVidDimensions({ width: post.videoWidth, height: post.videoHeight });
+    }
+  }, [post.id, post.videoWidth, post.videoHeight]);
 
   useEffect(() => {
     if (!shouldMountVideo) return;
@@ -393,9 +410,6 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     if (mainVideoRef.current && !mainVideoRef.current.paused) {
       mainVideoRef.current.pause();
     }
-    if (bgBlurVideoRef.current && !bgBlurVideoRef.current.paused) {
-      bgBlurVideoRef.current.pause();
-    }
     setIsBuffering(false);
     setIsPaused(true);
   }, []);
@@ -414,10 +428,6 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
         .then(() => {
           setIsBuffering(false);
           setIsPaused(false);
-          if (bgBlurVideoRef.current) {
-            bgBlurVideoRef.current.currentTime = vid.currentTime;
-            bgBlurVideoRef.current.play().catch(() => {});
-          }
         })
         .catch(() => {
           if (mainVideoRef.current) {
@@ -427,9 +437,6 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               .then(() => {
                 setIsBuffering(false);
                 setIsPaused(false);
-                if (bgBlurVideoRef.current) {
-                  bgBlurVideoRef.current.play().catch(() => {});
-                }
               })
               .catch(() => {
                 setIsBuffering(false);
@@ -552,10 +559,32 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   };
 
   const handleLoadedMetadata = () => {
+    const vid = mainVideoRef.current;
+    if (vid && vid.videoWidth > 0 && vid.videoHeight > 0) {
+      setVidDimensions({ width: vid.videoWidth, height: vid.videoHeight });
+    }
     setIsVideoReady(true);
     setIsBuffering(false);
     if (isActive && !userPausedRef.current && (!shouldBlockAutoplay || userInitiatedPlay)) {
       playReel();
+    }
+  };
+
+  const handleToggleLandscapeFullscreen = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const nextState = !isLandscapeFullscreen;
+    setIsLandscapeFullscreen(nextState);
+    try {
+      const targetEl = slideStageRef.current;
+      if (nextState && targetEl && typeof targetEl.requestFullscreen === 'function' && !document.fullscreenElement) {
+        await targetEl.requestFullscreen().catch(() => {});
+        await (screen.orientation as any)?.lock?.('landscape').catch(() => {});
+      } else if (!nextState && document.fullscreenElement) {
+        await (screen.orientation as any)?.unlock?.();
+        await document.exitFullscreen().catch(() => {});
+      }
+    } catch {
+      // CSS rotated landscape theater modal fallback handles iOS & WebViews seamlessly
     }
   };
 
@@ -572,7 +601,6 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     () => extractDisplayHashtags(post, cleanedCaptionText),
     [post, cleanedCaptionText]
   );
-  // Strip inline hashtags if we render them as clean clickable pills when caption is purely hashtags, else keep inline text cleanly
   const hasExpandableCaption =
     cleanedCaptionText.length > 86 || cleanedCaptionText.includes('\n');
 
@@ -589,8 +617,19 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   const showTapToPlayDataSaver =
     isActive && shouldBlockAutoplay && !userInitiatedPlay && isPaused;
 
+  // Use object-fit: cover ONLY when ratio is within ~10% of 9:16; use object-fit: contain for landscape, square, 4:5, or unknown
+  const isVertical9By16 = isNearVertical9By16(vidDimensions.width, vidDimensions.height);
+  const isLandscapeVideo =
+    vidDimensions.width > 0 &&
+    vidDimensions.height > 0 &&
+    vidDimensions.width > vidDimensions.height * 1.05;
+  const mediaObjectFitClass = isVertical9By16
+    ? 'object-cover md:object-contain'
+    : 'object-contain';
+
   return (
     <div
+      ref={slideStageRef}
       onClick={handleVideoSurfaceClick}
       className="relative w-full h-full bg-[#0C0A09] overflow-hidden flex items-center justify-center cursor-pointer select-none"
     >
@@ -612,51 +651,54 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
         </div>
       )}
 
-      {/* Blurred ambient backdrop strictly on desktop/tablet (>= 768px) where center pillar is framed */}
-      {shouldMountVideo && resolvedSrc ? (
+      {/* Blurred, darkened, scaled copy of the thumbnail IMAGE behind contained video (NEVER a second <video> element) */}
+      {posterUrl && (
         <div
           aria-hidden="true"
-          className="hidden md:block absolute inset-0 z-[1] overflow-hidden pointer-events-none"
+          className="absolute inset-0 z-[1] overflow-hidden pointer-events-none"
         >
-          <video
-            ref={bgBlurVideoRef}
-            src={resolvedSrc}
-            poster={posterUrl}
-            muted
-            playsInline
-            webkit-playsinline="true"
-            loop
-            preload="metadata"
+          <img
+            src={posterUrl}
+            alt=""
             className="w-full h-full object-cover scale-110 blur-2xl opacity-65 brightness-50"
           />
           <div className="absolute inset-0 bg-black/35" />
         </div>
-      ) : (
-        posterUrl && (
-          <div
-            aria-hidden="true"
-            className="hidden md:block absolute inset-0 z-[1] overflow-hidden pointer-events-none"
-          >
-            <img
-              src={posterUrl}
-              alt=""
-              className="w-full h-full object-cover scale-110 blur-2xl opacity-65 brightness-50"
-            />
-            <div className="absolute inset-0 bg-black/35" />
-          </div>
-        )
       )}
 
-      {/* Main Video Stage: full-bleed 100dvh object-cover on mobile (<768px), clean theater frame on desktop */}
+      {/* Main Video Stage: original aspect ratio (contain for landscape/square, cover only within 10% of 9:16) */}
       <div className="relative z-10 w-full h-full flex items-center justify-center">
         <div className="relative w-full md:w-[456px] md:min-w-[420px] md:max-w-[480px] h-full flex items-center justify-center overflow-hidden md:shadow-[0_0_48px_rgba(0,0,0,0.55)]">
+          {/* Blurred thumbnail image inside mobile/desktop stage behind contained videos */}
+          {posterUrl && !isVertical9By16 && (
+            <div aria-hidden="true" className="absolute inset-0 z-[1] overflow-hidden pointer-events-none">
+              <img
+                src={posterUrl}
+                alt=""
+                className="w-full h-full object-cover scale-110 blur-2xl opacity-65 brightness-50"
+              />
+              <div className="absolute inset-0 bg-black/30" />
+            </div>
+          )}
+
           {/* Poster thumbnail shown while video loads or when Data Saver blocks autoplay */}
           {posterUrl && (!shouldMountVideo || !isVideoReady || !resolvedSrc || showTapToPlayDataSaver) && (
             <img
               src={posterUrl}
               alt={cleanedCaptionText || 'Video preview'}
               decoding="async"
-              className="absolute inset-0 z-[2] w-full h-full object-cover md:object-contain pointer-events-none"
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                if (
+                  img.naturalWidth > 0 &&
+                  img.naturalHeight > 0 &&
+                  vidDimensions.width === 0 &&
+                  vidDimensions.height === 0
+                ) {
+                  setVidDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+                }
+              }}
+              className={`absolute inset-0 z-[2] w-full h-full ${mediaObjectFitClass} pointer-events-none`}
             />
           )}
 
@@ -694,14 +736,12 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                 if (vid.duration && Number.isFinite(vid.duration) && vid.duration > 0) {
                   setProgressPct(Math.min(100, (vid.currentTime / vid.duration) * 100));
                 }
-                if (
-                  bgBlurVideoRef.current &&
-                  Math.abs(bgBlurVideoRef.current.currentTime - vid.currentTime) > 0.4
-                ) {
-                  bgBlurVideoRef.current.currentTime = vid.currentTime;
-                }
               }}
-              className="relative z-[2] w-full h-full object-cover md:object-contain pointer-events-none"
+              className={`relative z-[2] w-full h-full transition-transform duration-300 ${
+                isLandscapeFullscreen
+                  ? 'object-contain rotate-90 scale-[1.35] sm:rotate-0 sm:scale-100'
+                  : mediaObjectFitClass
+              } pointer-events-none`}
             />
           )}
 
@@ -875,6 +915,23 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
           >
             {isMuted ? <VolumeX size={18} /> : <Volume2 size={18} className="text-[#10B981]" />}
           </button>
+
+          {/* Landscape Video "Full screen / Rotate" Pill Button on mobile Reels */}
+          {isLandscapeVideo && (
+            <button
+              type="button"
+              onClick={handleToggleLandscapeFullscreen}
+              aria-label={isLandscapeFullscreen ? 'Exit landscape full screen' : 'Full screen / Rotate landscape'}
+              style={{
+                top: 'calc(max(0.5rem, env(safe-area-inset-top, 0px)) + 6.75rem)',
+                left: 'max(0.75rem, env(safe-area-inset-left, 0px))'
+              }}
+              className="absolute z-25 min-h-[36px] px-3 py-1.5 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/25 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-lg transition active:scale-95 cursor-pointer"
+            >
+              {isLandscapeFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              <span>{isLandscapeFullscreen ? 'Exit full screen' : 'Full screen / Rotate'}</span>
+            </button>
+          )}
 
           {/* Bottom-Left Clean Caption & Clickable Hashtags (2 lines with "more" expand, safe-area padded) */}
           <div
@@ -2042,13 +2099,22 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     saveRememberedMuted(nextMuted);
   };
 
+  const pendingLikeIdsRef = useRef<Set<string>>(new Set());
+  const pendingFollowIdsRef = useRef<Set<string>>(new Set());
+  const pendingSaveIdsRef = useRef<Set<string>>(new Set());
+
   const handleToggleLike = useCallback(
     async (post: Post) => {
       if (!currentUser) return;
-      const isLiked = post.likes?.includes(currentUser.uid);
+      if (pendingLikeIdsRef.current.has(post.id)) return;
+      pendingLikeIdsRef.current.add(post.id);
+
+      const previousLikes = Array.isArray(post.likes) ? [...post.likes] : [];
+      const previousLikesCount = typeof post.likesCount === 'number' ? post.likesCount : previousLikes.length;
+      const isLiked = previousLikes.includes(currentUser.uid);
       const updatedLikes = isLiked
-        ? (post.likes || []).filter((id) => id !== currentUser.uid)
-        : [...(post.likes || []), currentUser.uid];
+        ? previousLikes.filter((id) => id !== currentUser.uid)
+        : [...previousLikes, currentUser.uid];
       const nextLikesCount = updatedLikes.length;
 
       const patchPost = (item: Post) =>
@@ -2068,10 +2134,25 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
           likesCount: nextLikesCount
         });
       } catch (error) {
+        // Roll back optimistic state on error
+        const rollbackPost = (item: Post) =>
+          item.id === post.id
+            ? { ...item, likes: previousLikes, likesCount: previousLikesCount }
+            : item;
+        setExplorePosts((prev) => {
+          const next = prev.map(rollbackPost);
+          exploreSessionCache.posts = next;
+          return next;
+        });
+        setReelsQueue((prev) => prev.map(rollbackPost));
+        setSelectedDetailPost((prev) => (prev && prev.id === post.id ? rollbackPost(prev) : prev));
+        showGlobalToast('Could not save like. Please check your connection.');
         handleFirestoreError(error, OperationType.UPDATE, `posts/${post.id}`);
+      } finally {
+        pendingLikeIdsRef.current.delete(post.id);
       }
     },
-    [currentUser]
+    [currentUser, showGlobalToast]
   );
 
   // Double-tap always likes (never unlikes) if not yet liked
@@ -2091,7 +2172,11 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     async (post: Post) => {
       if (!currentUser || !post.authorId || post.authorId === currentUser.uid) return;
       const targetUid = post.authorId;
-      const isAlreadyFollowing = followedIds.includes(targetUid);
+      if (pendingFollowIdsRef.current.has(targetUid)) return;
+      pendingFollowIdsRef.current.add(targetUid);
+
+      const previousFollowedIds = [...followedIds];
+      const isAlreadyFollowing = previousFollowedIds.includes(targetUid);
 
       if (!isAlreadyFollowing) {
         const cachedAuthor = getCachedUserProfile(targetUid);
@@ -2104,6 +2189,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
             if (targetTeen.isTeen && targetTeen.requireFollowerApproval) {
               await submitTeenFollowRequest(targetUid);
               showGlobalToast('Follow request sent.');
+              pendingFollowIdsRef.current.delete(targetUid);
               return;
             }
           } catch {
@@ -2113,8 +2199,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       }
 
       const nextFollowing = isAlreadyFollowing
-        ? followedIds.filter((id) => id !== targetUid)
-        : [...followedIds, targetUid];
+        ? previousFollowedIds.filter((id) => id !== targetUid)
+        : [...previousFollowedIds, targetUid];
       setFollowedIds(nextFollowing);
 
       try {
@@ -2127,7 +2213,11 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
           });
         }
       } catch (err) {
+        setFollowedIds(previousFollowedIds);
+        showGlobalToast('Could not update follow status. Please try again.');
         console.warn('Follow update notice:', err);
+      } finally {
+        pendingFollowIdsRef.current.delete(targetUid);
       }
     },
     [currentUser, followedIds, updateUserProfile, showGlobalToast]
@@ -2270,7 +2360,13 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   };
 
   const handleToggleSave = async (postId: string) => {
-    await toggleSavePost(postId);
+    if (pendingSaveIdsRef.current.has(postId)) return;
+    pendingSaveIdsRef.current.add(postId);
+    try {
+      await toggleSavePost(postId);
+    } finally {
+      pendingSaveIdsRef.current.delete(postId);
+    }
   };
 
   const handleShare = (post: Post) => {

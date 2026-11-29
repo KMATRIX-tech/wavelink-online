@@ -1063,8 +1063,8 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                     </p>
                   </div>
 
-                  {/* BIG JOIN -> POST YOUR ENTRY -> YOU ENTERED BUTTON */}
-                  <div className="wl-challenge-cta-row shrink-0">
+                  {/* BIG JOIN & POST YOUR ENTRY CTA BUTTONS */}
+                  <div className="wl-challenge-cta-row shrink-0 flex flex-wrap items-center gap-2">
                     {normalizedStatus === 'ended' || normalizedStatus === 'cancelled' ? (
                       <button
                         type="button"
@@ -1078,66 +1078,66 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                         <Trophy className="w-4 h-4 text-amber-400" />
                         <span>View Winners</span>
                       </button>
-                    ) : hasEntered ? (
-                      <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                        <span
-                          className="wl-challenge-tap-btn px-4 py-3 text-sm border"
-                          style={{
-                            backgroundColor: 'rgba(16,185,129,0.16)',
-                            borderColor: 'rgba(16,185,129,0.45)',
-                            color: '#6ee7b7',
-                          }}
-                        >
-                          <CheckCircle2 className="w-4 h-4" />
-                          <span>You entered</span>
-                        </span>
+                    ) : (
+                      <>
+                        {!hasJoined && normalizedStatus !== 'upcoming' && (
+                          <button
+                            type="button"
+                            disabled={joiningBusy}
+                            onClick={handleJoinChallenge}
+                            className="wl-challenge-tap-btn px-5 py-3.5 text-sm sm:text-base border font-extrabold disabled:opacity-50"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--accent-primary, #8b5cf6)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            {joiningBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Plus className="w-4 h-4" />
+                            )}
+                            <span>Join Challenge</span>
+                          </button>
+                        )}
 
                         <button
                           type="button"
-                          onClick={handleViewMyEntry}
-                          className="wl-challenge-tap-btn px-4 py-3 text-xs sm:text-sm border"
+                          disabled={normalizedStatus === 'upcoming'}
+                          onClick={async () => {
+                            if (!hasJoined && user && selectedChallenge) {
+                              await handleJoinChallenge();
+                            }
+                            handleOpenPostEntry();
+                          }}
+                          className="wl-challenge-tap-btn wl-challenge-cta-primary px-6 py-3.5 text-sm sm:text-base text-white shadow-lg disabled:opacity-50"
                           style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border-subtle)',
+                            background:
+                              'linear-gradient(135deg, var(--accent-primary, #8b5cf6), var(--accent-secondary, #ec4899))',
                           }}
                         >
-                          <ExternalLink className="w-4 h-4" />
-                          <span>View my entry</span>
+                          <Upload className="w-5 h-5" />
+                          <span>
+                            {normalizedStatus === 'upcoming' ? 'Opens Soon' : 'Post your entry'}
+                          </span>
                         </button>
-                      </div>
-                    ) : hasJoined ? (
-                      <button
-                        type="button"
-                        onClick={handleOpenPostEntry}
-                        className="wl-challenge-tap-btn wl-challenge-cta-primary px-6 py-3.5 text-base text-white shadow-lg"
-                        style={{
-                          background:
-                            'linear-gradient(135deg, var(--accent-primary, #8b5cf6), var(--accent-secondary, #ec4899))',
-                        }}
-                      >
-                        <Upload className="w-5 h-5" />
-                        <span>Post your entry</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={joiningBusy || normalizedStatus === 'upcoming'}
-                        onClick={handleJoinChallenge}
-                        className="wl-challenge-tap-btn wl-challenge-cta-primary px-6 py-3.5 text-base text-white shadow-lg disabled:opacity-50"
-                        style={{
-                          background:
-                            'linear-gradient(135deg, var(--accent-primary, #8b5cf6), var(--accent-secondary, #ec4899))',
-                        }}
-                      >
-                        {joiningBusy ? (
-                          <Loader2 className="w-5 h-5 animate-spin" />
-                        ) : (
-                          <Plus className="w-5 h-5" />
+
+                        {hasEntered && (
+                          <button
+                            type="button"
+                            onClick={handleViewMyEntry}
+                            className="wl-challenge-tap-btn px-4 py-3 text-xs sm:text-sm border"
+                            style={{
+                              backgroundColor: 'rgba(16,185,129,0.16)',
+                              borderColor: 'rgba(16,185,129,0.45)',
+                              color: '#6ee7b7',
+                            }}
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>My entry</span>
+                          </button>
                         )}
-                        <span>
-                          {normalizedStatus === 'upcoming' ? 'Opens Soon' : 'Join'}
-                        </span>
-                      </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -1277,10 +1277,105 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
           </div>
 
           {/* =================================================================
-              TAB 1: ENTRIES (Clean grid with creator name, picture, vote count, vote button)
+              TAB 1: ENTRIES (My entries + Paginated 12-at-a-time Entries Gallery + Past Winners)
               ================================================================= */}
           {activeTab === 'entries' ? (
-            <div className="space-y-4">
+            <div className="space-y-5">
+              {/* MY ENTRIES SECTION */}
+              {user && selectedChallenge && (
+                <section
+                  aria-label="My entries"
+                  className="wl-challenge-card p-4 sm:p-5 space-y-3 border"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <h3 className="text-sm sm:text-base font-extrabold">
+                        {isSwahili ? 'Maingizo Yangu' : 'My entries'}
+                      </h3>
+                    </div>
+                    {normalizedStatus !== 'ended' &&
+                      normalizedStatus !== 'cancelled' &&
+                      normalizedStatus !== 'upcoming' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!hasJoined) {
+                              await handleJoinChallenge();
+                            }
+                            handleOpenPostEntry();
+                          }}
+                          className="wl-challenge-tap-btn px-3.5 py-2 text-xs text-white shadow-xs"
+                          style={{
+                            background:
+                              'linear-gradient(135deg, var(--accent-primary, #8b5cf6), var(--accent-secondary, #ec4899))',
+                          }}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Post your entry</span>
+                        </button>
+                      )}
+                  </div>
+
+                  {entries.filter((e) => e.uid === user.uid).length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {entries
+                        .filter((e) => e.uid === user.uid)
+                        .map((mine) => {
+                          const myVotes = Number(mine.votesCount ?? mine.likesCount ?? 0);
+                          const myMedia = mine.thumbnailUrl || mine.imageUrl || '';
+                          return (
+                            <div
+                              key={`my_${mine.id}`}
+                              className="rounded-2xl border p-3 flex items-center gap-3"
+                              style={{
+                                backgroundColor: 'var(--bg-subtle)',
+                                borderColor: 'var(--accent-primary, #8b5cf6)',
+                              }}
+                            >
+                              {myMedia ? (
+                                <div className="w-16 h-16 rounded-xl overflow-hidden bg-slate-950 shrink-0 flex items-center justify-center">
+                                  {mine.mediaType === 'video' ? (
+                                    <video
+                                      src={myMedia}
+                                      muted
+                                      playsInline
+                                      preload="metadata"
+                                      className="w-full h-full object-contain"
+                                    />
+                                  ) : (
+                                    <img
+                                      src={myMedia}
+                                      alt={mine.excerpt || 'My entry'}
+                                      className="w-full h-full object-contain"
+                                      loading="lazy"
+                                    />
+                                  )}
+                                </div>
+                              ) : null}
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-extrabold truncate">
+                                  {mine.excerpt || selectedChallenge.hashtag}
+                                </p>
+                                <p className="text-sm font-black text-emerald-400 mt-0.5 tabular-nums">
+                                  {myVotes} {myVotes === 1 ? 'vote' : 'votes'}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  ) : (
+                    <p className="text-xs sm:text-sm opacity-75">
+                      {hasJoined
+                        ? 'You joined this challenge! Tap "Post your entry" to submit your photo, video, or text.'
+                        : 'You have not posted an entry to this challenge yet.'}
+                    </p>
+                  )}
+                </section>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-bold px-1">
                 <span className="inline-flex items-center gap-1.5">
                   <Users className="w-4 h-4 text-sky-400" />
@@ -1312,12 +1407,11 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                   </p>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       if (!hasJoined) {
-                        handleJoinChallenge();
-                      } else {
-                        handleOpenPostEntry();
+                        await handleJoinChallenge();
                       }
+                      handleOpenPostEntry();
                     }}
                     className="wl-challenge-tap-btn px-6 py-3.5 text-sm sm:text-base text-white shadow-lg mx-auto"
                     style={{
@@ -1325,8 +1419,8 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                         'linear-gradient(135deg, var(--accent-primary, #8b5cf6), var(--accent-secondary, #ec4899))',
                     }}
                   >
-                    <Plus className="w-5 h-5" />
-                    <span>{hasJoined ? 'Post your entry' : 'Join & Post your entry'}</span>
+                    <Upload className="w-5 h-5" />
+                    <span>Post your entry</span>
                   </button>
                 </div>
               ) : (
@@ -1405,28 +1499,35 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                               ) : null}
                             </div>
 
-                            {/* Media or Text Preview */}
+                            {/* Media or Text Preview (Natural aspect ratio with blurred thumbnail backdrop, never cropped) */}
                             {mediaSrc ? (
                               <div
-                                className="w-full h-56 overflow-hidden border-y"
+                                className="relative w-full h-60 overflow-hidden border-y flex items-center justify-center bg-slate-950"
                                 style={{
                                   borderColor: 'var(--border-subtle)',
-                                  backgroundColor: 'var(--bg-subtle)',
                                 }}
                               >
+                                <img
+                                  src={mediaSrc}
+                                  alt=""
+                                  aria-hidden="true"
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl brightness-[0.42] saturate-125 pointer-events-none select-none"
+                                />
                                 {entry.mediaType === 'video' ? (
                                   <video
                                     src={mediaSrc}
                                     controls
                                     playsInline
                                     preload="metadata"
-                                    className="w-full h-full object-cover"
+                                    className="relative z-10 w-full h-full object-contain"
                                   />
                                 ) : (
                                   <img
                                     src={mediaSrc}
                                     alt={entry.excerpt || 'Challenge entry'}
-                                    className="w-full h-full object-cover"
+                                    className="relative z-10 w-full h-full object-contain"
                                     loading="lazy"
                                   />
                                 )}
@@ -1517,11 +1618,58 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                           borderColor: 'var(--border-subtle)',
                         }}
                       >
-                        {entriesLoading ? 'Loading...' : 'Load More Entries'}
+                        {entriesLoading ? 'Loading...' : 'Load More Entries (12 per page)'}
                       </button>
                     </div>
                   ) : null}
                 </>
+              )}
+
+              {/* PAST WINNERS SECTION BELOW ENTRIES */}
+              {pastChallengesWithWinners.length > 0 && (
+                <section aria-label="Past winners" className="space-y-2.5 pt-3">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider flex items-center gap-1.5 opacity-85">
+                      <Trophy className="w-4 h-4 text-amber-400" />
+                      <span>{isSwahili ? 'Washindi wa Zamani' : 'Past winners'}</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('winners')}
+                      className="text-xs font-extrabold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                    >
+                      {isSwahili ? 'Ona wote' : 'See all'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {pastChallengesWithWinners.map((ch) => (
+                      <div
+                        key={`past_entry_tab_${ch.id}`}
+                        className="wl-challenge-card p-3.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-amber-400">{ch.hashtag}</p>
+                          <p className="text-sm font-extrabold truncate">{ch.title || ch.theme}</p>
+                          <p className="text-xs opacity-75 truncate">
+                            Winner: {ch.winners?.[0]?.displayName || ch.winnerName || 'Announced'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setWinnersWallChallenge(ch)}
+                          className="wl-challenge-tap-btn px-3 py-2 text-xs border shrink-0"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        >
+                          <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                          <span>View</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
               )}
             </div>
           ) : null}

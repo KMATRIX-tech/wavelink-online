@@ -20,9 +20,9 @@ export function isMobileDataOrSlowConnection(): boolean {
 }
 
 /**
- * Reads current Data Saver state from localStorage.
- * Everyday use: Data Saver is ON by default for mobile data users (and slow connections)
- * unless the user has explicitly switched it off.
+ * Reads current Data Saver (720p) state from localStorage.
+ * Default is OFF (1080p full quality) unless the user turns on "Data saver (720p)" in Settings
+ * or the browser explicitly reports system Data Saver (conn.saveData === true).
  */
 export function isDataSaverEnabled(): boolean {
   if (typeof window === 'undefined') return false;
@@ -30,13 +30,29 @@ export function isDataSaverEnabled(): boolean {
     const saved = localStorage.getItem(DATA_SAVER_STORAGE_KEY);
     if (saved === 'true') return true;
     if (saved === 'false') return false;
-    // Default ON for mobile data / cellular / slow connection users or mobile viewports
-    if (isMobileDataOrSlowConnection()) return true;
-    if (window.innerWidth <= 768) return true;
+    const conn =
+      typeof navigator !== 'undefined'
+        ? (navigator as any).connection ||
+          (navigator as any).mozConnection ||
+          (navigator as any).webkitConnection
+        : null;
+    if (conn && conn.saveData === true) return true;
   } catch {
     // ignore storage errors
   }
   return false;
+}
+
+/**
+ * Checks whether a media item's aspect ratio (width / height) is within ~10% of vertical 9:16 (0.5625).
+ * - Returns true ONLY for vertical 9:16 media (~0.506 to ~0.619), which may use object-fit: cover in vertical reels.
+ * - Returns false for landscape (16:9, 4:3), square (1:1), 4:5, or unknown dimensions, which must use object-fit: contain.
+ */
+export function isNearVertical9By16(width?: number, height?: number): boolean {
+  if (!width || !height || width <= 0 || height <= 0) return false;
+  const ratio = width / height;
+  const target = 9 / 16; // 0.5625
+  return Math.abs(ratio - target) / target <= 0.1;
 }
 
 /**
@@ -90,8 +106,6 @@ function scheduleBytesUpdateEvent(bytes: number): void {
   if (typeof window === 'undefined') return;
   pendingBytesToDispatch = bytes;
   if (pendingBytesUpdateTimer !== null) return;
-  // Defer notification out of the active React render phase to prevent
-  // 'Cannot update a component while rendering a different component' errors.
   pendingBytesUpdateTimer = setTimeout(() => {
     pendingBytesUpdateTimer = null;
     try {
@@ -103,7 +117,7 @@ function scheduleBytesUpdateEvent(bytes: number): void {
     } catch {
       // ignore
     }
-  }, 10);
+  }, 50);
 }
 
 /**
@@ -151,38 +165,34 @@ export function formatDataSaved(bytes: number, lang: 'en' | 'sw' = 'en'): string
 
 /**
  * Determines whether video autoplay should be blocked:
- * - Never autoplay on mobile data when Data Saver is on (or when Data Saver is active)
+ * - Only block autoplay when Data Saver is explicitly enabled or on 2G/save-data connections
  */
 export function shouldBlockVideoAutoplay(dataSaverOn: boolean = isDataSaverEnabled()): boolean {
   if (dataSaverOn) return true;
-  if (isMobileDataOrSlowConnection()) return true;
   return false;
 }
 
 /**
- * Transforms a video URL to play at lower quality (360p / ~400kbps) when Data Saver is ON
+ * Transforms a video URL:
+ * - When Data Saver is OFF (default): returns original resolution up to 1080p untouched.
+ * - When "Data saver (720p)" is ON: caps Cloudinary stream at 720p (~2 Mbps, q_auto:good) without side-effects during render.
  */
 export function getOptimizedVideoUrl(
   rawUrl?: string | null,
   dataSaverOn: boolean = isDataSaverEnabled(),
-  postId?: string
+  _postId?: string
 ): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
   if (!dataSaverOn) return trimmed;
 
-  // Record estimated video bandwidth savings (~1.8 MB per low-quality video stream vs HD)
-  if (postId || trimmed) {
-    recordDataSavedBytes(1850 * 1024, `vid_low_${postId || trimmed.slice(-32)}`);
-  }
-
-  // Transform Cloudinary video URLs to 360p low bitrate
+  // Transform Cloudinary video URLs to 720p good bitrate when Data saver (720p) is enabled
   if (trimmed.includes('res.cloudinary.com') && trimmed.includes('/video/upload/')) {
-    if (!trimmed.includes('q_auto:low') && !trimmed.includes('w_480')) {
+    if (!trimmed.includes('w_1280') && !trimmed.includes('q_auto')) {
       return trimmed.replace(
         '/video/upload/',
-        '/video/upload/q_auto:low,w_480,c_limit,br_400k,f_mp4/'
+        '/video/upload/q_auto:good,w_1280,c_limit,br_2000k,f_mp4/'
       );
     }
   }
@@ -190,7 +200,9 @@ export function getOptimizedVideoUrl(
 }
 
 /**
- * Transforms an image URL into a small lightweight preview until the user taps to load the full image
+ * Returns sharp high-resolution image URLs:
+ * - When Data Saver is OFF (default): returns the full sharp image URL untouched (up to 1920px / 1080p retina).
+ * - When "Data saver (720p)" is ON: uses 1080px with q_auto:good so photos stay crisp and never blurry.
  */
 export function getOptimizedImagePreviewUrl(
   rawUrl?: string | null,
@@ -201,15 +213,12 @@ export function getOptimizedImagePreviewUrl(
   const trimmed = rawUrl.trim();
   if (!trimmed || !dataSaverOn || isFullQualityRequested) return trimmed;
 
-  // Record estimated image preview savings (~420 KB saved per small preview vs full photo)
-  recordDataSavedBytes(420 * 1024, `img_prev_${trimmed.slice(-40)}`);
-
-  // Cloudinary image URL transformation
+  // Cloudinary image URL transformation (crisp 1080w even in Data Saver)
   if (trimmed.includes('res.cloudinary.com') && trimmed.includes('/image/upload/')) {
-    if (!trimmed.includes('w_360') && !trimmed.includes('q_auto:low')) {
+    if (!trimmed.includes('w_1080') && !trimmed.includes('q_auto')) {
       return trimmed.replace(
         '/image/upload/',
-        '/image/upload/w_360,c_limit,q_auto:low,f_auto/'
+        '/image/upload/w_1080,c_limit,q_auto:good,f_auto/'
       );
     }
   }
@@ -218,8 +227,8 @@ export function getOptimizedImagePreviewUrl(
   if (trimmed.includes('images.unsplash.com')) {
     try {
       const u = new URL(trimmed);
-      u.searchParams.set('w', '360');
-      u.searchParams.set('q', '45');
+      u.searchParams.set('w', '1080');
+      u.searchParams.set('q', '85');
       u.searchParams.set('auto', 'format');
       return u.toString();
     } catch {

@@ -67,8 +67,11 @@ import type { CreatorChallenge } from '../types';
 import { QuotaExceededBanner } from './QuotaExceededBanner';
 import { CrystalBadge } from './CrystalBadge';
 import { VideoPlayer } from './VideoPlayer';
-import { PostBody } from './PostBody';
+import { PostBody, formatRelativeTime } from './PostBody';
 import { Avatar } from './Avatar';
+import { SensitiveMediaGate } from './SensitiveMediaGate';
+import { getMediaSafetyVisibility } from '../utils/contentModeration';
+import { resolveMediaDisplayUrl } from '../utils/mediaUrl';
 import { SongPlayerCard } from './SongPlayerCard';
 import { SparkTray, WEEKLY_SPARK_THEMES } from './SparkTray';
 import { NotificationsPopover } from './NotificationsPopover';
@@ -139,7 +142,13 @@ import {
   Layers,
   ChevronDown,
   ChevronUp,
-  EyeOff
+  EyeOff,
+  Volume2,
+  VolumeX,
+  UserPlus,
+  UserCheck,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { sendWelinkChatMessage } from '../services/geminiService';
 import { getCachedWelinkResponse, setCachedWelinkResponse } from '../services/welinkCache';
@@ -531,9 +540,56 @@ export const FeedView: React.FC<FeedViewProps> = ({
     Record<string, { loading: boolean; text: string; tags: string[] }>
   >({});
   const [carouselIndices, setCarouselIndices] = useState<Record<string, number>>({});
+  const [expandedFeedCaptions, setExpandedFeedCaptions] = useState<Record<string, boolean>>({});
+  const [feedMediaNaturalSizes, setFeedMediaNaturalSizes] = useState<
+    Record<string, { width: number; height: number }>
+  >({});
+  const [doubleTapHeartPostId, setDoubleTapHeartPostId] = useState<string | null>(null);
+  const [speakingPostId, setSpeakingPostId] = useState<string | null>(null);
+  const [pendingLikeIds, setPendingLikeIds] = useState<Record<string, boolean>>({});
+  const [pendingSaveIds, setPendingSaveIds] = useState<Record<string, boolean>>({});
+  const [pendingFollowIds, setPendingFollowIds] = useState<Record<string, boolean>>({});
+  const [submittingCommentMap, setSubmittingCommentMap] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [toastNotice, setToastNotice] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const toastTimeoutRef = useRef<any>(null);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {}
+      }
+    };
+  }, []);
+
+  const handleToggleListenPost = (post: Post) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      showToast('Voice playback is not supported in this browser.', 'error');
+      return;
+    }
+    try {
+      if (speakingPostId === post.id) {
+        window.speechSynthesis.cancel();
+        setSpeakingPostId(null);
+        return;
+      }
+      window.speechSynthesis.cancel();
+      const cleaned = cleanCaption(post.content || post.text || '');
+      const spokenText = cleaned
+        ? `${post.authorName || 'Creator'} says: ${cleaned}`
+        : `Post shared by ${post.authorName || 'Creator'} on WaveLink.`;
+      const utterance = new SpeechSynthesisUtterance(spokenText);
+      utterance.lang = language === 'sw' ? 'sw-TZ' : 'en-US';
+      utterance.onend = () => setSpeakingPostId((prev) => (prev === post.id ? null : prev));
+      utterance.onerror = () => setSpeakingPostId((prev) => (prev === post.id ? null : prev));
+      setSpeakingPostId(post.id);
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      setSpeakingPostId(null);
+    }
+  };
 
   useBottomSheetLock(Boolean(focusedPost || activeAiInfoPost), 'feed-detail-sheet');
 
@@ -728,22 +784,35 @@ export const FeedView: React.FC<FeedViewProps> = ({
     setShowWelcomeFlow(false);
   };
 
-  const handleFollowMember = async (targetUser: UserProfile) => {
-    if (!currentUser) return;
-    const isAlreadyFollowing = followedIds.includes(targetUser.id);
+  const handleFollowMember = async (targetUser: UserProfile | { id: string; displayName?: string }) => {
+    if (!currentUser || !targetUser?.id || targetUser.id === currentUser.uid) return;
+    if (pendingFollowIds[targetUser.id]) return;
+    setPendingFollowIds((prev) => ({ ...prev, [targetUser.id]: true }));
+
+    const previousFollowedIds = [...followedIds];
+    const isAlreadyFollowing = previousFollowedIds.includes(targetUser.id);
     if (!isAlreadyFollowing) {
-      const { getTeenRestrictionState, submitTeenFollowRequest } = await import(
-        '../services/parentalService'
-      );
-      const targetTeen = getTeenRestrictionState(targetUser);
-      if (targetTeen.isTeen && targetTeen.requireFollowerApproval) {
-        await submitTeenFollowRequest(targetUser.id);
-        return;
+      const cachedTarget = getCachedUserProfile(targetUser.id) || (targetUser as UserProfile);
+      if (cachedTarget) {
+        try {
+          const { getTeenRestrictionState, submitTeenFollowRequest } = await import(
+            '../services/parentalService'
+          );
+          const targetTeen = getTeenRestrictionState(cachedTarget);
+          if (targetTeen.isTeen && targetTeen.requireFollowerApproval) {
+            await submitTeenFollowRequest(targetUser.id);
+            showToast('Follow request sent!', 'success');
+            setPendingFollowIds((prev) => ({ ...prev, [targetUser.id]: false }));
+            return;
+          }
+        } catch {
+          // continue standard follow
+        }
       }
     }
     const nextFollowing = isAlreadyFollowing
-      ? followedIds.filter((id) => id !== targetUser.id)
-      : [...followedIds, targetUser.id];
+      ? previousFollowedIds.filter((id) => id !== targetUser.id)
+      : [...previousFollowedIds, targetUser.id];
     setFollowedIds(nextFollowing);
     try {
       await updateUserProfile({ followingIds: nextFollowing });
@@ -756,7 +825,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
         });
       }
     } catch (err) {
+      setFollowedIds(previousFollowedIds);
+      showToast('Could not update follow status. Please try again.', 'error');
       console.warn('Follow update notice:', err);
+    } finally {
+      setPendingFollowIds((prev) => ({ ...prev, [targetUser.id]: false }));
     }
   };
 
@@ -1089,9 +1162,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
     };
   };
 
-  // Toggle Reaction (like, heart, fire) in Firestore with click animation
+  // Toggle Reaction (like, heart, fire) in Firestore with optimistic UI, button lock & rollback on error
   const handleToggleReaction = async (rawPost: Post, type: ReactionType) => {
     if (!currentUser) return;
+    const lockKey = `${rawPost.id}_${type}`;
+    if (pendingLikeIds[lockKey]) return;
 
     const animKey = `${rawPost.id}_${type}`;
     setAnimatingReactions((prev) => ({ ...prev, [animKey]: true }));
@@ -1161,6 +1236,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
       return;
     }
 
+    const previousReactions = rawPost.reactions;
+    const previousReactionCounts = rawPost.reactionCounts;
+    const previousLikes = rawPost.likes;
+    const previousLikesCount = rawPost.likesCount;
+
     const updatedReactions = {
       like: nextLikes,
       heart: nextHearts,
@@ -1172,20 +1252,22 @@ export const FeedView: React.FC<FeedViewProps> = ({
       fire: nextFires.length
     };
 
+    setPendingLikeIds((prev) => ({ ...prev, [lockKey]: true }));
+
     // Instant optimistic update on feed posts
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === rawPost.id
-          ? {
-              ...p,
-              reactions: updatedReactions,
-              reactionCounts: updatedReactionCounts,
-              likes: nextHearts,
-              likesCount: nextHearts.length
-            }
-          : p
-      )
-    );
+    const applyOptimisticPatch = (p: Post): Post =>
+      p.id === rawPost.id
+        ? {
+            ...p,
+            reactions: updatedReactions,
+            reactionCounts: updatedReactionCounts,
+            likes: nextHearts,
+            likesCount: nextHearts.length
+          }
+        : p;
+
+    setPosts((prev) => prev.map(applyOptimisticPatch));
+    setTrendingCreatorPost((prev) => (prev && prev.id === rawPost.id ? applyOptimisticPatch(prev) : prev));
 
     try {
       await updateDoc(doc(db, 'posts', rawPost.id), {
@@ -1215,7 +1297,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
         });
       }
 
-      // Anti-cheat verified challenge like counter sync (distinct accounts, no author self-likes, spike detection)
+      // Anti-cheat verified challenge like counter sync
       if (rawPost.challengeId && (type === 'heart' || type === 'like')) {
         void syncChallengePostLike(
           rawPost.challengeId,
@@ -1224,13 +1306,49 @@ export const FeedView: React.FC<FeedViewProps> = ({
         );
       }
     } catch (error) {
+      // Roll back optimistic state on error
+      const rollbackPatch = (p: Post): Post =>
+        p.id === rawPost.id
+          ? {
+              ...p,
+              reactions: previousReactions,
+              reactionCounts: previousReactionCounts,
+              likes: previousLikes,
+              likesCount: previousLikesCount
+            }
+          : p;
+      setPosts((prev) => prev.map(rollbackPatch));
+      setTrendingCreatorPost((prev) => (prev && prev.id === rawPost.id ? rollbackPatch(prev) : prev));
+      showToast('Could not save like. Please check your connection.', 'error');
       handleFirestoreError(error, OperationType.UPDATE, `posts/${rawPost.id}`);
+    } finally {
+      setPendingLikeIds((prev) => ({ ...prev, [lockKey]: false }));
     }
   };
 
-  // Save / Bookmark post
+  // Save / Bookmark post with optimistic lock & rollback
   const handleToggleSave = async (postId: string) => {
-    await toggleSavePost(postId);
+    if (pendingSaveIds[postId]) return;
+    setPendingSaveIds((prev) => ({ ...prev, [postId]: true }));
+    const wasSaved = Boolean((userProfile?.savedPostIds || []).includes(postId));
+    const delta = wasSaved ? -1 : 1;
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId ? { ...p, savesCount: Math.max(0, (p.savesCount || 0) + delta) } : p
+      )
+    );
+    try {
+      await toggleSavePost(postId);
+    } catch {
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === postId ? { ...p, savesCount: Math.max(0, (p.savesCount || 0) - delta) } : p
+        )
+      );
+      showToast('Could not update saved post. Please try again.', 'error');
+    } finally {
+      setPendingSaveIds((prev) => ({ ...prev, [postId]: false }));
+    }
   };
 
   // Start editing post (Pro or Admin privilege)
@@ -1888,36 +2006,66 @@ export const FeedView: React.FC<FeedViewProps> = ({
   };
 
 
-  // Add Comment
+  // Add Comment with optimistic UI & in-flight lock
   const handleAddComment = async (postId: string) => {
     const text = sanitizeUserText(commentInput[postId] || '', 800);
-    if (!text || !currentUser) return;
+    if (!text || !currentUser || submittingCommentMap[postId]) return;
 
+    setSubmittingCommentMap((prev) => ({ ...prev, [postId]: true }));
     const modVerdict = await validateAndModerateText(text, 'comment', userProfile);
     if (!modVerdict.allowed) {
       setPostNotice({ type: 'error', text: modVerdict.friendlyMessage });
+      setSubmittingCommentMap((prev) => ({ ...prev, [postId]: false }));
       return;
     }
+
+    const optimisticComment: PostComment = {
+      id: `temp_${Date.now()}`,
+      postId,
+      authorId: currentUser.uid,
+      authorEmail: currentUser.email || '',
+      authorName: userProfile?.displayName || currentUser.displayName || 'Waver',
+      authorUsername: userProfile?.username || `@${currentUser.email?.split('@')[0] || 'waver'}`,
+      authorPhotoURL: resolveUserAvatarUrl(
+        currentUser.uid,
+        getBestAuthUserPhotoUrl(currentUser, userProfile),
+        userProfile
+      ),
+      content: text,
+      createdAt: new Date().toISOString()
+    };
+
+    const previousInput = commentInput[postId] || '';
+    setCommentInput((prev) => ({ ...prev, [postId]: '' }));
+    setCommentsMap((prev) => ({
+      ...prev,
+      [postId]: [...(prev[postId] || []), optimisticComment]
+    }));
+    setPosts((prev) =>
+      prev.map((p) => (p.id === postId ? { ...p, commentsCount: (p.commentsCount || 0) + 1 } : p))
+    );
 
     try {
       const commentData = {
         postId,
         authorId: currentUser.uid,
         authorEmail: currentUser.email || '',
-        authorName: userProfile?.displayName || currentUser.displayName || 'Waver',
-        authorUsername: userProfile?.username || `@${currentUser.email?.split('@')[0] || 'waver'}`,
-        authorPhotoURL: resolveUserAvatarUrl(
-          currentUser.uid,
-          getBestAuthUserPhotoUrl(currentUser, userProfile),
-          userProfile
-        ),
+        authorName: optimisticComment.authorName,
+        authorUsername: optimisticComment.authorUsername,
+        authorPhotoURL: optimisticComment.authorPhotoURL,
         content: text,
         moderationChecked: true,
         moderationCheckedAt: modVerdict.moderationCheckedAt || new Date().toISOString(),
-        createdAt: new Date().toISOString()
+        createdAt: optimisticComment.createdAt
       };
 
-      await addDoc(collection(db, 'posts', postId, 'comments'), commentData);
+      const createdRef = await addDoc(collection(db, 'posts', postId, 'comments'), commentData);
+      setCommentsMap((prev) => ({
+        ...prev,
+        [postId]: (prev[postId] || []).map((c) =>
+          c.id === optimisticComment.id ? { ...c, id: createdRef.id } : c
+        )
+      }));
 
       const post = posts.find((p) => p.id === postId);
       const newCount = (post?.commentsCount || 0) + 1;
@@ -1939,10 +2087,22 @@ export const FeedView: React.FC<FeedViewProps> = ({
         });
       }
 
-      setCommentInput((prev) => ({ ...prev, [postId]: '' }));
       awardProgressionAction('comment_created').catch(() => {});
     } catch (error) {
+      setCommentInput((prev) => ({ ...prev, [postId]: previousInput }));
+      setCommentsMap((prev) => ({
+        ...prev,
+        [postId]: (prev[postId] || []).filter((c) => c.id !== optimisticComment.id)
+      }));
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === postId ? { ...p, commentsCount: Math.max(0, (p.commentsCount || 1) - 1) } : p
+        )
+      );
+      showToast('Could not post comment. Please try again.', 'error');
       handleFirestoreError(error, OperationType.CREATE, `posts/${postId}/comments`);
+    } finally {
+      setSubmittingCommentMap((prev) => ({ ...prev, [postId]: false }));
     }
   };
 
@@ -2431,118 +2591,50 @@ export const FeedView: React.FC<FeedViewProps> = ({
             </div>
           </header>
 
-          {/* Compact Collapsed Cards for Check-In & Spark of the Day (Collapsed by default so stories stay high) */}
-          <div className="grid grid-cols-2 gap-2">
-            {/* Compact Collapsed Daily Check-In Card */}
-            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 shadow-2xs">
-              <div className="flex items-center justify-between gap-1.5 min-h-[36px]">
+          {/* Combined Slim Horizontal Strip for Daily Check-In & Spark of the Day (scrolls away cleanly above Stories) */}
+          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 shadow-2xs flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+            {/* Left: Daily Check-In */}
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="w-7 h-7 rounded-xl bg-amber-500/15 text-[#D97706] flex items-center justify-center shrink-0">
+                <Flame size={14} />
+              </span>
+              <span className="text-xs font-extrabold text-[var(--text-primary)] whitespace-nowrap">
+                🔥 {Math.max(1, userProfile?.loginStreak ?? 1)}d
+              </span>
+              {!checkInDoneToday ? (
                 <button
                   type="button"
-                  onClick={() => setIsCheckInExpanded((prev) => !prev)}
-                  className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
+                  onClick={handleDailyCheckIn}
+                  className="min-h-[30px] px-2.5 py-0.5 rounded-xl bg-[var(--accent-secondary)] text-white text-[11px] font-extrabold shrink-0 active:scale-95 transition-transform cursor-pointer"
                 >
-                  <span className="w-7 h-7 rounded-xl bg-amber-500/15 text-[#D97706] flex items-center justify-center shrink-0">
-                    <Flame size={15} />
-                  </span>
-                  <div className="min-w-0">
-                    <span className="text-xs font-extrabold text-[var(--text-primary)] block truncate">
-                      {checkInDoneToday
-                        ? language === 'sw'
-                          ? 'Umeingia Leo'
-                          : 'Checked In'
-                        : language === 'sw'
-                        ? 'Ingia Leo'
-                        : 'Daily Check-In'}
-                    </span>
-                    <span className="text-[10px] font-bold text-[#D97706] block truncate">
-                      🔥 {Math.max(1, userProfile?.loginStreak ?? 1)}d · +15 pts
-                    </span>
-                  </div>
+                  {language === 'sw' ? 'Ingia +15' : 'Check in +15'}
                 </button>
-                {!checkInDoneToday ? (
-                  <button
-                    type="button"
-                    onClick={handleDailyCheckIn}
-                    className="min-h-[32px] px-2.5 py-1 rounded-xl bg-[var(--accent-secondary)] text-white text-[11px] font-extrabold shrink-0 active:scale-95 transition cursor-pointer"
-                  >
-                    +15
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setIsCheckInExpanded((prev) => !prev)}
-                    aria-label="Toggle check-in details"
-                    className="p-1 text-[var(--text-secondary)] cursor-pointer"
-                  >
-                    {isCheckInExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                  </button>
-                )}
-              </div>
-              {isCheckInExpanded && (
-                <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] text-[11px] text-[var(--text-secondary)] flex items-center justify-between gap-2">
-                  <span>
-                    {checkInDoneToday
-                      ? `${t('feed.checkedInToday')} (${(userProfile?.wavePoints ?? 15).toLocaleString()} pts)`
-                      : t('feed.tapToCheckIn')}
-                  </span>
-                  {!checkInDoneToday && (
-                    <button
-                      type="button"
-                      onClick={handleDailyCheckIn}
-                      className="px-2.5 py-1 rounded-lg bg-[var(--accent-primary)] text-white font-bold text-[11px] cursor-pointer"
-                    >
-                      {t('feed.checkInBtn')}
-                    </button>
-                  )}
-                </div>
+              ) : (
+                <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                  ✓ {language === 'sw' ? 'Umeingia' : 'Checked in'}
+                </span>
               )}
             </div>
 
-            {/* Compact Collapsed Spark of the Day Card */}
-            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 shadow-2xs">
-              <div className="flex items-center justify-between gap-1.5 min-h-[36px]">
-                <button
-                  type="button"
-                  onClick={() => setIsSparkPromptExpanded((prev) => !prev)}
-                  className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
-                >
-                  <span className="w-7 h-7 rounded-xl bg-pink-500/15 text-pink-600 dark:text-pink-400 flex items-center justify-center shrink-0">
-                    <Sparkles size={15} />
-                  </span>
-                  <div className="min-w-0">
-                    <span className="text-xs font-extrabold text-[var(--text-primary)] block truncate">
-                      {language === 'sw' ? 'Cheche ya Leo' : 'Spark of the Day'}
-                    </span>
-                    <span className="text-[10px] font-semibold text-[var(--text-secondary)] block truncate">
-                      {todaySparkPrompt}
-                    </span>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsSparkPromptExpanded((prev) => !prev)}
-                  aria-label="Toggle Spark of the Day prompt"
-                  className="p-1 text-[var(--text-secondary)] shrink-0 cursor-pointer"
-                >
-                  {isSparkPromptExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                </button>
+            <div className="h-4 w-px bg-[var(--border-hairline)] shrink-0" aria-hidden="true" />
+
+            {/* Right: Spark of the Day */}
+            <div className="flex items-center justify-between gap-2 min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Sparkles size={14} className="text-pink-500 shrink-0" />
+                <span className="text-xs font-semibold text-[var(--text-secondary)] truncate">
+                  {todaySparkPrompt}
+                </span>
               </div>
-              {isSparkPromptExpanded && (
-                <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] text-[11px] text-[var(--text-secondary)] space-y-2">
-                  <p className="font-semibold text-[var(--text-primary)] leading-snug">
-                    {todaySparkPrompt}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.dispatchEvent(new CustomEvent('wavelink:open-spark-poster'));
-                    }}
-                    className="w-full min-h-[36px] px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#A855F7] via-[#EC4899] to-[#F97316] text-white font-extrabold text-xs cursor-pointer"
-                  >
-                    {language === 'sw' ? '+ Shiriki Hadithi' : '+ Join Spark Story'}
-                  </button>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent('wavelink:open-spark-poster'));
+                }}
+                className="min-h-[30px] px-2.5 py-0.5 rounded-xl bg-gradient-to-r from-[#A855F7] via-[#EC4899] to-[#F97316] text-white font-extrabold text-[11px] whitespace-nowrap shrink-0 active:scale-95 transition-transform cursor-pointer"
+              >
+                {language === 'sw' ? '+ Hadithi' : '+ Spark'}
+              </button>
             </div>
           </div>
 
@@ -2680,30 +2772,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
             </div>
           </div>
 
-          {/* 5. BIG TOP FEATURED CARD (UnifiedPostCard — Visual Media Only, Tap Video -> Reels) */}
-          {!activeFilter && (
-            <section aria-label="Featured Wave" className="space-y-4">
-              {isLoadingTrendingCreator && !bestTrendingCreatorPost ? (
-                <div className="w-full h-60 rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] animate-pulse" />
-              ) : bestTrendingCreatorPost ? (
-                <UnifiedPostCard
-                  post={bestTrendingCreatorPost}
-                  isLiked={Boolean(
-                    getReactionData(bestTrendingCreatorPost).active.heart ||
-                      getReactionData(bestTrendingCreatorPost).active.like
-                  )}
-                  isFeatured={true}
-                  activeHoverPostId={activeHoverGridPostId}
-                  onRequestHoverPlay={setActiveHoverGridPostId}
-                  onOpenVideoInReels={handleOpenHomeVideoInReels}
-                  onOpenPostDetail={(targetPost) => handleOpenPostDetail(targetPost)}
-                  onToggleLike={(targetPost) => void handleToggleReaction(targetPost, 'heart')}
-                  onDoubleTapLike={(targetPost) => void handleToggleReaction(targetPost, 'heart')}
-                  onLongPressQuickActions={(targetPost) => setActiveGridActionPostId(targetPost.id)}
-                />
-              ) : null}
-            </section>
-          )}
+          {/* Trending Creator post is integrated directly into the content-first unboxed feed stream below */}
 
           {/* Compact First-Time Welcome Strip if active */}
           {showWelcomeFlow && (
@@ -3316,18 +3385,22 @@ export const FeedView: React.FC<FeedViewProps> = ({
               </div>
             )}
 
-            {isLoading && unifiedFeedPosts.length === 0 ? (
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
-                {[0, 1, 2, 3, 4, 5].map((n) => (
+            {isLoading && filteredSortedPosts.length === 0 ? (
+              <div className="space-y-6">
+                {[0, 1, 2].map((n) => (
                   <div
                     key={n}
-                    className={`rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] animate-pulse ${
-                      n % 2 === 0 ? "h-56" : "h-44"
-                    }`}
-                  />
+                    className="w-full py-4 border-b border-[var(--border-hairline)] space-y-3 animate-pulse"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-full bg-[var(--bg-subtle)]" />
+                      <div className="h-3.5 w-32 rounded-full bg-[var(--bg-subtle)]" />
+                    </div>
+                    <div className="w-full h-72 rounded-2xl bg-[var(--bg-subtle)]" />
+                  </div>
                 ))}
               </div>
-            ) : unifiedFeedPosts.length === 0 && !bestTrendingCreatorPost && activeOrFailedVideoJobs.length === 0 ? (
+            ) : filteredSortedPosts.length === 0 && !bestTrendingCreatorPost && activeOrFailedVideoJobs.length === 0 ? (
               <div className="wavelink-glass-post-card text-center py-14 px-6 bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl shadow-xs">
                 <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-[var(--accent-primary)] to-[var(--accent-secondary)] text-white mx-auto flex items-center justify-center mb-4 shadow-md">
                   <Waves size={32} />
@@ -3353,27 +3426,671 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="wavelink-masonry-grid">
-                {unifiedFeedPosts.map((post) => {
-                  const reactionInfo = getReactionData(post);
-                  const isHearted = Boolean(
-                    reactionInfo.active.heart || reactionInfo.active.like
-                  );
-                  return (
-                    <UnifiedPostCard
-                      key={post.id}
-                      post={post}
-                      isLiked={isHearted}
-                      activeHoverPostId={activeHoverGridPostId}
-                      onRequestHoverPlay={setActiveHoverGridPostId}
-                      onOpenVideoInReels={handleOpenHomeVideoInReels}
-                      onOpenPostDetail={(targetPost) => handleOpenPostDetail(targetPost)}
-                      onToggleLike={(targetPost) => void handleToggleReaction(targetPost, "heart")}
-                      onDoubleTapLike={(targetPost) => void handleToggleReaction(targetPost, "heart")}
-                      onLongPressQuickActions={(targetPost) => setActiveGridActionPostId(targetPost.id)}
-                    />
-                  );
-                })}
+              <div className="wavelink-content-first-feed divide-y divide-[var(--border-hairline)]">
+                {(() => {
+                  const orderedStream =
+                    !activeFilter && bestTrendingCreatorPost
+                      ? [
+                          bestTrendingCreatorPost,
+                          ...filteredSortedPosts.filter((p) => p.id !== bestTrendingCreatorPost.id)
+                        ]
+                      : filteredSortedPosts;
+
+                  return orderedStream.map((post) => {
+                    const reactionInfo = getReactionData(post);
+                    const isHearted = Boolean(
+                      reactionInfo.active.heart || reactionInfo.active.like
+                    );
+                    const primaryLikeCount = Math.max(
+                      reactionInfo.counts.heart,
+                      reactionInfo.counts.total
+                    );
+                    const isSaved = Boolean((userProfile?.savedPostIds || []).includes(post.id));
+                    const isAuthor = post.authorId === currentUser?.uid;
+                    const isFollowingAuthor = Boolean(
+                      post.authorId && followedIds.includes(post.authorId)
+                    );
+                    const cachedAuthor = post.authorId ? getCachedUserProfile(post.authorId) : null;
+                    const authorDisplayName =
+                      cachedAuthor?.displayName || post.authorName || 'Creator';
+                    const authorDisplayPhoto = resolveUserAvatarUrl(
+                      post.authorId,
+                      cachedAuthor?.photoURL || post.authorPhotoURL || post.authorPhoto,
+                      cachedAuthor
+                    );
+
+                    const isVideoPost = Boolean(
+                      post.videoUrl ||
+                        post.hasVideoChunks ||
+                        post.type === 'video' ||
+                        post.mediaType === 'video'
+                    );
+                    const photoList = (
+                      post.imageUrls && post.imageUrls.length > 0
+                        ? post.imageUrls
+                        : post.imageUrl
+                        ? [post.imageUrl]
+                        : !isVideoPost && post.mediaUrl
+                        ? [post.mediaUrl]
+                        : []
+                    )
+                      .map((u) => resolveMediaDisplayUrl(u))
+                      .filter(Boolean);
+                    const isPhotoPost = !isVideoPost && photoList.length > 0;
+                    const isTextOnlyPost = !isVideoPost && !isPhotoPost;
+
+                    const activeCarouselIdx = Math.min(
+                      Math.max(0, carouselIndices[post.id] || 0),
+                      Math.max(0, photoList.length - 1)
+                    );
+                    const activePhotoUrl = photoList[activeCarouselIdx]
+                      ? getOptimizedImagePreviewUrl(
+                          photoList[activeCarouselIdx],
+                          isDataSaverOn,
+                          Boolean(unlockedFullImages[post.id])
+                        )
+                      : '';
+                    const backdropThumbUrl = resolveMediaDisplayUrl(
+                      post.thumbnailUrl || post.thumbUrl || photoList[activeCarouselIdx] || ''
+                    );
+
+                    const knownNaturalSize =
+                      feedMediaNaturalSizes[post.id] ||
+                      (post.videoWidth && post.videoHeight && post.videoWidth > 0 && post.videoHeight > 0
+                        ? { width: post.videoWidth, height: post.videoHeight }
+                        : null);
+                    const reservedAspectRatio =
+                      knownNaturalSize && knownNaturalSize.width > 0 && knownNaturalSize.height > 0
+                        ? `${knownNaturalSize.width} / ${knownNaturalSize.height}`
+                        : undefined;
+
+                    const cleanedText = cleanCaption(post.content || post.text || '');
+                    // Extract hashtags as plain colored text
+                    const extractedHashtags = Array.from(
+                      new Set([
+                        ...((post.hashtags || []).map((t) =>
+                          t.startsWith('#') ? t : `#${t}`
+                        )),
+                        ...(cleanedText.match(/#[a-zA-Z0-9_]+/g) || [])
+                      ])
+                    ).slice(0, 8);
+                    // Remove trailing hashtag cluster from main caption line so hashtags render cleanly as plain colored text
+                    const captionWithoutHashtags = cleanedText
+                      .replace(/(?:^|\s)#[a-zA-Z0-9_]+/g, ' ')
+                      .replace(/\s+/g, ' ')
+                      .trim();
+                    const isCaptionExpanded = Boolean(expandedFeedCaptions[post.id]);
+                    const hasLongCaption =
+                      captionWithoutHashtags.length > 120 ||
+                      cleanedText.includes('\n');
+                    const likedInfo = getLikedByInfo(post);
+                    const isSpeakingThis = speakingPostId === post.id;
+                    const isLikeLocked = Boolean(pendingLikeIds[`${post.id}_heart`]);
+                    const isSaveLocked = Boolean(pendingSaveIds[post.id]);
+                    const isFollowLocked = Boolean(
+                      post.authorId && pendingFollowIds[post.authorId]
+                    );
+
+                    return (
+                      <article
+                        key={post.id}
+                        data-wave-feed-item="true"
+                        data-post-id={post.id}
+                        className={`wavelink-unboxed-post py-4 sm:py-5 transition-colors ${
+                          highlightedPostId === post.id
+                            ? 'bg-[var(--accent-primary)]/5 rounded-2xl'
+                            : ''
+                        }`}
+                      >
+                        {/* 1. COMPACT ONE-LINE HEADER ABOVE MEDIA */}
+                        <div className="flex items-center justify-between gap-2 pb-2.5 px-1">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (post.authorId) {
+                                  window.dispatchEvent(
+                                    new CustomEvent('wavelink:open-profile', {
+                                      detail: {
+                                        userId: post.authorId,
+                                        username: post.authorUsername
+                                      }
+                                    })
+                                  );
+                                }
+                              }}
+                              className="shrink-0 cursor-pointer"
+                              aria-label={`View ${authorDisplayName}'s profile`}
+                            >
+                              <Avatar
+                                uid={post.authorId}
+                                src={authorDisplayPhoto}
+                                alt={authorDisplayName}
+                                fallbackName={authorDisplayName}
+                                size={36}
+                                showStatus={visibleFeedPostIds.includes(post.id)}
+                                targetProfile={cachedAuthor || undefined}
+                              />
+                            </button>
+
+                            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (post.authorId) {
+                                    window.dispatchEvent(
+                                      new CustomEvent('wavelink:open-profile', {
+                                        detail: {
+                                          userId: post.authorId,
+                                          username: post.authorUsername
+                                        }
+                                      })
+                                    );
+                                  }
+                                }}
+                                className="text-left min-w-0 cursor-pointer hover:underline"
+                              >
+                                <CrystalBadge
+                                  userId={post.authorId}
+                                  email={post.authorEmail}
+                                  name={authorDisplayName}
+                                  highlightedBadgeId={post.authorHighlightedBadgeId}
+                                  isBot={post.authorId === SUPPORT_BOT_ID}
+                                  size="sm"
+                                />
+                              </button>
+
+                              <span className="text-[var(--text-secondary)] text-xs">·</span>
+                              <span className="text-xs font-medium text-[var(--text-secondary)] whitespace-nowrap">
+                                {formatRelativeTime(post.createdAt)}
+                              </span>
+
+                              {post.isBoosted && (
+                                <span className="text-[10px] font-extrabold text-amber-600 dark:text-amber-400">
+                                  · Boosted
+                                </span>
+                              )}
+                              {post.isSponsored && (
+                                <span className="text-[10px] font-extrabold text-[var(--accent-primary)]">
+                                  · Sponsored
+                                </span>
+                              )}
+
+                              {!isAuthor && !post.isSponsored && post.authorId && !isFollowingAuthor && (
+                                <>
+                                  <span className="text-[var(--text-secondary)] text-xs">·</span>
+                                  <button
+                                    type="button"
+                                    disabled={isFollowLocked}
+                                    onClick={() =>
+                                      void handleFollowMember({
+                                        id: post.authorId,
+                                        displayName: authorDisplayName
+                                      })
+                                    }
+                                    className="text-xs font-extrabold text-[var(--accent-primary)] hover:underline disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                  >
+                                    {language === 'sw' ? 'Fuata' : 'Follow'}
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* "..." Menu Button on the right */}
+                          <button
+                            type="button"
+                            onClick={() => setActiveGridActionPostId(post.id)}
+                            aria-label="More options"
+                            title="More options"
+                            className="min-w-[38px] min-h-[38px] rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer shrink-0"
+                          >
+                            <MoreHorizontal size={18} />
+                          </button>
+                        </div>
+
+                        {/* 2. MEDIA OR TEXT-ONLY CONTENT (Full-width, natural aspect ratio up to 75dvh, never cropped) */}
+                        {isVideoPost && (
+                          <div className="-mx-3 sm:mx-0">
+                            <SensitiveMediaGate
+                              mediaSafety={post.mediaSafety}
+                              userProfile={userProfile}
+                              className="w-full"
+                            >
+                              <VideoPlayer
+                                postId={post.id}
+                                videoUrl={resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl || '')}
+                                hasVideoChunks={post.hasVideoChunks}
+                                thumbnailUrl={backdropThumbUrl || undefined}
+                                duration={post.duration ?? post.videoDurationSeconds}
+                                videoWidth={post.videoWidth}
+                                videoHeight={post.videoHeight}
+                                aspectRatio={post.aspectRatio}
+                                showGlassOverlays={false}
+                                onOpenAiInfo={() => void handleOpenAiInfo(post)}
+                              />
+                            </SensitiveMediaGate>
+                          </div>
+                        )}
+
+                        {isPhotoPost && (
+                          <div className="-mx-3 sm:mx-0">
+                            <SensitiveMediaGate
+                              mediaSafety={post.mediaSafety}
+                              userProfile={userProfile}
+                              className="w-full"
+                            >
+                              <div
+                                onClick={() => {
+                                  const now = Date.now();
+                                  const lastTap = lastTapTimeRef.current[post.id] || 0;
+                                  if (now - lastTap < 280) {
+                                    lastTapTimeRef.current[post.id] = 0;
+                                    setDoubleTapHeartPostId(post.id);
+                                    window.setTimeout(() => {
+                                      setDoubleTapHeartPostId((prev) =>
+                                        prev === post.id ? null : prev
+                                      );
+                                    }, 750);
+                                    if (!isHearted) {
+                                      void handleToggleReaction(post, 'heart');
+                                    }
+                                    return;
+                                  }
+                                  lastTapTimeRef.current[post.id] = now;
+                                  setLightboxState({
+                                    images: photoList,
+                                    initialIndex: activeCarouselIdx,
+                                    caption: cleanedText,
+                                    authorName: authorDisplayName,
+                                    authorUsername: post.authorUsername,
+                                    authorPhotoURL: authorDisplayPhoto
+                                  });
+                                }}
+                                style={{
+                                  aspectRatio: reservedAspectRatio,
+                                  maxHeight: '75dvh'
+                                }}
+                                className="relative w-full max-h-[75dvh] bg-[#090D16] sm:rounded-[20px] overflow-hidden flex items-center justify-center select-none cursor-pointer"
+                              >
+                                {/* Blurred, darkened, scaled copy of the thumbnail IMAGE behind contained photo */}
+                                {backdropThumbUrl && (
+                                  <div
+                                    aria-hidden="true"
+                                    className="absolute inset-0 z-[1] overflow-hidden pointer-events-none"
+                                  >
+                                    <img
+                                      src={backdropThumbUrl}
+                                      alt=""
+                                      loading="lazy"
+                                      decoding="async"
+                                      className="w-full h-full object-cover scale-110 blur-2xl opacity-65 brightness-50"
+                                    />
+                                    <div className="absolute inset-0 bg-black/30" />
+                                  </div>
+                                )}
+
+                                {/* Full natural aspect ratio photo (never cropped, never upscaled past natural resolution) */}
+                                <img
+                                  src={activePhotoUrl}
+                                  alt={captionWithoutHashtags || `Photo by ${authorDisplayName}`}
+                                  loading="lazy"
+                                  decoding="async"
+                                  onLoad={(e) => {
+                                    const img = e.currentTarget;
+                                    if (
+                                      img.naturalWidth > 0 &&
+                                      img.naturalHeight > 0 &&
+                                      !feedMediaNaturalSizes[post.id]
+                                    ) {
+                                      setFeedMediaNaturalSizes((prev) => ({
+                                        ...prev,
+                                        [post.id]: {
+                                          width: img.naturalWidth,
+                                          height: img.naturalHeight
+                                        }
+                                      }));
+                                    }
+                                  }}
+                                  style={
+                                    knownNaturalSize
+                                      ? {
+                                          maxWidth: `min(100%, ${knownNaturalSize.width}px)`,
+                                          maxHeight: `min(75dvh, ${knownNaturalSize.height}px)`
+                                        }
+                                      : undefined
+                                  }
+                                  className="relative z-[2] w-full h-auto max-h-[75dvh] object-contain block mx-auto"
+                                />
+
+                                {/* Double-tap heart burst animation */}
+                                {doubleTapHeartPostId === post.id && (
+                                  <div
+                                    aria-hidden="true"
+                                    className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none"
+                                  >
+                                    <Heart
+                                      size={84}
+                                      className="text-[#F43F5E] fill-[#F43F5E] drop-shadow-[0_6px_22px_rgba(244,63,94,0.65)] animate-ping"
+                                    />
+                                  </div>
+                                )}
+
+                                {/* Multi-Photo Carousel Controls */}
+                                {photoList.length > 1 && (
+                                  <>
+                                    <span className="absolute top-3 right-3 z-20 px-2.5 py-0.5 rounded-full bg-black/55 backdrop-blur-md text-white text-[11px] font-mono font-bold">
+                                      {activeCarouselIdx + 1}/{photoList.length}
+                                    </span>
+                                    {activeCarouselIdx > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setCarouselIndices((prev) => ({
+                                            ...prev,
+                                            [post.id]: Math.max(0, activeCarouselIdx - 1)
+                                          }));
+                                        }}
+                                        aria-label="Previous photo"
+                                        className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center cursor-pointer"
+                                      >
+                                        <ChevronLeft size={16} />
+                                      </button>
+                                    )}
+                                    {activeCarouselIdx < photoList.length - 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setCarouselIndices((prev) => ({
+                                            ...prev,
+                                            [post.id]: Math.min(
+                                              photoList.length - 1,
+                                              activeCarouselIdx + 1
+                                            )
+                                          }));
+                                        }}
+                                        aria-label="Next photo"
+                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center cursor-pointer"
+                                      >
+                                        <ChevronRight size={16} />
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+
+                                {/* Small glass "AI info" icon button on photo media */}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleOpenAiInfo(post);
+                                  }}
+                                  aria-label="Open WELINK AI info summary"
+                                  className="wavelink-glass-overlay-pill absolute left-3 bottom-3 z-20 min-h-[32px] px-2.5 py-1 rounded-full text-white text-[11px] font-extrabold flex items-center gap-1 shadow-md active:scale-95 cursor-pointer"
+                                >
+                                  <Sparkles size={12} className="text-amber-300 shrink-0" />
+                                  <span>AI info</span>
+                                </button>
+                              </div>
+                            </SensitiveMediaGate>
+                          </div>
+                        )}
+
+                        {/* TEXT-ONLY POST: Larger, clean typography with a thin accent bar on the left, no box */}
+                        {isTextOnlyPost && (
+                          <div className="px-1 my-1">
+                            <div className="border-l-[3px] border-[var(--accent-primary)] pl-3.5 py-1">
+                              <p className="text-base sm:text-[17px] font-medium leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
+                                {captionWithoutHashtags || cleanedText}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Optional Attached Song Player */}
+                        {post.songPreviewUrl && post.songTitle && (
+                          <div className="mt-2.5 px-1">
+                            <SongPlayerCard
+                              title={post.songTitle}
+                              artist={post.songArtist || ''}
+                              albumArt={post.songAlbumArt}
+                              previewUrl={post.songPreviewUrl}
+                              albumName={post.songAlbumName}
+                              defaultMuted={isVideoPost}
+                              startTime={post.songStartTime}
+                              volume={post.songVolume}
+                            />
+                          </div>
+                        )}
+
+                        {/* 3. ONE CLEAN ACTION ROW UNDER THE MEDIA: Heart, Comment, Share, Tip on left; Listen (TTS) + Save on right */}
+                        <div className="flex items-center justify-between gap-2 pt-2.5 px-1">
+                          <div className="flex items-center gap-4 sm:gap-5">
+                            {/* Heart (Like) */}
+                            <button
+                              type="button"
+                              disabled={isLikeLocked}
+                              onClick={() => void handleToggleReaction(post, 'heart')}
+                              aria-label={isHearted ? 'Unlike post' : 'Like post'}
+                              className={`inline-flex items-center gap-1.5 min-h-[38px] text-xs sm:text-sm font-bold transition-transform active:scale-90 cursor-pointer disabled:opacity-60 ${
+                                isHearted
+                                  ? 'text-[#F43F5E]'
+                                  : 'text-[var(--text-primary)] hover:text-[#F43F5E]'
+                              }`}
+                            >
+                              <Heart
+                                size={21}
+                                className={
+                                  isHearted
+                                    ? 'fill-[#F43F5E] text-[#F43F5E]'
+                                    : 'text-current'
+                                }
+                              />
+                              {primaryLikeCount > 0 && (
+                                <span className="font-mono tabular-nums text-xs">
+                                  {formatCompactNumber(primaryLikeCount)}
+                                </span>
+                              )}
+                            </button>
+
+                            {/* Comment */}
+                            <button
+                              type="button"
+                              onClick={() => setActiveCommentsPost(post)}
+                              aria-label="Open comments"
+                              className="inline-flex items-center gap-1.5 min-h-[38px] text-xs sm:text-sm font-bold text-[var(--text-primary)] hover:text-[var(--accent-primary)] transition-transform active:scale-90 cursor-pointer"
+                            >
+                              <MessageCircle size={20} />
+                              {(post.commentsCount || 0) > 0 && (
+                                <span className="font-mono tabular-nums text-xs">
+                                  {formatCompactNumber(post.commentsCount || 0)}
+                                </span>
+                              )}
+                            </button>
+
+                            {/* Share */}
+                            <button
+                              type="button"
+                              onClick={() => handleSharePost(post)}
+                              aria-label="Share post"
+                              className="inline-flex items-center gap-1.5 min-h-[38px] text-xs sm:text-sm font-bold text-[var(--text-primary)] hover:text-[var(--accent-secondary)] transition-transform active:scale-90 cursor-pointer"
+                            >
+                              <Share2 size={19} />
+                              {(post.sharesCount || 0) > 0 && (
+                                <span className="font-mono tabular-nums text-xs">
+                                  {formatCompactNumber(post.sharesCount || 0)}
+                                </span>
+                              )}
+                            </button>
+
+                            {/* Tip */}
+                            {!isAuthor && !post.isSponsored && (
+                              <button
+                                type="button"
+                                onClick={() => setTippingPost(post)}
+                                aria-label={`Tip ${authorDisplayName}`}
+                                className="inline-flex items-center gap-1 min-h-[38px] text-xs font-extrabold text-[var(--text-primary)] hover:text-amber-500 transition-transform active:scale-90 cursor-pointer"
+                              >
+                                <HandCoins size={19} />
+                                <span className="hidden sm:inline">Tip</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Right Side: Listen (TTS) + Save (Bookmark) */}
+                          <div className="flex items-center gap-3">
+                            {cleanedText && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleListenPost(post)}
+                                aria-label={isSpeakingThis ? 'Stop listening' : 'Listen to post'}
+                                title={isSpeakingThis ? 'Stop listening' : 'Listen (TTS)'}
+                                className={`min-w-[36px] min-h-[38px] inline-flex items-center justify-center gap-1 text-xs font-bold transition-transform active:scale-90 cursor-pointer ${
+                                  isSpeakingThis
+                                    ? 'text-[var(--accent-primary)]'
+                                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                {isSpeakingThis ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={isSaveLocked}
+                              onClick={() => void handleToggleSave(post.id)}
+                              aria-label={isSaved ? 'Unsave post' : 'Save post'}
+                              className={`inline-flex items-center gap-1 min-h-[38px] text-xs font-bold transition-transform active:scale-90 cursor-pointer disabled:opacity-60 ${
+                                isSaved
+                                  ? 'text-[var(--accent-primary)]'
+                                  : 'text-[var(--text-primary)] hover:text-[var(--accent-primary)]'
+                              }`}
+                            >
+                              <Bookmark
+                                size={20}
+                                className={isSaved ? 'fill-current' : ''}
+                              />
+                              {(post.savesCount || 0) > 0 && (
+                                <span className="font-mono tabular-nums text-xs">
+                                  {formatCompactNumber(post.savesCount || 0)}
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* 4. BELOW ACTION ROW: "Liked by ..." -> 2-line Caption with "more" -> Plain Colored Hashtags -> "View all X comments" */}
+                        <div className="px-1 pt-1 space-y-1">
+                          {likedInfo.totalReactions > 0 && (
+                            <div className="flex items-center gap-1.5 text-xs text-[var(--text-primary)]">
+                              {likedInfo.avatars.length > 0 && (
+                                <div className="flex -space-x-1.5 overflow-hidden shrink-0">
+                                  {likedInfo.avatars.map((avUrl, i) => (
+                                    <img
+                                      key={i}
+                                      src={avUrl}
+                                      alt=""
+                                      className="inline-block w-4 h-4 rounded-full ring-1 ring-[var(--bg-surface)] object-cover"
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                              <span>
+                                {language === 'sw' ? 'Imependwa na ' : 'Liked by '}
+                                <strong className="font-extrabold">
+                                  {likedInfo.firstLikerName || 'Waver'}
+                                </strong>
+                                {likedInfo.totalReactions > 1 && (
+                                  <>
+                                    {language === 'sw' ? ' na ' : ' and '}
+                                    <strong className="font-extrabold">
+                                      {(likedInfo.totalReactions - 1).toLocaleString()}{' '}
+                                      {likedInfo.totalReactions - 1 === 1
+                                        ? language === 'sw'
+                                          ? 'mwingine'
+                                          : 'other'
+                                        : language === 'sw'
+                                        ? 'wengine'
+                                        : 'others'}
+                                    </strong>
+                                  </>
+                                )}
+                              </span>
+                            </div>
+                          )}
+
+                          {/* Clean 2-Line Caption with "more" expand (for photo/video posts) */}
+                          {!isTextOnlyPost && captionWithoutHashtags && (
+                            <div className="text-sm text-[var(--text-primary)] leading-snug">
+                              <p className={isCaptionExpanded ? 'whitespace-pre-wrap break-words' : 'line-clamp-2 break-words'}>
+                                <span className="font-extrabold mr-1.5">{authorDisplayName}</span>
+                                <span>{captionWithoutHashtags}</span>
+                              </p>
+                              {hasLongCaption && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedFeedCaptions((prev) => ({
+                                      ...prev,
+                                      [post.id]: !prev[post.id]
+                                    }))
+                                  }
+                                  className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] mt-0.5 cursor-pointer"
+                                >
+                                  {isCaptionExpanded
+                                    ? language === 'sw'
+                                      ? 'ficha'
+                                      : 'less'
+                                    : language === 'sw'
+                                    ? 'zaidi'
+                                    : 'more'}
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Plain Colored Text Hashtags (No Pill Boxes) */}
+                          {extractedHashtags.length > 0 && (
+                            <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 pt-0.5">
+                              {extractedHashtags.map((tag) => (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() => {
+                                    setInternalFilterTag(tag);
+                                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                                  }}
+                                  className="text-xs sm:text-[13px] font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                                >
+                                  {tag}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* "View all X comments" link */}
+                          <div className="pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setActiveCommentsPost(post)}
+                              className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              {(post.commentsCount || 0) > 0
+                                ? language === 'sw'
+                                  ? `Tazama maoni yote ${post.commentsCount}`
+                                  : `View all ${post.commentsCount} comment${post.commentsCount === 1 ? '' : 's'}`
+                                : language === 'sw'
+                                ? 'Ongeza maoni...'
+                                : 'Add a comment...'}
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  });
+                })()}
               </div>
             )}
 

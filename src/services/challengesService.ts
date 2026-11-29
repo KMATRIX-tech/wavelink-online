@@ -579,6 +579,12 @@ export async function joinChallenge(
   const participantRef = doc(db, 'challenges', challengeId, 'participants', user.uid);
   const participantSnap = await getDoc(participantRef);
   if (participantSnap.exists()) {
+    try {
+      localStorage.setItem(`wavelink_joined_challenge_${user.uid}_${challengeId}`, '1');
+      window.dispatchEvent(new CustomEvent('wavelink:challenge-joined', { detail: { challengeId } }));
+    } catch {
+      // ignore
+    }
     return {
       alreadyJoined: true,
       participant: { uid: user.uid, ...participantSnap.data() } as ChallengeParticipant,
@@ -607,6 +613,13 @@ export async function joinChallenge(
   };
 
   await setDoc(participantRef, participantData);
+
+  try {
+    localStorage.setItem(`wavelink_joined_challenge_${user.uid}_${challengeId}`, '1');
+    window.dispatchEvent(new CustomEvent('wavelink:challenge-joined', { detail: { challengeId } }));
+  } catch {
+    // ignore
+  }
 
   const joinsByDay = { ...(challenge.joinsByDay || {}) };
   joinsByDay[dayKey] = Number(joinsByDay[dayKey] || 0) + 1;

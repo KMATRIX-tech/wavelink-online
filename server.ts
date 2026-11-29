@@ -4329,6 +4329,16 @@ Escalation Required: ${
     };
   }
 
+  function isServerGeneratedWaveHandle(raw?: string | null): boolean {
+    const clean = String(raw || '').trim().replace(/^@+/, '').toLowerCase();
+    if (!clean) return true;
+    if (clean === 'wave' || clean === 'waver' || clean === 'user' || clean === 'creator') return true;
+    if (/^wave(r)?[_.-]?\d+$/i.test(clean)) return true;
+    if (clean.startsWith('waver_temp_') || clean.startsWith('wave_temp_') || clean.startsWith('wave_placeholder_')) return true;
+    if (/^wave(r)?_[a-z0-9]{4,10}$/i.test(clean) && /\d/.test(clean)) return true;
+    return false;
+  }
+
   async function syncServerVerifiedUserDoc(
     uid: string,
     email: string,
@@ -4366,30 +4376,136 @@ Escalation Required: ${
           ? getAdminFirestore(getAdminApp(), firestoreId)
           : getAdminFirestore(getAdminApp());
         const nowIso = new Date().toISOString();
+        const cleanLower = String(username || '').trim().replace(/^@+/, '').toLowerCase();
+        const formatted = cleanLower ? `@${cleanLower}` : '';
+        const incomingIsReal = Boolean(cleanLower && !isServerGeneratedWaveHandle(cleanLower));
+
+        const userRef = adminDb.collection('users').doc(uid);
         await adminDb
-          .collection('users')
-          .doc(uid)
-          .set(
-            {
-              id: uid,
-              email,
-              username: username.startsWith('@') ? username : `@${username}`,
-              ...(displayName ? { displayName } : {}),
-              ...(authPhotoUrl ? { photoURL: authPhotoUrl } : {}),
-              emailVerified: true,
-              isContactVerified: true,
-              verificationMethod: 'email',
-              verifiedAt: nowIso,
-              updatedAt: nowIso
-            },
-            { merge: true }
-          )
+          .runTransaction(async (tx) => {
+            const userSnap = await tx.get(userRef);
+            const existingData = userSnap.exists ? userSnap.data() : null;
+            const existingUsername = String(existingData?.username || '').trim();
+            const existingIsReal =
+              Boolean(existingUsername) &&
+              existingData?.usernameIsPlaceholder !== true &&
+              !isServerGeneratedWaveHandle(existingUsername);
+
+            // Never overwrite an existing real username with a generated fallback
+            const shouldWriteIncomingUsername =
+              incomingIsReal && (!existingIsReal || !existingUsername);
+
+            if (shouldWriteIncomingUsername && cleanLower) {
+              const resRef = adminDb.collection('usernames').doc(cleanLower);
+              const resSnap = await tx.get(resRef);
+              const ownerUid = resSnap.exists ? String(resSnap.data()?.uid || '') : '';
+              if (!ownerUid || ownerUid === uid) {
+                tx.set(
+                  resRef,
+                  {
+                    uid,
+                    username: formatted,
+                    usernameLower: cleanLower,
+                    createdAt: resSnap.exists ? resSnap.data()?.createdAt || nowIso : nowIso,
+                    updatedAt: nowIso
+                  },
+                  { merge: true }
+                );
+                tx.set(
+                  userRef,
+                  {
+                    id: uid,
+                    email,
+                    username: formatted,
+                    usernameLower: cleanLower,
+                    usernameIsPlaceholder: false,
+                    ...(displayName ? { displayName } : {}),
+                    ...(authPhotoUrl ? { photoURL: authPhotoUrl } : {}),
+                    emailVerified: true,
+                    isContactVerified: true,
+                    verificationMethod: 'email',
+                    verifiedAt: nowIso,
+                    updatedAt: nowIso
+                  },
+                  { merge: true }
+                );
+                return;
+              }
+            }
+
+            tx.set(
+              userRef,
+              {
+                id: uid,
+                email,
+                ...(displayName && !existingData?.displayName ? { displayName } : {}),
+                ...(authPhotoUrl ? { photoURL: authPhotoUrl } : {}),
+                emailVerified: true,
+                isContactVerified: true,
+                verificationMethod: 'email',
+                verifiedAt: nowIso,
+                updatedAt: nowIso
+              },
+              { merge: true }
+            );
+          })
           .catch(() => {});
       }
     } catch {
       // non-fatal if local preview lacks service account key
     }
   }
+
+  /**
+   * GET /api/admin/username-recovery/server-map
+   * Read-only admin helper that returns any server-cached username -> email mappings
+   * and optional Firebase Auth displayName/email lookups when Admin SDK has IAM access.
+   */
+  app.post('/api/admin/username-recovery/server-map', rateLimitGlobal, async (req, res) => {
+    const authCheck = await verifyStrictFirebaseIdToken(req);
+    if (!authCheck.valid || !authCheck.uid || !isOwnerEmail(authCheck.email)) {
+      return res.status(403).json({ success: false, error: 'Owner/Admin authorization required.' });
+    }
+
+    const serverMapEntries: Array<{ usernameLower: string; authEmail: string }> = [];
+    for (const [handle, info] of usernameToAuthIdentifierMap.entries()) {
+      if (handle && info?.authEmail && !isServerGeneratedWaveHandle(handle)) {
+        serverMapEntries.push({
+          usernameLower: handle,
+          authEmail: info.authEmail.toLowerCase()
+        });
+      }
+    }
+
+    const requestedUids: string[] = Array.isArray(req.body?.uids)
+      ? req.body.uids.filter((u: unknown) => typeof u === 'string' && u.length > 0).slice(0, 100)
+      : [];
+    const authRecords: Record<string, { displayName?: string; email?: string }> = {};
+    let adminAuthAvailable = false;
+
+    if (requestedUids.length > 0 && ensureFirebaseAdminInitialized() && getAdminApps().length > 0) {
+      try {
+        const authSvc = getAdminAuth(getAdminApp());
+        const resUsers = await authSvc.getUsers(requestedUids.map((uid) => ({ uid })));
+        adminAuthAvailable = true;
+        for (const u of resUsers.users) {
+          authRecords[u.uid] = {
+            displayName: u.displayName || undefined,
+            email: u.email || undefined
+          };
+        }
+      } catch {
+        adminAuthAvailable = false;
+      }
+    }
+
+    return res.json({
+      success: true,
+      adminAuthAvailable,
+      serverMapEntries,
+      authRecords
+    });
+  });
 
   /**
    * POST /api/auth/validate-password

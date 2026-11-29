@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { awardProgressionAction } from '../services/progressionService';
 import {
   User as FirebaseUser,
@@ -41,6 +41,15 @@ import {
   isRealUserPhotoUrl
 } from '../firebase';
 import { migrateDataUrlImageToCloudinary } from '../utils/mediaStorage';
+import {
+  normalizeUsernameHandle,
+  isPlaceholderUsername,
+  isGeneratedWaveUsernamePattern,
+  buildExplicitPlaceholderUsername,
+  readPendingChosenUsername,
+  savePendingChosenUsername,
+  claimUsernameInTransaction
+} from '../utils/usernameTransaction';
 import {
   UserProfile,
   PointTransaction,
@@ -763,6 +772,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const emailPrefix = cleanUserEmail ? cleanUserEmail.split('@')[0].replace(/[^a-z0-9_]/g, '') : 'waver';
+      const pendingChosen = readPendingChosenUsername(user.uid, cleanUserEmail);
+      const effectiveCandidateUsername =
+        customUsername && !isGeneratedWaveUsernamePattern(customUsername)
+          ? customUsername
+          : pendingChosen?.username && !isGeneratedWaveUsernamePattern(pendingChosen.username)
+          ? pendingChosen.username
+          : undefined;
+      const effectiveCandidateDisplayName =
+        customName || pendingChosen?.displayName || undefined;
 
       if (!resolvedData) {
         // No existing profile found for UID or verified email: initialize single primary profile
@@ -775,35 +793,80 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             : 'user';
         const isInitialAdmin = initialRole === 'admin';
         const bestInitialPhoto = getBestAuthUserPhotoUrl(user, null);
-        const initialProfile: UserProfile = {
+        const placeholderObj = buildExplicitPlaceholderUsername(user.uid);
+        const resolvedDisplayName = isOwnerEmail
+          ? 'Keylan'
+          : effectiveCandidateDisplayName || user.displayName || emailPrefix || 'Waver';
+
+        const baseInitialFields = {
           id: user.uid,
           email: cleanUserEmail,
-          username: isOwnerEmail ? '@keylan' : customUsername || `@${emailPrefix}`,
-          displayName: isOwnerEmail ? 'Keylan' : customName || user.displayName || emailPrefix || 'Waver',
+          displayName: resolvedDisplayName,
           photoURL: sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid),
           bio: isInitialAdmin ? 'Platform Owner & Founder of WaveLink 🌊' : 'Connecting on WaveLink 🌊',
-          status: 'active',
+          status: 'active' as const,
           isBanned: false,
-          savedPostIds: [],
+          savedPostIds: [] as string[],
           role: initialRole,
           isSubAdmin: initialRole === 'sub_admin',
           hasBlueStar: Boolean(isInitialAdmin),
           isVerifiedByAdmin: Boolean(isInitialAdmin),
           isPro: Boolean(isInitialAdmin),
-          proBadge: isInitialAdmin ? 'founder' : undefined,
-          proBorderEffect: isInitialAdmin ? 'aura-gold' : undefined,
-          proAccentColor: isInitialAdmin ? 'gold' : undefined,
+          proBadge: isInitialAdmin ? ('founder' as const) : undefined,
+          proBorderEffect: isInitialAdmin ? ('aura-gold' as const) : undefined,
+          proAccentColor: isInitialAdmin ? ('gold' as const) : undefined,
           isOnline: true,
           lastSeenAt: nowIso,
           ...rewardFields,
-          createdAt: nowIso,
+          createdAt: nowIso
         };
-        await setDoc(userDocRef, cleanFirestoreData({
-          ...initialProfile,
-          ...(isOwnerEmail ? { isOwner: true } : {}),
-          serverTimestamp: serverTimestamp()
-        }), { merge: true });
+
+        let finalUsername = isOwnerEmail ? '@keylan' : placeholderObj.username;
+        let finalUsernameLower = isOwnerEmail ? 'keylan' : placeholderObj.usernameLower;
+        let finalIsPlaceholder = isOwnerEmail ? false : true;
+
+        const targetClaimUsername = isOwnerEmail ? '@keylan' : effectiveCandidateUsername;
+        if (targetClaimUsername) {
+          const claimRes = await claimUsernameInTransaction({
+            uid: user.uid,
+            rawUsername: targetClaimUsername,
+            email: cleanUserEmail,
+            displayName: resolvedDisplayName,
+            additionalUserFields: {
+              ...baseInitialFields,
+              ...(isOwnerEmail ? { isOwner: true } : {})
+            },
+            isInitialSignup: true,
+            enforceCooldown: false
+          });
+          if (claimRes.success) {
+            finalUsername = claimRes.username;
+            finalUsernameLower = claimRes.usernameLower;
+            finalIsPlaceholder = false;
+          }
+        }
+
+        const initialProfile: UserProfile = {
+          ...baseInitialFields,
+          username: finalUsername,
+          usernameLower: finalUsernameLower,
+          usernameIsPlaceholder: finalIsPlaceholder
+        };
+
+        if (finalIsPlaceholder) {
+          // Only write placeholder document when no chosen username could be claimed in transaction
+          await setDoc(
+            userDocRef,
+            cleanFirestoreData({
+              ...initialProfile,
+              ...(isOwnerEmail ? { isOwner: true } : {}),
+              serverTimestamp: serverTimestamp()
+            }),
+            { merge: true }
+          );
+        }
         setUserProfile(initialProfile);
+        setCachedUserProfile(user.uid, initialProfile);
 
         if (newlyAwarded) {
           setDailyRewardJustClaimed({
@@ -815,6 +878,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       } else {
         // REUSE existing profile: all existing posts, followers, points, Pro status, and themes stay attached!
+        // CRITICAL INVARIANT: NEVER overwrite an existing real username with a generated fallback or login handle!
         const data = resolvedData;
         const { rewardFields, newlyAwarded, pointsAwarded } = computeDailyRewardState(user.uid, data);
 
@@ -840,12 +904,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const shouldPersistRealPhoto =
           isRealUserPhotoUrl(bestPhotoUrl) && isPlaceholderAvatarUrl(data.photoURL);
 
+        const existingHasRealUsername =
+          Boolean(data.username && data.username.trim()) &&
+          !isPlaceholderUsername(data.username, data.usernameIsPlaceholder);
+
+        let resolvedUsername = data.username || '';
+        let resolvedUsernameLower =
+          data.usernameLower || normalizeUsernameHandle(data.username);
+        let resolvedIsPlaceholder = !existingHasRealUsername;
+
+        if (existingHasRealUsername) {
+          // Keep the user's real existing username untouched!
+          resolvedUsername = data.username!;
+          resolvedUsernameLower = normalizeUsernameHandle(data.username);
+          resolvedIsPlaceholder = false;
+        } else if (effectiveCandidateUsername) {
+          // Existing document has only a placeholder/empty username and we have a real chosen username from sign-up:
+          // Atomically claim the chosen username + reservation in one transaction!
+          const claimRes = await claimUsernameInTransaction({
+            uid: user.uid,
+            rawUsername: effectiveCandidateUsername,
+            email: data.email || cleanUserEmail,
+            displayName: effectiveCandidateDisplayName || data.displayName || undefined,
+            isInitialSignup: true,
+            enforceCooldown: false
+          });
+          if (claimRes.success) {
+            resolvedUsername = claimRes.username;
+            resolvedUsernameLower = claimRes.usernameLower;
+            resolvedIsPlaceholder = false;
+          }
+        } else if (!resolvedUsername) {
+          if (isOwnerEmail) {
+            resolvedUsername = '@keylan';
+            resolvedUsernameLower = 'keylan';
+            resolvedIsPlaceholder = false;
+          } else {
+            const ph = buildExplicitPlaceholderUsername(user.uid);
+            resolvedUsername = ph.username;
+            resolvedUsernameLower = ph.usernameLower;
+            resolvedIsPlaceholder = true;
+          }
+        }
+
         const mergedProfile: UserProfile = {
           ...data,
           id: user.uid,
           email: data.email || cleanUserEmail,
-          username: customUsername || data.username || (isOwnerEmail ? '@keylan' : `@${emailPrefix}`),
-          displayName: customName || data.displayName || user.displayName || (isOwnerEmail ? 'Keylan' : emailPrefix || 'Waver'),
+          username: resolvedUsername,
+          usernameLower: resolvedUsernameLower,
+          usernameIsPlaceholder: resolvedIsPlaceholder,
+          displayName:
+            effectiveCandidateDisplayName ||
+            data.displayName ||
+            user.displayName ||
+            (isOwnerEmail ? 'Keylan' : emailPrefix || 'Waver'),
           photoURL: bestPhotoUrl,
           role: effectiveRole,
           isSubAdmin: effectiveRole === 'sub_admin',
@@ -864,7 +977,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setAdminCheckFailedReason(null);
         }
 
-        // Non-blocking presence + login photo sync (never write protected role/Pro/points fields from non-admin client)
+        // Non-blocking presence + login photo sync (NEVER overwrite username here!)
         setDoc(
           userDocRef,
           cleanFirestoreData({
@@ -872,8 +985,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             lastSeenAt: nowIso,
             ...(shouldPersistRealPhoto ? { photoURL: bestPhotoUrl } : {}),
             ...(isOwnerEmail ? { email: user.email || cleanUserEmail, role: 'admin', isOwner: true } : {}),
-            ...(customName ? { displayName: customName } : {}),
-            ...(customUsername ? { username: customUsername } : {}),
+            ...(effectiveCandidateDisplayName && !data.displayName
+              ? { displayName: effectiveCandidateDisplayName }
+              : {}),
+            ...(!data.username
+              ? {
+                  username: resolvedUsername,
+                  usernameLower: resolvedUsernameLower,
+                  usernameIsPlaceholder: resolvedIsPlaceholder
+                }
+              : {}),
             loginStreak: rewardFields.loginStreak,
             lastDailyRewardDate: rewardFields.lastDailyRewardDate,
             lastDailyRewardAmount: rewardFields.lastDailyRewardAmount,
@@ -1600,6 +1721,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const cleanEmail = email.trim();
       const safeDisplayName = sanitizeUserText(displayName, 80);
       const safeUsername = username ? sanitizeUserText(username, 40) : undefined;
+      if (safeUsername) {
+        savePendingChosenUsername({
+          username: safeUsername,
+          displayName: safeDisplayName,
+          email: cleanEmail
+        });
+      }
       const res = await withAuthNetworkRetry(() =>
         createUserWithEmailAndPassword(auth, cleanEmail, pass)
       );
@@ -1637,7 +1765,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           );
           const emailPrefix = cleanEmail.split('@')[0];
           await fbUpdateProfile(createRes.user, { displayName: emailPrefix });
-          await syncUserProfileDoc(createRes.user, emailPrefix, `@${emailPrefix}`);
+          await syncUserProfileDoc(createRes.user, emailPrefix, undefined);
           return;
         } catch (createErr) {
           console.warn('Seamless registration notice:', createErr);
@@ -1655,6 +1783,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     username?: string
   ) => {
     const cleanEmail = email.trim();
+    if (username && !isGeneratedWaveUsernamePattern(username)) {
+      savePendingChosenUsername({
+        username,
+        displayName,
+        email: cleanEmail
+      });
+    }
     try {
       const res = await withAuthNetworkRetry(() =>
         signInWithEmailAndPassword(auth, cleanEmail, pass)
@@ -1910,7 +2045,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const userRef = doc(db, 'users', currentUser.uid);
 
-      // Clean username formatting
+      // Clean username formatting & atomic transaction reservation when username changes
       let formattedUsername = data.username?.trim();
       if (formattedUsername && !formattedUsername.startsWith('@')) {
         formattedUsername = `@${formattedUsername}`;
@@ -1920,7 +2055,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updatedAt: new Date().toISOString()
       };
       if (data.displayName !== undefined) updatePayload.displayName = sanitizeUserText(data.displayName, 80);
-      if (formattedUsername !== undefined) updatePayload.username = sanitizeUserText(formattedUsername, 40);
+      if (formattedUsername !== undefined) {
+        const nextLower = normalizeUsernameHandle(formattedUsername);
+        const currentLower = normalizeUsernameHandle(userProfile?.username);
+        const currentIsPlaceholder = isPlaceholderUsername(
+          userProfile?.username,
+          userProfile?.usernameIsPlaceholder
+        );
+        if (nextLower && (nextLower !== currentLower || currentIsPlaceholder)) {
+          const claimRes = await claimUsernameInTransaction({
+            uid: currentUser.uid,
+            rawUsername: nextLower,
+            displayName: data.displayName !== undefined ? sanitizeUserText(data.displayName, 80) : undefined,
+            enforceCooldown: true
+          });
+          if (!claimRes.success) {
+            throw new Error(claimRes.error || 'Could not update username.');
+          }
+          updatePayload.username = claimRes.username;
+          updatePayload.usernameLower = claimRes.usernameLower;
+          updatePayload.usernameIsPlaceholder = false;
+        }
+      }
       if (data.bio !== undefined) updatePayload.bio = sanitizeUserText(data.bio, 280);
       if (data.photoURL !== undefined) {
         let nextPhotoUrl = String(data.photoURL || '').trim();
@@ -2801,54 +2957,73 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await verifyAndRedeemCoupon('HARVEST2026');
   };
 
+  const authContextValue = useMemo<AuthContextType>(
+    () => ({
+      currentUser,
+      userProfile,
+      isSuperAdmin,
+      isSubAdmin,
+      isModerator,
+      isSupportHelper,
+      isStaff,
+      isAdmin,
+      isProEffective,
+      isExemptFromPayments,
+      isVerified,
+      canTalkToAdmin,
+      isLoading,
+      dailyRewardJustClaimed,
+      dismissDailyRewardNotice,
+      claimDailyReward,
+      recordPointTransaction,
+      signInWithGoogle,
+      signInWithEmail,
+      registerWithEmail,
+      quickSignIn,
+      authenticateSeamlessly,
+      signOut,
+      changeUserPassword,
+      sendPasswordReset,
+      updateUserProfile,
+      toggleSavePost,
+      toggleBlockUser,
+      reportContent,
+      sendVerificationEmail,
+      deleteMyAccount,
+      recordAdminAuditLog,
+      dismissWarning,
+      toggleSubAdmin,
+      assignStaffRole,
+      toggleVerifyUser,
+      activateHarvestPass,
+      verifyAndRedeemCoupon,
+      showGlobalToast,
+      refreshAdminVerification,
+      reverifyOwnerAccess,
+      adminCheckFailedReason,
+      completeVerifiedAuthSession,
+    }),
+    [
+      currentUser,
+      userProfile,
+      isSuperAdmin,
+      isSubAdmin,
+      isModerator,
+      isSupportHelper,
+      isStaff,
+      isAdmin,
+      isProEffective,
+      isExemptFromPayments,
+      isVerified,
+      canTalkToAdmin,
+      isLoading,
+      dailyRewardJustClaimed,
+      adminCheckFailedReason,
+    ]
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        currentUser,
-        userProfile,
-        isSuperAdmin,
-        isSubAdmin,
-        isModerator,
-        isSupportHelper,
-        isStaff,
-        isAdmin,
-        isProEffective,
-        isExemptFromPayments,
-        isVerified,
-        canTalkToAdmin,
-        isLoading,
-        dailyRewardJustClaimed,
-        dismissDailyRewardNotice,
-        claimDailyReward,
-        recordPointTransaction,
-        signInWithGoogle,
-        signInWithEmail,
-        registerWithEmail,
-        quickSignIn,
-        authenticateSeamlessly,
-        signOut,
-        changeUserPassword,
-        sendPasswordReset,
-        updateUserProfile,
-        toggleSavePost,
-        toggleBlockUser,
-        reportContent,
-        sendVerificationEmail,
-        deleteMyAccount,
-        recordAdminAuditLog,
-        dismissWarning,
-        toggleSubAdmin,
-        assignStaffRole,
-        toggleVerifyUser,
-        activateHarvestPass,
-        verifyAndRedeemCoupon,
-        showGlobalToast,
-        refreshAdminVerification,
-        reverifyOwnerAccess,
-        adminCheckFailedReason,
-        completeVerifiedAuthSession
-      }}
-    >
+    <AuthContext.Provider value={authContextValue}>
       {globalToast && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] px-5 py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-xs sm:text-sm shadow-xl shadow-emerald-600/30 border border-emerald-400 flex items-center gap-2.5 animate-fade-in">
           <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping" />

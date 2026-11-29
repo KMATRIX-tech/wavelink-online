@@ -56,12 +56,15 @@ const memoryVideoCache = new Map<string, string>();
 // - Maximum file size: 100 MB
 // - Maximum duration: Posts and Reels up to 90 seconds, Sparks up to 30 seconds
 // - Browser compression target: max 720p, ~1.8 Mbps, MP4/WebM
+import { isDataSaverEnabled } from '../services/dataSaverService';
+
 export const FREE_VIDEO_MAX_SECONDS = 90;
 export const PRO_VIDEO_MAX_SECONDS = 90;
 export const MAX_VIDEO_DURATION_SECONDS = PRO_VIDEO_MAX_SECONDS;
 export const MAX_VIDEO_RAW_MB = 100;
 export const MAX_VIDEO_RAW_BYTES = MAX_VIDEO_RAW_MB * 1024 * 1024; // 100 MB
-export const TARGET_VIDEO_BITRATE_BPS = 1_800_000; // ~1.8 Mbps for fast 720p uploads
+export const TARGET_VIDEO_BITRATE_BPS = 4_000_000; // ~4.0 Mbps for crisp 1080p uploads
+export const DATA_SAVER_VIDEO_BITRATE_BPS = 2_200_000; // ~2.2 Mbps when Data saver (720p) is enabled
 export const TARGET_AUDIO_BITRATE_BPS = 128_000; // 128 kbps AAC
 export const FREE_MAX_VIDEO_MB = 100;
 export const PRO_MAX_VIDEO_MB = 100;
@@ -418,14 +421,22 @@ export async function validateSparkMediaBeforeUpload(
 }
 
 /**
- * Computes proportional ~720p dimensions (short side <= 720, long side <= 1280, even integers).
+ * Computes proportional target video dimensions:
+ * - Default (1080p): short side <= 1080, long side <= 1920, even integers, never upscaled.
+ * - Data saver (720p): short side <= 720, long side <= 1280, even integers, never upscaled.
  */
-export function compute720pDimensions(width: number, height: number): { width: number; height: number; needsDownscale: boolean } {
-  const safeW = Math.max(2, width || 720);
-  const safeH = Math.max(2, height || 1280);
+export function computeTargetVideoDimensions(
+  width: number,
+  height: number,
+  use720pDataSaver: boolean = isDataSaverEnabled()
+): { width: number; height: number; needsDownscale: boolean } {
+  const safeW = Math.max(2, width || 1080);
+  const safeH = Math.max(2, height || 1920);
   const isLandscape = safeW >= safeH;
-  const maxW = isLandscape ? 1280 : 720;
-  const maxH = isLandscape ? 720 : 1280;
+  const maxLong = use720pDataSaver ? 1280 : 1920;
+  const maxShort = use720pDataSaver ? 720 : 1080;
+  const maxW = isLandscape ? maxLong : maxShort;
+  const maxH = isLandscape ? maxShort : maxLong;
 
   if (safeW <= maxW && safeH <= maxH) {
     return {
@@ -443,6 +454,13 @@ export function compute720pDimensions(width: number, height: number): { width: n
     height: targetH,
     needsDownscale: true
   };
+}
+
+export function compute720pDimensions(
+  width: number,
+  height: number
+): { width: number; height: number; needsDownscale: boolean } {
+  return computeTargetVideoDimensions(width, height, isDataSaverEnabled());
 }
 
 /**
@@ -528,9 +546,9 @@ export async function compressImageForUpload(
   originalBytes: number;
   compressedBytes: number;
 }> {
-  const maxWidth = options.maxWidth ?? 1280;
-  const maxHeight = options.maxHeight ?? 1280;
-  const targetMaxBytes = options.targetMaxBytes ?? 240 * 1024;
+  const maxWidth = options.maxWidth ?? 1920;
+  const maxHeight = options.maxHeight ?? 1920;
+  const targetMaxBytes = options.targetMaxBytes ?? 1600 * 1024;
   const mimeType = options.mimeType ?? 'image/jpeg';
 
   let inputBlob: Blob;
@@ -557,6 +575,7 @@ export async function compressImageForUpload(
     let width = Math.max(1, img.naturalWidth || img.width || 1080);
     let height = Math.max(1, img.naturalHeight || img.height || 1080);
 
+    // Never upscale smaller images past their natural resolution
     if (width > maxWidth || height > maxHeight) {
       const ratio = Math.min(maxWidth / width, maxHeight / height);
       width = Math.max(1, Math.round(width * ratio));
@@ -582,7 +601,7 @@ export async function compressImageForUpload(
     ctx.drawImage(img, 0, 0, width, height);
 
     let bestBlob: Blob | null = null;
-    for (let quality = 0.84; quality >= 0.42; quality -= 0.08) {
+    for (let quality = 0.88; quality >= 0.80; quality -= 0.04) {
       // eslint-disable-next-line no-await-in-loop
       const candidate = await new Promise<Blob | null>((res) =>
         canvas.toBlob((b) => res(b), mimeType, quality)
@@ -611,7 +630,7 @@ export async function compressImageForUpload(
 /**
  * Uploads any image File, Blob, or data:image/... URL via Cloudflare's media upload gateway
  * (`CLOUDFLARE_UPLOAD_URL` -> `/api/cloudflare/upload` or custom Cloudflare Worker/R2/Images endpoint)
- * with automatic client-side image compression, live progress callback, and resilient fallback.
+ * with automatic client-side image compression (up to 1920px at 0.85+ quality), live progress callback, and resilient fallback.
  * Always returns optimized https:// URLs and never returns base64 or data URLs.
  */
 export async function uploadImageToCloudinary(
@@ -637,10 +656,10 @@ export async function uploadImageToCloudinary(
     if (onProgress) onProgress(100);
     const normalizedSource = normalizeCloudflareHttpsUrl(source);
     const optimized = optimizeCloudinaryThumbnailUrl(normalizedSource, {
-      width: compressionOptions?.maxWidth || 1080
+      width: compressionOptions?.maxWidth || 1920
     });
     const thumb = optimizeCloudinaryThumbnailUrl(normalizedSource, {
-      width: compressionOptions?.thumbnailWidth || 720
+      width: compressionOptions?.thumbnailWidth || 1080
     });
     return {
       secureUrl: optimized,
@@ -654,15 +673,15 @@ export async function uploadImageToCloudinary(
     };
   }
 
-  // Automatically compress File, Blob, or data:image/... before uploading
+  // Automatically compress File, Blob, or data:image/... before uploading (preserving sharp 1080p/1920px at ~0.85 quality)
   let uploadBlob: Blob;
   let localWidth = 1080;
   let localHeight = 1080;
   try {
     const compressed = await compressImageForUpload(source, {
-      maxWidth: compressionOptions?.maxWidth ?? 1280,
-      maxHeight: compressionOptions?.maxHeight ?? 1280,
-      targetMaxBytes: compressionOptions?.targetMaxBytes ?? 240 * 1024,
+      maxWidth: compressionOptions?.maxWidth ?? 1920,
+      maxHeight: compressionOptions?.maxHeight ?? 1920,
+      targetMaxBytes: compressionOptions?.targetMaxBytes ?? 1600 * 1024,
       mimeType: compressionOptions?.mimeType ?? 'image/jpeg'
     });
     uploadBlob = compressed.blob;
@@ -803,9 +822,9 @@ export async function uploadImageToCloudinary(
         if (status >= 200 && status < 300 && typeof rawUrl === 'string' && rawUrl.trim()) {
           if (onProgress) onProgress(100);
           const resolvedUrl = normalizeCloudflareHttpsUrl(rawUrl);
-          const targetMainWidth = compressionOptions?.maxWidth ?? 1080;
+          const targetMainWidth = compressionOptions?.maxWidth ?? 1920;
           const targetThumbWidth =
-            compressionOptions?.thumbnailWidth ?? Math.min(720, targetMainWidth);
+            compressionOptions?.thumbnailWidth ?? Math.min(1080, targetMainWidth);
           const optimizedMainUrl = optimizeCloudinaryThumbnailUrl(resolvedUrl, {
             width: targetMainWidth
           });
@@ -891,9 +910,9 @@ export async function uploadImageToCloudinary(
 
         if (status >= 200 && status < 300 && parsed && typeof parsed.secure_url === 'string') {
           if (onProgress) onProgress(100);
-          const targetMainWidth = compressionOptions?.maxWidth ?? 1080;
+          const targetMainWidth = compressionOptions?.maxWidth ?? 1920;
           const targetThumbWidth =
-            compressionOptions?.thumbnailWidth ?? Math.min(720, targetMainWidth);
+            compressionOptions?.thumbnailWidth ?? Math.min(1080, targetMainWidth);
           const optimizedMainUrl = optimizeCloudinaryThumbnailUrl(parsed.secure_url, {
             width: targetMainWidth
           });
@@ -1746,22 +1765,27 @@ export async function compressVideoBeforeUpload(
 
   const nativeWidth = Math.max(2, meta.width || 1080);
   const nativeHeight = Math.max(2, meta.height || 1920);
-  const target720 = compute720pDimensions(nativeWidth, nativeHeight);
-  const targetWidth = target720.width;
-  const targetHeight = target720.height;
+  const use720pSaver = isDataSaverEnabled();
+  const targetDims = computeTargetVideoDimensions(nativeWidth, nativeHeight, use720pSaver);
+  const targetWidth = targetDims.width;
+  const targetHeight = targetDims.height;
+  const targetBitrateBps = use720pSaver ? DATA_SAVER_VIDEO_BITRATE_BPS : TARGET_VIDEO_BITRATE_BPS;
+  const qualityLabel = use720pSaver ? '720p' : '1080p';
   const hasWebCodecs = await checkWebCodecsH264Support(targetWidth, targetHeight);
 
   const needsTrimming = rawStart > 0.25 || effectiveEnd < meta.durationSeconds - 0.35;
-  const needs720pCompression = target720.needsDownscale || file.size > 10 * 1024 * 1024;
+  const maxDirectPassthroughBytes = use720pSaver ? 12 * 1024 * 1024 : 38 * 1024 * 1024;
+  const needsTranscodeCompression =
+    targetDims.needsDownscale || file.size > maxDirectPassthroughBytes;
 
   // 1. Optional ffmpeg.wasm fallback if loaded on window
   const globalFFmpeg = typeof window !== 'undefined' ? (window as any).FFmpeg : undefined;
-  if (!hasWebCodecs && (needsTrimming || needs720pCompression) && globalFFmpeg?.createFFmpeg) {
+  if (!hasWebCodecs && (needsTrimming || needsTranscodeCompression) && globalFFmpeg?.createFFmpeg) {
     try {
       const ffmpeg = globalFFmpeg.createFFmpeg({ log: false });
       await ffmpeg.load();
       const inName = 'input.mp4';
-      const outName = 'output_720p.mp4';
+      const outName = `output_${qualityLabel}.mp4`;
       const buf = new Uint8Array(await file.arrayBuffer());
       ffmpeg.FS('writeFile', inName, buf);
       await ffmpeg.run(
@@ -1774,7 +1798,7 @@ export async function compressVideoBeforeUpload(
         '-vf',
         `scale=${targetWidth}:${targetHeight}`,
         '-b:v',
-        '1800k',
+        use720pSaver ? '2200k' : '4000k',
         '-c:a',
         'aac',
         '-b:a',
@@ -1785,12 +1809,15 @@ export async function compressVideoBeforeUpload(
       const outBlob = new Blob([data.buffer], { type: 'video/mp4' });
       if (outBlob.size > 2048) {
         const baseName = (file.name || 'video').replace(/\.[^/.]+$/, '');
-        const compressedFile = new File([outBlob], `${baseName}_720p.mp4`, {
+        const compressedFile = new File([outBlob], `${baseName}_${qualityLabel}.mp4`, {
           type: 'video/mp4',
           lastModified: Date.now()
         });
         if (onProgress) {
-          onProgress(100, `Compressed to 720p (${formatVideoFileSize(compressedFile.size)})`);
+          onProgress(
+            100,
+            `Prepared ${qualityLabel} video (${formatVideoFileSize(compressedFile.size)})`
+          );
         }
         return {
           file: compressedFile,
@@ -1801,17 +1828,17 @@ export async function compressVideoBeforeUpload(
         };
       }
     } catch {
-      // Fall through to WebCodecs / Canvas 720p pipeline below
+      // Fall through to WebCodecs / Canvas pipeline below
     }
   }
 
-  // If already <= 720p, compact, and untrimmed, return immediately
-  if (!needsTrimming && !needs720pCompression) {
+  // If already within target resolution (<= 1080p default, or <= 720p in Data Saver) and untrimmed, keep original quality untouched!
+  if (!needsTrimming && !needsTranscodeCompression) {
     const steps = [35, 70, 100];
     for (const pct of steps) {
       if (signal?.aborted) throw new Error('UPLOAD_CANCELLED');
       if (onProgress) {
-        onProgress(pct, `720p video ready (${formatVideoFileSize(file.size)}) — ${pct}%`);
+        onProgress(pct, `${qualityLabel} video ready (${formatVideoFileSize(file.size)}) — ${pct}%`);
       }
       await new Promise((r) => setTimeout(r, 35));
     }
@@ -1833,7 +1860,7 @@ export async function compressVideoBeforeUpload(
     };
   }
 
-  // Browser 720p compression & trim path (WebCodecs / Canvas + MediaRecorder)
+  // Browser 1080p/720p compression & trim path (WebCodecs / Canvas + MediaRecorder)
   const mimeCandidates = [
     'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
     'video/mp4;codecs=avc1',
@@ -1930,7 +1957,7 @@ export async function compressVideoBeforeUpload(
           const chunks: BlobPart[] = [];
           recorder = new MediaRecorder(canvasStream, {
             mimeType: supportedMime,
-            videoBitsPerSecond: TARGET_VIDEO_BITRATE_BPS,
+            videoBitsPerSecond: targetBitrateBps,
             audioBitsPerSecond: TARGET_AUDIO_BITRATE_BPS
           });
 

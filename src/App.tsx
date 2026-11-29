@@ -29,6 +29,7 @@ import { Sidebar } from './components/Sidebar';
 import { RightSidebar } from './components/RightSidebar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { WarningBanner } from './components/WarningBanner';
+import { ClaimUsernameBanner } from './components/ClaimUsernameBanner';
 import { BannedView } from './components/BannedView';
 import { FeedView } from './components/FeedView';
 import { StudioEditorView } from './components/StudioEditorView';
@@ -1778,6 +1779,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         }}
       />
 
+      {/* Step 4 Fallback: "Choose your username" banner for any user still on a wave#### placeholder */}
+      {activeTab !== 'videos' && activeTab !== 'chat' && <ClaimUsernameBanner />}
+
       {/* Responsive Workspace: Single-Column on Mobile (< 768px) / Left Sidebar + Main View on Desktop (>= 1024px) */}
       <div className="wavelink-body-workspace">
         {/* Desktop Left Sidebar Navigation (strictly >= 1024px) */}
@@ -1798,122 +1802,124 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             activeTab === 'chat' ? 'wavelink-main-content--chat' : ''
           } ${activeTab === 'videos' ? 'wavelink-main-content--explore' : ''}`}
         >
-          {activeTab === 'feed' && (
-            <FeedView
-              onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
-              initialFilterTag={selectedHashtag}
-              onClearFilterTag={() => setSelectedHashtag(null)}
-              initialFocusPostId={focusedPostId}
-              onClearFocusPostId={() => setFocusedPostId(null)}
-              onOpenWelink={handleOpenWelink}
-              onStartChat={handleStartChatWithUser}
-              hasNewPosts={hasNewPosts}
-              onLoadNewPosts={markFeedVisitedNow}
-              hasUnreadNotifications={unreadNotificationIds.length > 0}
-              unreadNotificationCount={unreadNotificationIds.length}
-              joiningChallenge={joiningChallenge}
-              onClearJoiningChallenge={() => setJoiningChallenge(null)}
-            />
-          )}
-          {activeTab === 'trending' && (
-            <TrendingChallengesView
-              onSelectHashtag={(tag) => {
-                setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
-                setActiveTab('feed');
-              }}
-              onJoinChallengeWithTag={(tag) => {
-                setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
-                setActiveTab('feed');
-              }}
-              onJoinChallenge={(challenge) => {
-                setJoiningChallenge(challenge);
-                setActiveTab('feed');
-              }}
-              onViewProfile={(uid) => {
-                setViewedProfileUserId(uid);
-                setActiveTab('settings');
-              }}
-              onOpenAdminPanel={() => setActiveTab('admin')}
-            />
-          )}
-          {activeTab === 'studio' && (
-            <div className="wavelink-page-desktop-container">
-              <div className="wavelink-page-desktop-row">
-                <div className="wavelink-page-desktop-center">
-                  <StudioEditorView onNavigateToFeed={() => setActiveTab('feed')} />
+          <ErrorBoundary key={`eb_${activeTab}`}>
+            {activeTab === 'feed' && (
+              <FeedView
+                onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
+                initialFilterTag={selectedHashtag}
+                onClearFilterTag={() => setSelectedHashtag(null)}
+                initialFocusPostId={focusedPostId}
+                onClearFocusPostId={() => setFocusedPostId(null)}
+                onOpenWelink={handleOpenWelink}
+                onStartChat={handleStartChatWithUser}
+                hasNewPosts={hasNewPosts}
+                onLoadNewPosts={markFeedVisitedNow}
+                hasUnreadNotifications={unreadNotificationIds.length > 0}
+                unreadNotificationCount={unreadNotificationIds.length}
+                joiningChallenge={joiningChallenge}
+                onClearJoiningChallenge={() => setJoiningChallenge(null)}
+              />
+            )}
+            {activeTab === 'trending' && (
+              <TrendingChallengesView
+                onSelectHashtag={(tag) => {
+                  setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
+                  setActiveTab('feed');
+                }}
+                onJoinChallengeWithTag={(tag) => {
+                  setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
+                  setActiveTab('feed');
+                }}
+                onJoinChallenge={(challenge) => {
+                  setJoiningChallenge(challenge);
+                  setActiveTab('feed');
+                }}
+                onViewProfile={(uid) => {
+                  setViewedProfileUserId(uid);
+                  setActiveTab('settings');
+                }}
+                onOpenAdminPanel={() => setActiveTab('admin')}
+              />
+            )}
+            {activeTab === 'studio' && (
+              <div className="wavelink-page-desktop-container">
+                <div className="wavelink-page-desktop-row">
+                  <div className="wavelink-page-desktop-center">
+                    <StudioEditorView onNavigateToFeed={() => setActiveTab('feed')} />
+                  </div>
+                  <RightSidebar
+                    onNavigateTab={(tab) => setActiveTab(tab)}
+                    onSelectHashtag={(tag) => {
+                      setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
+                      setActiveTab('feed');
+                    }}
+                  />
                 </div>
-                <RightSidebar
-                  onNavigateTab={(tab) => setActiveTab(tab)}
-                  onSelectHashtag={(tag) => {
-                    setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
-                    setActiveTab('feed');
+              </div>
+            )}
+            {activeTab === 'videos' && (
+              <VideosHubView
+                onNavigateToFeed={() => setActiveTab('feed')}
+                onExitExplore={handleExitExploreReels}
+                onJoinChallenge={(challenge) => {
+                  setJoiningChallenge(challenge);
+                  setActiveTab('feed');
+                }}
+                onOpenChallengesTab={() => setActiveTab('trending')}
+                onViewProfile={(uid) => {
+                  setProfileOpenedFromReels(false);
+                  setExploreReelsRestore(null);
+                  setViewedProfileUserId(uid);
+                  setActiveTabState('settings');
+                }}
+                onOpenProfileFromReels={handleOpenCreatorProfileFromReels}
+                restoreReelTarget={exploreReelsRestore}
+                onClearRestoreReelTarget={() => setExploreReelsRestore(null)}
+              />
+            )}
+            {activeTab === 'announcements' && <AnnouncementsView />}
+            {activeTab === 'chat' && (
+              <ChatChannelsView
+                onOpenCall={handleOpenCall}
+                initialTargetUserId={targetChatUserId}
+                initialTargetChannelId={targetChatChannelId}
+              />
+            )}
+            {activeTab === 'directory' && (
+              <UserDirectoryView onStartChat={handleStartChatWithUser} />
+            )}
+            {activeTab === 'analytics' && (
+              <CreatorAnalyticsView onOpenUpgradeModal={() => setActiveTab('settings')} />
+            )}
+            {activeTab === 'monetization' && (
+              <MonetizationHub onNavigateToFeed={() => setActiveTab('feed')} />
+            )}
+            {activeTab === 'admin' && (
+              <AdminGuard>
+                <AdminDashboard onReturnToFeed={() => setActiveTab('settings')} />
+              </AdminGuard>
+            )}
+            {activeTab === 'settings' && (
+              <div className="wavelink-page-desktop-container">
+                <SettingsView
+                  onOpenAdminPanel={() => setActiveTab('admin')}
+                  viewedUserId={viewedProfileUserId}
+                  onSelectUserProfile={(uid) => setViewedProfileUserId(uid)}
+                  onStartChatWithUser={handleStartChatWithUser}
+                  onStartCallWithUser={(recipient, callType) => handleOpenCall(callType, recipient)}
+                  initialSettingsSection={requestedSettingsSection}
+                  onClearInitialSettingsSection={() => setRequestedSettingsSection(null)}
+                  parentVerifyToken={parentVerifyToken}
+                  parentVerifyTeenUid={parentVerifyTeenUid}
+                  onClearParentVerify={() => {
+                    setParentVerifyToken(null);
+                    setParentVerifyTeenUid(null);
                   }}
+                  onBackFromProfile={profileOpenedFromReels ? handleBackFromReelsProfile : undefined}
                 />
               </div>
-            </div>
-          )}
-          {activeTab === 'videos' && (
-            <VideosHubView
-              onNavigateToFeed={() => setActiveTab('feed')}
-              onExitExplore={handleExitExploreReels}
-              onJoinChallenge={(challenge) => {
-                setJoiningChallenge(challenge);
-                setActiveTab('feed');
-              }}
-              onOpenChallengesTab={() => setActiveTab('trending')}
-              onViewProfile={(uid) => {
-                setProfileOpenedFromReels(false);
-                setExploreReelsRestore(null);
-                setViewedProfileUserId(uid);
-                setActiveTabState('settings');
-              }}
-              onOpenProfileFromReels={handleOpenCreatorProfileFromReels}
-              restoreReelTarget={exploreReelsRestore}
-              onClearRestoreReelTarget={() => setExploreReelsRestore(null)}
-            />
-          )}
-          {activeTab === 'announcements' && <AnnouncementsView />}
-          {activeTab === 'chat' && (
-            <ChatChannelsView
-              onOpenCall={handleOpenCall}
-              initialTargetUserId={targetChatUserId}
-              initialTargetChannelId={targetChatChannelId}
-            />
-          )}
-          {activeTab === 'directory' && (
-            <UserDirectoryView onStartChat={handleStartChatWithUser} />
-          )}
-          {activeTab === 'analytics' && (
-            <CreatorAnalyticsView onOpenUpgradeModal={() => setActiveTab('settings')} />
-          )}
-          {activeTab === 'monetization' && (
-            <MonetizationHub onNavigateToFeed={() => setActiveTab('feed')} />
-          )}
-          {activeTab === 'admin' && (
-            <AdminGuard>
-              <AdminDashboard onReturnToFeed={() => setActiveTab('settings')} />
-            </AdminGuard>
-          )}
-          {activeTab === 'settings' && (
-            <div className="wavelink-page-desktop-container">
-              <SettingsView
-                onOpenAdminPanel={() => setActiveTab('admin')}
-                viewedUserId={viewedProfileUserId}
-                onSelectUserProfile={(uid) => setViewedProfileUserId(uid)}
-                onStartChatWithUser={handleStartChatWithUser}
-                onStartCallWithUser={(recipient, callType) => handleOpenCall(callType, recipient)}
-                initialSettingsSection={requestedSettingsSection}
-                onClearInitialSettingsSection={() => setRequestedSettingsSection(null)}
-                parentVerifyToken={parentVerifyToken}
-                parentVerifyTeenUid={parentVerifyTeenUid}
-                onClearParentVerify={() => {
-                  setParentVerifyToken(null);
-                  setParentVerifyTeenUid(null);
-                }}
-                onBackFromProfile={profileOpenedFromReels ? handleBackFromReelsProfile : undefined}
-              />
-            </div>
-          )}
+            )}
+          </ErrorBoundary>
         </main>
       </div>
 

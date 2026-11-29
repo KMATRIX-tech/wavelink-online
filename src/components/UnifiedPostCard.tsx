@@ -117,8 +117,8 @@ export function formatShortDurationBadge(seconds?: number): string {
 
 function resolveCreatorHandle(post: Post): string {
   const rawUsername =
-    post.authorUsername ||
     getCachedUserProfile(post.authorId)?.username ||
+    post.authorUsername ||
     post.authorName ||
     'creator';
   const cleaned = String(rawUsername).trim().replace(/^@+/, '').replace(/\s+/g, '_').toLowerCase();
@@ -145,6 +145,7 @@ function resolveCardAspectRatioClass(
   const h = post.videoHeight || 0;
   if (w > 0 && h > 0) {
     const ratio = w / h;
+    if (ratio >= 1.25) return 'aspect-[16/9]';
     if (ratio >= 0.92 && ratio <= 1.08) return 'wavelink-explore-ratio--1-1';
     if (ratio > 0.72) return 'wavelink-explore-ratio--4-5';
     return 'wavelink-explore-ratio--9-16';
@@ -171,7 +172,7 @@ export function deriveVideoPosterUrl(post: Post): string | undefined {
   const vidUrl = resolveMediaDisplayUrl(post.mediaUrl || post.videoUrl || '');
   if (vidUrl && vidUrl.includes('res.cloudinary.com')) {
     return vidUrl
-      .replace('/video/upload/', '/video/upload/so_1.0,w_640,c_limit,q_auto:good/')
+      .replace('/video/upload/', '/video/upload/so_1.0,w_1080,c_limit,q_auto:good/')
       .replace(/\.[a-zA-Z0-9]+(\?.*)?$/, '.jpg');
   }
   return undefined;
@@ -235,6 +236,10 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
     const longPressTriggeredRef = useRef<boolean>(false);
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const [isVideoReady, setIsVideoReady] = useState(false);
+    const [mediaDims, setMediaDims] = useState<{ width: number; height: number }>(() => ({
+      width: post.videoWidth || 0,
+      height: post.videoHeight || 0
+    }));
     const [globalPreviewId, setGlobalPreviewId] = useState<string | null>(
       () => activeGlobalPreviewPostId
     );
@@ -513,11 +518,18 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
     }
 
     // 2. VIDEO OR PHOTO VARIANT:
-    // Shows ONLY the media, a small duration badge for videos, a small heart,
-    // and the creator's @handle in a tiny label over a soft gradient at the bottom.
+    // Shows media in its original aspect ratio (never zoomed/cropped), with blurred darkened thumbnail image backdrop behind contained media.
     const ratioClass = resolveCardAspectRatioClass(post, isFeatured, aspectOverride);
     const posterUrl = isVideo ? deriveVideoPosterUrl(post) : photoList[0];
     const durationText = formatShortDurationBadge(post.duration || post.videoDurationSeconds);
+
+    // Use object-cover ONLY when ratio is within ~10% of 9:16 in 9:16 cards; otherwise object-contain so landscape & square media are never cropped
+    const mediaRatio =
+      mediaDims.width > 0 && mediaDims.height > 0 ? mediaDims.width / mediaDims.height : 0;
+    const isNear9By16 = mediaRatio > 0 && Math.abs(mediaRatio - 9 / 16) / (9 / 16) <= 0.1;
+    const useCoverInCard =
+      ratioClass.includes('9-16') && isNear9By16;
+    const fitClass = useCoverInCard ? 'object-cover' : 'object-contain';
 
     return (
       <div
@@ -547,13 +559,33 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
           compact={true}
           className="absolute inset-0 w-full h-full"
         >
+          {/* Blurred, darkened, scaled copy of the thumbnail IMAGE behind contained media */}
+          {posterUrl && !useCoverInCard && (
+            <div aria-hidden="true" className="absolute inset-0 overflow-hidden pointer-events-none">
+              <img
+                src={posterUrl}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                className="w-full h-full object-cover scale-110 blur-xl opacity-65 brightness-50"
+              />
+              <div className="absolute inset-0 bg-black/30" />
+            </div>
+          )}
+
           {posterUrl ? (
             <img
               src={posterUrl}
               alt=""
               loading="lazy"
               decoding="async"
-              className={`absolute inset-0 w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02] ${
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                if (img.naturalWidth > 0 && img.naturalHeight > 0 && mediaDims.width === 0) {
+                  setMediaDims({ width: img.naturalWidth, height: img.naturalHeight });
+                }
+              }}
+              className={`absolute inset-0 w-full h-full ${fitClass} transition-transform duration-300 group-hover:scale-[1.01] ${
                 isPreviewActive && isVideoReady ? 'opacity-0' : 'opacity-100'
               }`}
             />
@@ -563,7 +595,13 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
               muted
               playsInline
               preload="metadata"
-              className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+              onLoadedMetadata={(e) => {
+                const vid = e.currentTarget;
+                if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+                  setMediaDims({ width: vid.videoWidth, height: vid.videoHeight });
+                }
+              }}
+              className={`absolute inset-0 w-full h-full ${fitClass} pointer-events-none`}
             />
           ) : (
             <div
@@ -580,8 +618,14 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
               loop
               playsInline
               preload="none"
+              onLoadedMetadata={(e) => {
+                const vid = e.currentTarget;
+                if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+                  setMediaDims({ width: vid.videoWidth, height: vid.videoHeight });
+                }
+              }}
               onPlaying={() => setIsVideoReady(true)}
-              className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-200 ${
+              className={`absolute inset-0 w-full h-full ${fitClass} pointer-events-none transition-opacity duration-200 ${
                 isPreviewActive && isVideoReady ? 'opacity-100' : 'opacity-0'
               }`}
             />

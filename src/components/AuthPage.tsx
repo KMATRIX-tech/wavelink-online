@@ -46,6 +46,12 @@ import {
 import { recordSystemDomain } from '../services/verificationService';
 import { validateStrongPassword, clearClientFailedLogins } from '../utils/security';
 import { checkTextModerationLocal } from '../utils/contentModeration';
+import {
+  savePendingChosenUsername,
+  validateChosenUsername,
+  claimUsernameInTransaction,
+  isPlaceholderUsername
+} from '../utils/usernameTransaction';
 import { useAuth } from '../context/AuthContext';
 import { LegalModal, LegalDocType } from './LegalModals';
 import {
@@ -171,10 +177,12 @@ export const AuthPage: React.FC = () => {
       const userSnap = await getDoc(doc(db, 'users', uid));
       if (userSnap.exists()) {
         const data = userSnap.data();
-        if (data?.username && typeof data.username === 'string') {
+        if (
+          data?.username &&
+          typeof data.username === 'string' &&
+          !isPlaceholderUsername(data.username, data.usernameIsPlaceholder)
+        ) {
           setUsernameInput(data.username.replace(/^@/, ''));
-        } else if (fallbackEmail) {
-          setUsernameInput(fallbackEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9_.-]/g, ''));
         }
         if (data?.displayName && typeof data.displayName === 'string') {
           setDisplayName(data.displayName);
@@ -182,9 +190,6 @@ export const AuthPage: React.FC = () => {
           setDisplayName(fallbackName);
         }
       } else {
-        if (fallbackEmail && !usernameInput) {
-          setUsernameInput(fallbackEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9_.-]/g, ''));
-        }
         if (fallbackName && !displayName) {
           setDisplayName(fallbackName);
         }
@@ -192,7 +197,7 @@ export const AuthPage: React.FC = () => {
     } catch (err) {
       await logFailureOnServerOnly('existing_account_profile_prefetch', err, uid);
     }
-  }, [displayName, usernameInput]);
+  }, [displayName]);
 
   // Handle return from Firebase Email Sign-In Link for "I already have an account"
   useEffect(() => {
@@ -311,7 +316,23 @@ export const AuthPage: React.FC = () => {
       // continue to Firestore lookup if signed in
     }
 
-    // 2. Check Firestore users collection by username if currently authenticated
+    // 2. Check /usernames/{cleanHandle} reservation doc or Firestore users collection
+    try {
+      const resSnap = await getDoc(doc(db, 'usernames', cleanHandle));
+      if (resSnap.exists()) {
+        const reservedUid = String(resSnap.data()?.uid || '').trim();
+        if (reservedUid && auth.currentUser) {
+          const uSnap = await getDoc(doc(db, 'users', reservedUid));
+          const uEmail = String(uSnap.data()?.email || '').trim().toLowerCase();
+          if (uEmail && uEmail.includes('@')) {
+            return uEmail;
+          }
+        }
+      }
+    } catch {
+      // continue
+    }
+
     if (auth.currentUser) {
       try {
         const candidates = [`@${cleanHandle}`, cleanHandle];
@@ -537,9 +558,17 @@ export const AuthPage: React.FC = () => {
         return;
       }
 
-      // 3. Keep user on AuthPage until emailVerified is true and sign-up finishes
+      // 3. Keep user on AuthPage until emailVerified is true and sign-up finishes,
+      // and persist the user's chosen username in localStorage + sessionStorage so a tab reload or email link return never loses it!
       try {
         sessionStorage.setItem('wavelink_signup_verification_pending', 'true');
+        if (usernameInput.trim()) {
+          savePendingChosenUsername({
+            username: usernameInput.trim(),
+            displayName: displayName.trim(),
+            email: cleanEmail
+          });
+        }
       } catch {
         // ignore
       }
@@ -583,6 +612,15 @@ export const AuthPage: React.FC = () => {
       if (!targetUser) {
         setError('Could not initialize your account for email verification. Please try again.');
         return;
+      }
+
+      if (usernameInput.trim()) {
+        savePendingChosenUsername({
+          username: usernameInput.trim(),
+          displayName: displayName.trim(),
+          email: cleanEmail,
+          uid: targetUser.uid
+        });
       }
 
       if (displayName.trim()) {
@@ -829,11 +867,25 @@ export const AuthPage: React.FC = () => {
         return;
       }
 
+      const usernameCheck = validateChosenUsername(rawUsername);
+      if (!usernameCheck.valid) {
+        setError(usernameCheck.error || 'Please enter a valid username (3–30 characters).');
+        setStatusMessage(null);
+        setIsLoading(false);
+        return;
+      }
+
       const targetEmail = (activeUser.email || existingVerifiedEmail || emailInput).trim().toLowerCase();
-      const cleanHandle =
-        rawUsername.replace(/^@/, '').toLowerCase().replace(/[^a-z0-9_.-]/g, '') || 'waver';
-      const formattedUsername = `@${cleanHandle}`;
+      const cleanHandle = usernameCheck.cleanLower;
+      const formattedUsername = usernameCheck.formatted;
       const name = displayName.trim() || activeUser.displayName || cleanHandle;
+
+      savePendingChosenUsername({
+        username: cleanHandle,
+        displayName: name,
+        email: targetEmail,
+        uid: activeUser.uid
+      });
 
       // 2. Link Email & Password credential directly to the EXISTING Firebase Auth UID (never creates a new account)
       const hasPasswordProvider = activeUser.providerData.some((p) => p.providerId === 'password');
@@ -886,22 +938,28 @@ export const AuthPage: React.FC = () => {
         return;
       }
 
-      // 4. Merge username, displayName, and Google/Auth photoURL into /users/{uid} so all existing posts, followers, points, and Pro status remain intact
+      // 4. Atomically reserve /usernames/{cleanHandle} and update /users/{uid} in ONE transaction
       const setupPhotoUrl = getBestAuthUserPhotoUrl(activeUser, null);
-      await setDoc(
-        doc(db, 'users', activeUser.uid),
-        cleanFirestoreData({
-          id: activeUser.uid,
-          email: targetEmail,
-          username: formattedUsername,
-          displayName: name,
-          ...(isRealUserPhotoUrl(setupPhotoUrl) ? { photoURL: setupPhotoUrl } : {}),
-          updatedAt: new Date().toISOString()
-        }),
-        { merge: true }
-      ).catch(() => {});
+      const claimRes = await claimUsernameInTransaction({
+        uid: activeUser.uid,
+        rawUsername: cleanHandle,
+        email: targetEmail,
+        displayName: name,
+        additionalUserFields: {
+          ...(isRealUserPhotoUrl(setupPhotoUrl) ? { photoURL: setupPhotoUrl } : {})
+        },
+        isInitialSignup: true,
+        enforceCooldown: false
+      });
 
-      await completeVerifiedAuthSession(name, formattedUsername);
+      if (!claimRes.success) {
+        setError(claimRes.error || 'This username is already taken. Please choose another.');
+        setStatusMessage(null);
+        setIsLoading(false);
+        return;
+      }
+
+      await completeVerifiedAuthSession(name, claimRes.username);
       setStatusMessage('Account updated! Signing you in with all your existing data...');
     } catch (err) {
       await logFailureOnServerOnly('existing_account_setup_complete', err, activeUser?.uid);
@@ -1023,10 +1081,23 @@ export const AuthPage: React.FC = () => {
         return;
       }
 
-      const cleanHandle =
-        rawUsername.replace(/^@/, '').toLowerCase().replace(/[^a-z0-9_.-]/g, '') || 'waver';
-      const formattedUsername = `@${cleanHandle}`;
+      const usernameCheck = validateChosenUsername(rawUsername);
+      if (!usernameCheck.valid) {
+        setError(usernameCheck.error || 'Please enter a valid username (3–30 characters).');
+        setIsLoading(false);
+        return;
+      }
+
+      const cleanHandle = usernameCheck.cleanLower;
+      const formattedUsername = usernameCheck.formatted;
       const name = displayName.trim() || rawUsername.replace(/^@/, '');
+
+      savePendingChosenUsername({
+        username: cleanHandle,
+        displayName: name,
+        email: cleanEmail,
+        uid: activeUser.uid
+      });
 
       setStatusMessage('Completing your verified WaveLink account...');
 
@@ -1071,18 +1142,19 @@ export const AuthPage: React.FC = () => {
           return;
         }
 
-        // Write Firestore profile document (enforced by Firestore rules requiring request.auth.token.email_verified == true)
+        // Write Firestore profile document and /usernames/{cleanHandle} reservation atomically in ONE transaction!
         // Data minimization: store only birthYear, birthMonth, turns18At, and isUnder18 (never expose raw birthday publicly)
         const signupPhotoUrl = getBestAuthUserPhotoUrl(activeUser, null);
         const acceptedIso = new Date().toISOString();
         const isTeenSignup = ageRecord.isTeen;
-        await setDoc(
-          doc(db, 'users', activeUser.uid),
-          cleanFirestoreData({
-            id: activeUser.uid,
-            email: cleanEmail,
-            username: formattedUsername,
-            displayName: name,
+        const claimRes = await claimUsernameInTransaction({
+          uid: activeUser.uid,
+          rawUsername: cleanHandle,
+          email: cleanEmail,
+          displayName: name,
+          isInitialSignup: true,
+          enforceCooldown: false,
+          additionalUserFields: {
             ...(isRealUserPhotoUrl(signupPhotoUrl) ? { photoURL: signupPhotoUrl } : {}),
             isUnder18: isTeenSignup,
             birthYear: ageRecord.birthYear,
@@ -1102,24 +1174,30 @@ export const AuthPage: React.FC = () => {
             ...(isTeenSignup
               ? {
                   privacySettings: {
-                    whoCanSeePosts: 'followers',
-                    whoCanMessageMe: 'followers',
-                    whoCanCallMe: 'nobody',
+                    profileVisibility: 'followers',
+                    allowDirectMessages: 'followers',
+                    allowCalls: 'none',
+                    whoCanFollow: 'followers',
+                    sparkVisibility: 'followers',
+                    whoCanComment: 'followers',
                     showOnlineStatus: false,
                     showLastSeen: false,
-                    onlineVisibility: 'nobody',
-                    isTeenAccount: true,
-                    hideAdultMedia: true,
-                    updatedAt: acceptedIso
+                    onlineStatusAudience: 'nobody',
+                    isTeenAccount: true
                   }
                 }
-              : {}),
-            updatedAt: acceptedIso
-          }),
-          { merge: true }
-        );
+              : {})
+          }
+        });
 
-        await completeVerifiedAuthSession(name, formattedUsername);
+        if (!claimRes.success) {
+          setError(claimRes.error || 'This username is already taken. Please choose another.');
+          setStatusMessage(null);
+          setIsLoading(false);
+          return;
+        }
+
+        await completeVerifiedAuthSession(name, claimRes.username);
         setStatusMessage('Welcome to WaveLink! Opening your feed...');
       } catch (err: any) {
         await logFailureOnServerOnly('signup_complete', err);
@@ -1451,39 +1529,13 @@ export const AuthPage: React.FC = () => {
       googleProvider.setCustomParameters({ prompt: 'select_account' });
       const res = await signInWithPopup(auth, googleProvider);
       const fbUser = res.user;
-
-      const userRef = doc(db, 'users', fbUser.uid);
-      const userSnap = await getDoc(userRef).catch(() => null);
-      const existingData = userSnap && userSnap.exists() ? userSnap.data() : null;
-
       const cleanEmail = (fbUser.email || '').trim().toLowerCase();
-      const fallbackHandle =
-        (cleanEmail.split('@')[0] || 'waver').replace(/[^a-z0-9_.-]/g, '') || 'waver';
-      const resolvedUsername =
-        existingData?.username || `@${fallbackHandle}`;
-      const resolvedDisplayName =
-        existingData?.displayName || fbUser.displayName || fallbackHandle;
       const isOwnerAccount =
         cleanEmail === 'keylanmbilinyi5@gmail.com' && Boolean(fbUser.emailVerified);
 
-      const resolvedPhotoUrl = getBestAuthUserPhotoUrl(fbUser, existingData);
-
-      await setDoc(
-        userRef,
-        cleanFirestoreData({
-          id: fbUser.uid,
-          email: cleanEmail,
-          username: resolvedUsername,
-          displayName: resolvedDisplayName,
-          photoURL: resolvedPhotoUrl,
-          avatar: resolvedPhotoUrl,
-          ...(isOwnerAccount ? { role: 'admin', isOwner: true } : {}),
-          updatedAt: new Date().toISOString()
-        }),
-        { merge: true }
-      ).catch(() => {});
-
-      await completeVerifiedAuthSession(resolvedDisplayName, resolvedUsername);
+      // Delegate profile sync to completeVerifiedAuthSession -> syncUserProfileDoc,
+      // which preserves any existing real username and never overwrites it with an email fallback!
+      await completeVerifiedAuthSession(fbUser.displayName || undefined, undefined);
       if (isOwnerAccount) {
         await refreshAdminVerification().catch(() => {});
       }
@@ -1670,43 +1722,11 @@ export const AuthPage: React.FC = () => {
 
       // Google or Email/Password sign-in completion
       const cleanEmail = (fbUser.email || '').trim().toLowerCase();
-      if (flow?.type === 'google') {
-        const userRef = doc(db, 'users', fbUser.uid);
-        const userSnap = await getDoc(userRef).catch(() => null);
-        const existingData = userSnap && userSnap.exists() ? userSnap.data() : null;
-        const fallbackHandle =
-          (cleanEmail.split('@')[0] || 'waver').replace(/[^a-z0-9_.-]/g, '') || 'waver';
-        const resolvedUsername = existingData?.username || `@${fallbackHandle}`;
-        const resolvedDisplayName =
-          existingData?.displayName || fbUser.displayName || fallbackHandle;
-        const isOwnerAccount =
-          cleanEmail === 'keylanmbilinyi5@gmail.com' && Boolean(fbUser.emailVerified);
-        const resolvedPhotoUrl = getBestAuthUserPhotoUrl(fbUser, existingData);
-
-        await setDoc(
-          userRef,
-          cleanFirestoreData({
-            id: fbUser.uid,
-            email: cleanEmail,
-            username: resolvedUsername,
-            displayName: resolvedDisplayName,
-            photoURL: resolvedPhotoUrl,
-            avatar: resolvedPhotoUrl,
-            ...(isOwnerAccount ? { role: 'admin', isOwner: true } : {}),
-            updatedAt: new Date().toISOString()
-          }),
-          { merge: true }
-        ).catch(() => {});
-
-        await completeVerifiedAuthSession(resolvedDisplayName, resolvedUsername);
-        if (isOwnerAccount) {
-          await refreshAdminVerification().catch(() => {});
-        }
-      } else {
-        await completeVerifiedAuthSession();
-        if (cleanEmail === 'keylanmbilinyi5@gmail.com' && Boolean(fbUser.emailVerified)) {
-          await refreshAdminVerification().catch(() => {});
-        }
+      const isOwnerAccount =
+        cleanEmail === 'keylanmbilinyi5@gmail.com' && Boolean(fbUser.emailVerified);
+      await completeVerifiedAuthSession(fbUser.displayName || undefined, undefined);
+      if (isOwnerAccount) {
+        await refreshAdminVerification().catch(() => {});
       }
 
       setMfaResolver(null);
@@ -1732,9 +1752,9 @@ export const AuthPage: React.FC = () => {
         setError('Please enter a valid email address to continue.');
         return;
       }
-      if (!usernameInput.trim()) {
-        const suggested = cleanEmail.split('@')[0].replace(/[^a-z0-9_.-]/g, '');
-        if (suggested) setUsernameInput(suggested);
+      // Clear any leftover signin identifier from usernameInput so the user enters their own chosen username on Step 3
+      if (usernameInput.trim().toLowerCase() === cleanEmail) {
+        setUsernameInput('');
       }
       transitionToStep('password');
       return;
@@ -2505,8 +2525,19 @@ export const AuthPage: React.FC = () => {
                     type="text"
                     required
                     value={usernameInput}
-                    onChange={(e) => setUsernameInput(e.target.value)}
-                    placeholder="Username (e.g. amina_tz)"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setUsernameInput(val);
+                      if (val.trim()) {
+                        savePendingChosenUsername({
+                          username: val.trim(),
+                          displayName: displayName.trim(),
+                          email: emailInput.trim().toLowerCase(),
+                          uid: auth.currentUser?.uid
+                        });
+                      }
+                    }}
+                    placeholder="Choose your username (e.g. amina_tz)"
                     className="w-full h-12 px-5 rounded-full bg-slate-50/70 border border-slate-200 text-[#0F172A] placeholder-slate-400 focus:outline-none focus:bg-white focus:border-[#0F172A] text-sm transition-all duration-200"
                   />
                 </>

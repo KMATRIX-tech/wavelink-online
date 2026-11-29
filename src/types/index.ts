@@ -266,6 +266,13 @@ export interface UserProfile {
   id: string; // Auth UID
   email: string;
   username?: string;
+  usernameLower?: string;
+  usernameIsPlaceholder?: boolean;
+  lastUsernameChangedAt?: string;
+  previousPlaceholderUsername?: string;
+  usernameRecoveredAt?: string;
+  usernameRecoveredBy?: string;
+  usernameRecoveredSource?: string;
   displayName: string;
   photoURL?: string;
   bio?: string;

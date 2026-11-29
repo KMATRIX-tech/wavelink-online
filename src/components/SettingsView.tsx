@@ -4713,7 +4713,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="font-extrabold text-[#1C1917] text-base">
-                      {t('datasaver.title')}
+                      Data saver (720p)
                     </h3>
                     <span
                       className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
@@ -4722,14 +4722,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : 'bg-stone-100 text-[#78716C]'
                       }`}
                     >
-                      {isDataSaverOn ? t('datasaver.on') : t('datasaver.off')}
+                      {isDataSaverOn ? t('datasaver.on') : 'OFF (1080p Default)'}
                     </span>
                     <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold">
                       {t('datasaver.savedEstimate')}: {formattedSaved}
                     </span>
                   </div>
                   <p className="text-xs text-[#78716C] mt-0.5 max-w-xl leading-relaxed">
-                    {t('datasaver.subtitle')}
+                    Videos play and upload in full 1080p HD by default. Turn on Data saver (720p) to stream and upload at 720p on slower mobile connections.
                   </p>
                 </div>
               </div>
@@ -4750,7 +4750,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }`}
               >
                 <Zap size={14} className={isDataSaverOn ? 'text-white' : 'text-[#0D9488]'} />
-                <span>{isDataSaverOn ? `${t('datasaver.title')}: ${t('datasaver.on')}` : `${t('datasaver.title')}: ${t('datasaver.off')}`}</span>
+                <span>{isDataSaverOn ? `Data saver (720p): ${t('datasaver.on')}` : `Data saver (720p): ${t('datasaver.off')}`}</span>
               </button>
             </div>
           </div>

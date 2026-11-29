@@ -8,6 +8,13 @@
         "id": { "type": "string" },
         "email": { "type": "string" },
         "username": { "type": "string", "maxLength": 40 },
+        "usernameLower": { "type": "string", "maxLength": 32 },
+        "usernameIsPlaceholder": { "type": "boolean" },
+        "lastUsernameChangedAt": { "type": "string", "maxLength": 64 },
+        "previousPlaceholderUsername": { "type": "string", "maxLength": 40 },
+        "usernameRecoveredAt": { "type": "string", "maxLength": 64 },
+        "usernameRecoveredBy": { "type": "string", "maxLength": 160 },
+        "usernameRecoveredSource": { "type": "string", "maxLength": 160 },
         "displayName": { "type": "string", "maxLength": 80 },
         "photoURL": { "type": "string" },
         "bio": { "type": "string", "maxLength": 280 },
@@ -693,12 +700,31 @@
         "requestedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["teenUid", "parentUid", "parentEmailLower", "status", "requestedAt"]
+    },
+    "UsernameReservation": {
+      "title": "UsernameReservation",
+      "description": "Atomic lowercase username reservation document in /usernames/{usernameLower} pointing to owner uid",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 40 },
+        "usernameLower": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "recoveredBy": { "type": "string", "maxLength": 160 },
+        "recoveredSource": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["uid", "username", "usernameLower"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "User profiles and account standing records"
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameReservation" },
+      "description": "Atomic lowercase username reservation records pointing to uid"
     },
     "/users/{userId}/fcmTokens/{tokenId}": {
       "schema": { "$ref": "#/entities/FcmTokenDocument" },

@@ -310,7 +310,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [userManuallyStarted, setUserManuallyStarted] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const bgBlurVideoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const userPausedRef = useRef<boolean>(false);
 
@@ -418,9 +417,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (videoRef.current && !videoRef.current.paused) {
       videoRef.current.pause();
     }
-    if (bgBlurVideoRef.current && !bgBlurVideoRef.current.paused) {
-      bgBlurVideoRef.current.pause();
-    }
     setIsPlaying(false);
     setIsBuffering(false);
     setControlsVisible(true);
@@ -462,10 +458,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             setHasEnded(false);
             setIsBuffering(false);
             scheduleControlsFadeOut();
-            if (bgBlurVideoRef.current) {
-              bgBlurVideoRef.current.currentTime = vid.currentTime;
-              bgBlurVideoRef.current.play().catch(() => {});
-            }
           })
           .catch(() => {
             if (videoRef.current) {
@@ -478,9 +470,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   setHasEnded(false);
                   setIsBuffering(false);
                   scheduleControlsFadeOut();
-                  if (bgBlurVideoRef.current) {
-                    bgBlurVideoRef.current.play().catch(() => {});
-                  }
                 })
                 .catch(() => {
                   setIsBuffering(false);
@@ -752,9 +741,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     try {
       vid.currentTime = targetTime;
       setCurrentTime(targetTime);
-      if (bgBlurVideoRef.current) {
-        bgBlurVideoRef.current.currentTime = targetTime;
-      }
       if (hasEnded && targetTime < total - 0.3) {
         setHasEnded(false);
       }
@@ -806,7 +792,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const mediaMaxResolutionStyle: React.CSSProperties | undefined = naturalSize
     ? {
         maxWidth: `min(100%, ${naturalSize.width}px)`,
-        maxHeight: `min(78dvh, ${naturalSize.height}px)`
+        maxHeight: `min(75dvh, ${naturalSize.height}px)`
       }
     : undefined;
 
@@ -827,9 +813,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       onClick={handleVideoSurfaceTap}
       style={{
         aspectRatio: naturalRatio ? String(naturalRatio) : undefined,
-        maxHeight: '78dvh',
+        maxHeight: '75dvh',
       }}
-      className={`wavelink-glass-media-frame relative w-full max-h-[78dvh] rounded-[28px] overflow-hidden bg-[#090D16] flex items-center justify-center select-none cursor-pointer ${
+      className={`wavelink-glass-media-frame relative w-full max-h-[75dvh] rounded-none sm:rounded-[20px] overflow-hidden bg-[#090D16] flex items-center justify-center select-none cursor-pointer ${
         !naturalRatio ? 'min-h-[240px]' : ''
       } ${className}`}
     >
@@ -902,33 +888,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Soft blurred background copy of the same video or poster filling empty sides */}
-      {allowedToLoad && resolvedSrc && !hasError ? (
+      {/* Blurred, darkened, scaled copy of the thumbnail IMAGE (never a second <video> element) behind contained video */}
+      {posterUrl && (
         <div aria-hidden="true" className="absolute inset-0 z-[1] overflow-hidden pointer-events-none">
-          <video
-            ref={bgBlurVideoRef}
-            src={resolvedSrc}
-            poster={posterUrl}
-            muted
-            playsInline
-            webkit-playsinline="true"
-            preload="metadata"
-            className="w-full h-full object-cover scale-110 blur-2xl opacity-60 brightness-50"
+          <img
+            src={posterUrl}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover scale-110 blur-2xl opacity-65 brightness-50"
           />
           <div className="absolute inset-0 bg-black/30" />
         </div>
-      ) : (
-        posterUrl && (
-          <div aria-hidden="true" className="absolute inset-0 z-[1] overflow-hidden pointer-events-none">
-            <img
-              src={posterUrl}
-              alt=""
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover scale-110 blur-2xl opacity-60 brightness-50"
-            />
-            <div className="absolute inset-0 bg-black/30" />
-          </div>
-        )
       )}
 
       {/* First-frame poster image for off-screen videos & instant display before playback */}
@@ -954,7 +924,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
           }}
           style={mediaMaxResolutionStyle}
-          className="relative z-[2] w-full h-full max-h-[78dvh] object-contain block pointer-events-none"
+          className="relative z-[2] w-full h-full max-h-[75dvh] object-contain block pointer-events-none"
         />
       )}
 
@@ -989,9 +959,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             setIsPlaying(false);
             setHasEnded(true);
             setControlsVisible(true);
-            if (bgBlurVideoRef.current) {
-              bgBlurVideoRef.current.pause();
-            }
           }}
           onTimeUpdate={() => {
             if (videoRef.current) {
@@ -1003,12 +970,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               ) {
                 setVideoDuration(videoRef.current.duration);
               }
-              if (
-                bgBlurVideoRef.current &&
-                Math.abs(bgBlurVideoRef.current.currentTime - videoRef.current.currentTime) > 0.4
-              ) {
-                bgBlurVideoRef.current.currentTime = videoRef.current.currentTime;
-              }
             }
           }}
           onError={() => {
@@ -1016,7 +977,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             setIsBuffering(false);
           }}
           style={mediaMaxResolutionStyle}
-          className="relative z-[2] w-full h-full max-h-[78dvh] object-contain block"
+          className="relative z-[2] w-full h-full max-h-[75dvh] object-contain block"
         />
       ) : (
         !posterUrl &&
@@ -1074,8 +1035,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Bottom-Left "AI info" Glass Pill (with slow 6-8s gentle float) */}
-      {showGlassOverlays && onOpenAiInfo && (
+      {/* Bottom-Left "AI info" Glass Pill on the media */}
+      {onOpenAiInfo && (
         <button
           type="button"
           onClick={(e) => {
@@ -1083,11 +1044,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             onOpenAiInfo(e);
           }}
           aria-label="Open WELINK AI info summary"
-          className={`wavelink-glass-overlay-pill wavelink-float-gentle absolute left-3 z-20 min-h-[38px] px-3.5 py-1.5 rounded-full text-white text-xs font-extrabold flex items-center gap-1.5 shadow-lg transition-all duration-300 active:scale-96 cursor-pointer ${
-            controlsVisible || !isPlaying || hasEnded ? 'bottom-16' : 'bottom-3.5'
+          className={`wavelink-glass-overlay-pill absolute left-3 z-20 min-h-[34px] px-3 py-1 rounded-full text-white text-[11px] font-extrabold flex items-center gap-1.5 shadow-md transition-opacity duration-200 active:scale-96 cursor-pointer ${
+            controlsVisible || !isPlaying || hasEnded ? 'bottom-14' : 'bottom-3'
           }`}
         >
-          <Sparkles size={13} className="text-amber-300 shrink-0" />
+          <Sparkles size={12} className="text-amber-300 shrink-0" />
           <span>AI info</span>
         </button>
       )}
