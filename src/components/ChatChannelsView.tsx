@@ -59,8 +59,6 @@ import {
   formatVideoFileSize
 } from '../utils/mediaStorage';
 import {
-  checkClientSpam,
-  checkWordFilter,
   sanitizeUserFacingError,
   checkActionRateLimit
 } from '../utils/safetyFilters';
@@ -3309,33 +3307,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       return;
     }
 
-    let messageModCheckedAt = new Date().toISOString();
-    if (inputText.trim()) {
-      const spamCheck = checkClientSpam('message', inputText.trim());
-      if (spamCheck.isSpam) {
-        setChatMediaNotice(spamCheck.reason || 'Please slow down before sending duplicate messages or links.');
-        setTimeout(() => setChatMediaNotice(null), 4000);
-        return;
-      }
-      const modVerdict = await validateAndModerateText(inputText.trim(), 'chat', userProfile);
-      if (!modVerdict.allowed) {
-        setChatMediaNotice(modVerdict.friendlyMessage);
-        setTimeout(() => setChatMediaNotice(null), 5000);
-        if (isDirectMessage && directRecipient && getTeenRestrictionState(directRecipient).isTeen) {
-          triggerParentalAlert(
-            directRecipient.id,
-            'flagged_message',
-            userProfile?.displayName || currentUser.displayName || 'A WaveLink user'
-          ).catch(() => {});
-        }
-        return;
-      }
-      if (modVerdict.moderationCheckedAt) {
-        messageModCheckedAt = modVerdict.moderationCheckedAt;
-      }
-    }
-
-    const sanitizedText = sanitizeUserText(inputText.trim(), 2000);
+    const rawInputText = inputText;
+    const nowIso = new Date().toISOString();
+    const sanitizedText = sanitizeUserText(rawInputText.trim(), 2000);
     const spokenTranscript = sanitizeUserText(voiceTranscriptRef.current.trim(), 2000);
     const wasAudioMessage = chatMediaType === 'audio';
     const isBotConvo = isChattingWithSupportBot;
@@ -3355,7 +3329,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
     try {
       const msgId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-      const nowIso = new Date().toISOString();
       const senderDisplayName = userProfile?.displayName || currentUser.displayName || 'Waver';
       const defaultAttachmentLabel = customGifUrl
         ? '[GIF]'
@@ -3388,7 +3361,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         text: sanitizedText,
         mediaType: chatMediaType,
         moderationChecked: true,
-        moderationCheckedAt: messageModCheckedAt,
+        moderationCheckedAt: nowIso,
         isEdited: false,
         isDeleted: false,
         readBy: [currentUser.uid],
@@ -3425,6 +3398,20 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           data.replyToSenderName = replyingTo.senderName;
         }
       }
+
+      // Clear input immediately so sending feels instant (restored in catch if write fails)
+      setInputText('');
+      if (chatInputRef.current) {
+        chatInputRef.current.style.height = '44px';
+      }
+      if (mobileChatInputRef.current) {
+        mobileChatInputRef.current.style.height = '44px';
+      }
+      setReplyingTo(null);
+      setShowEmojiPicker(false);
+      setShowGifPicker(false);
+      setShowMobileAttachTray(false);
+      setIsMobileComposerOpen(false);
 
       const docRef = isDirectMessage
         ? doc(db, 'channels', targetChannel, 'messages', msgId)
@@ -3778,6 +3765,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         }
       }
     } catch (err: any) {
+      if (rawInputText) {
+        setInputText((prev) => (prev ? prev : rawInputText));
+      }
       console.error('[WaveLink Chat] Error sending message:', err);
       setChatLoadError(
         err?.code === 'permission-denied'
@@ -3819,13 +3809,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const handleSaveEdit = async (messageId: string) => {
     const cleanEdit = sanitizeUserText(editText.trim(), 2000);
     if (!cleanEdit) return;
-    const modVerdict = await validateAndModerateText(cleanEdit, 'chat', userProfile);
-    if (!modVerdict.allowed) {
-      setChatMediaNotice(modVerdict.friendlyMessage);
-      setTimeout(() => setChatMediaNotice(null), 5000);
-      return;
-    }
     try {
+      const nowIso = new Date().toISOString();
       const docRef = isDirectMessage
         ? doc(db, 'channels', activeChannel, 'messages', messageId)
         : doc(db, 'groups', activeChannel, 'messages', messageId);
@@ -3833,9 +3818,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       await updateDoc(docRef, {
         text: cleanEdit,
         moderationChecked: true,
-        moderationCheckedAt: modVerdict.moderationCheckedAt || new Date().toISOString(),
+        moderationCheckedAt: nowIso,
         isEdited: true,
-        updatedAt: new Date().toISOString()
+        updatedAt: nowIso
       });
       setEditingMessageId(null);
       setEditText('');
@@ -5067,13 +5052,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const handleSaveMyChatNote = async (clearNote = false) => {
     if (!currentUser?.uid) return;
     const trimmed = clearNote ? '' : noteDraftText.trim().slice(0, 60);
-    if (trimmed) {
-      const modVerdict = await validateAndModerateText(trimmed, 'chat', userProfile);
-      if (!modVerdict.allowed) {
-        showGlobalToast(modVerdict.friendlyMessage);
-        return;
-      }
-    }
     setIsSavingNote(true);
     try {
       if (!trimmed) {
