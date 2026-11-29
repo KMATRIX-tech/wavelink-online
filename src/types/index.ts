@@ -135,7 +135,7 @@ export interface StoryHighlightItem {
   title: string;
   coverUrl: string;
   mediaUrl?: string;
-  mediaType?: 'image' | 'video';
+  mediaType?: 'image' | 'video' | 'text';
   sparkId?: string;
   createdAt: string;
 }
@@ -468,8 +468,15 @@ export interface Post {
   authorEmail: string;
   authorName: string;
   authorUsername?: string;
+  authorPhoto?: string;
   authorPhotoURL?: string;
+  kind?: 'post' | 'reel' | 'spark';
+  type?: 'image' | 'video' | 'text';
+  text?: string;
+  caption?: string;
   content: string;
+  mediaUrl?: string;
+  thumbUrl?: string;
   imageUrl?: string;
   imageUrls?: string[];
   aspectRatio?: '1:1' | '4:5' | '9:16';
@@ -484,7 +491,8 @@ export interface Post {
   videoFileName?: string;
   videoTrimStart?: number;
   videoTrimEnd?: number;
-  mediaType?: 'image' | 'video' | 'none';
+  mediaType?: 'image' | 'video' | 'text' | 'none';
+  textBgColor?: string;
   songTitle?: string;
   songArtist?: string;
   songAlbumArt?: string;
@@ -495,8 +503,10 @@ export interface Post {
   audience?: 'public' | 'followers' | 'close_friends';
   locationTag?: string;
   countryCode?: AfricanCountryCode;
+  commentsOn?: boolean;
   allowComments?: boolean;
   hashtags?: string[];
+  mentions?: string[];
   likes: string[]; // user IDs
   likesCount: number;
   reactions?: PostReactions;
@@ -594,13 +604,26 @@ export interface Spark {
   authorEmail: string;
   authorName: string;
   authorUsername?: string;
+  authorPhoto?: string;
   authorPhotoURL?: string;
+  kind?: 'spark';
+  type?: 'image' | 'video' | 'text';
+  text?: string;
   legendaryTag?: string;
   caption?: string;
   mediaUrl: string;
+  thumbUrl?: string;
   storagePath?: string;
   thumbnailUrl?: string;
-  mediaType: 'image' | 'video';
+  mediaType: 'image' | 'video' | 'text';
+  textBgColor?: string;
+  duration?: number;
+  audience?: 'public' | 'followers' | 'close_friends';
+  commentsOn?: boolean;
+  batchId?: string;
+  slideIndex?: number;
+  totalSlides?: number;
+  sourcePostId?: string;
   hasVideoChunks?: boolean;
   videoFileName?: string;
   videoDurationSeconds?: number;
@@ -1236,6 +1259,19 @@ export interface UpgradeFeedbackItem {
 
 export type ChallengeEntryType = 'photo' | 'video' | 'text' | 'any';
 
+export type ChallengeStatus =
+  | 'upcoming'
+  | 'open'
+  | 'voting'
+  | 'ended'
+  | 'cancelled'
+  | 'active'
+  | 'completed';
+
+export type ChallengeEligibility = 'everyone' | 'followers' | 'pro';
+
+export type ChallengeWinnerMode = 'host_pick' | 'most_votes' | 'random_draw';
+
 export interface ChallengeWinner {
   uid: string;
   displayName: string;
@@ -1246,8 +1282,13 @@ export interface ChallengeWinner {
   postThumbnailUrl?: string;
   postExcerpt?: string;
   likesTotal?: number;
+  votesTotal?: number;
   postCount?: number;
   badgeId?: string;
+  prizePointsAwarded?: number;
+  prizeLabel?: string;
+  isManualPick?: boolean;
+  selectionMethod?: ChallengeWinnerMode | string;
   awardedAt: string;
 }
 
@@ -1258,6 +1299,8 @@ export interface PendingWinnerCelebration {
   placement: number;
   badgeId?: string | null;
   badgeName?: string | null;
+  prizePoints?: number;
+  prizeLabel?: string;
   awardedAt: string;
 }
 
@@ -1266,7 +1309,7 @@ export interface CustomBadge {
   name: string;
   description: string;
   color: string; // Hex color e.g. #8b5cf6
-  iconName?: string; // Curated Lucide icon key (e.g. 'trophy', 'crown', 'flame', 'star', 'sparkles', 'award', 'medal', 'zap', 'music', 'camera', 'video', 'heart', 'shield', 'gem', 'rocket')
+  iconName?: string; // Curated Lucide icon key
   imageUrl?: string; // Optional uploaded HTTPS badge image
   challengeId?: string | null;
   challengeTitle?: string | null;
@@ -1285,11 +1328,19 @@ export interface ChallengeEntry {
   authorUsername?: string;
   authorPhotoURL?: string;
   mediaType?: 'image' | 'video' | 'none';
+  mediaUrl?: string;
   thumbnailUrl?: string;
   imageUrl?: string;
+  content?: string;
   excerpt?: string;
   likesCount: number;
+  votesCount?: number;
   countedLikerIds?: string[];
+  disqualified?: boolean;
+  disqualifiedReason?: string;
+  disqualifiedBy?: string;
+  disqualifiedAt?: string;
+  reportsCount?: number;
   moderationChecked: boolean;
   createdAt: string;
   updatedAt?: string;
@@ -1303,17 +1354,47 @@ export interface ChallengeParticipant {
   photoURL?: string;
   postCount: number;
   likesTotal: number;
+  votesTotal?: number;
+  joinedAt?: string;
   lastPostAt: string;
+  latestEntryId?: string;
+  latestEntryThumb?: string;
+  latestEntryExcerpt?: string;
+  latestPostId?: string;
+  latestPostContent?: string;
+  latestPostThumbnail?: string;
+  latestPostMediaType?: 'image' | 'video' | 'none';
+  entryPostIds?: string[];
+  disqualified?: boolean;
+  disqualifiedReason?: string;
+  disqualifiedBy?: string;
+  disqualifiedAt?: string;
   suspiciousSpike?: boolean;
   spikeReasons?: string[];
   recentLikeTimestamps?: number[];
   updatedAt?: string;
 }
 
+export interface ChallengeHostLog {
+  id: string;
+  challengeId: string;
+  actorId?: string;
+  actorUid?: string;
+  actorName: string;
+  action: string;
+  targetUid?: string;
+  targetName?: string;
+  entryId?: string;
+  targetEntryId?: string;
+  reason?: string;
+  details: string;
+  createdAt: string;
+}
+
 export interface CreatorChallenge {
   id: string;
   title?: string;
-  theme: string;
+  theme?: string;
   themeSw?: string;
   hashtag: string;
   description: string;
@@ -1322,21 +1403,39 @@ export interface CreatorChallenge {
   type?: ChallengeEntryType;
   coverImageUrl?: string;
   startDate?: string; // ISO date
+  startDateMs?: number; // Epoch ms
   endDate?: string; // ISO date (default +7 days)
   endDateMs?: number; // Epoch ms for strict Firestore rules enforcement
   deadline: string; // ISO date (kept in sync with endDate for backward compatibility)
-  maxEntriesPerUser?: number; // Optional anti-cheat cap (e.g. 3)
+  maxEntriesPerUser?: number | null; // Optional anti-cheat cap (e.g. 3)
+  whoCanJoin?: ChallengeEligibility;
+  winnerSelectionMode?: ChallengeWinnerMode;
+  prizeType?: 'points' | 'badge' | 'both';
+  prizePoints?: number;
+  rewardPoints?: number;
+  prizeLabel?: string;
   badgeId?: string | null; // Optional linked custom or built-in badge
-  status: 'active' | 'completed';
+  status: ChallengeStatus;
   participantsCount?: number;
   entriesCount?: number;
+  votesCount?: number;
+  joinsByDay?: Record<string, number>;
+  suggestedWinner?: ChallengeWinner | null;
+  redrawUsed?: boolean;
+  randomRedrawUsed?: boolean;
+  notifyFollowers?: boolean;
+  reminder24hSent?: boolean;
   winners?: ChallengeWinner[];
   createdBy: string;
   createdByName?: string;
+  creatorId?: string;
+  creatorName?: string;
+  creatorPhoto?: string;
   winnerUserId?: string;
   winnerName?: string;
   winnerUsername?: string;
   winnerPhotoURL?: string;
+  winnerPostId?: string;
   winnerAwardedAt?: string;
   winnerBadgeUntil?: string;
   createdAt: string;

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { resolveMediaDisplayUrl } from '../utils/mediaUrl';
 import {
   Award,
   Bookmark,
@@ -564,12 +565,17 @@ export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
           const isLiked = Boolean(currentUserId && post.likes?.includes(currentUserId));
           const isSaved = savedPostIds.includes(post.id);
           const isPinned = pinnedPostId === post.id;
-          const images =
+          const images = (
             Array.isArray(post.imageUrls) && post.imageUrls.length > 0
               ? post.imageUrls
               : post.imageUrl
               ? [post.imageUrl]
-              : [];
+              : post.mediaUrl && post.type !== 'video' && post.mediaType !== 'video'
+              ? [post.mediaUrl]
+              : []
+          )
+            .map((u) => resolveMediaDisplayUrl(u))
+            .filter(Boolean);
 
           return (
             <article
@@ -648,11 +654,11 @@ export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
               )}
 
               {/* Media */}
-              {post.videoUrl ? (
+              {post.videoUrl || (post.mediaUrl && (post.type === 'video' || post.mediaType === 'video')) ? (
                 <div className="w-full bg-black max-h-[480px] flex items-center justify-center overflow-hidden">
                   <video
-                    src={post.videoUrl}
-                    poster={post.thumbnailUrl || post.imageUrl}
+                    src={resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl)}
+                    poster={resolveMediaDisplayUrl(post.thumbnailUrl || post.thumbUrl || post.imageUrl)}
                     controls
                     playsInline
                     className="w-full max-h-[480px] object-contain"

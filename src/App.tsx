@@ -1841,7 +1841,10 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       {/* Non-blocking Background Spark & Video Upload Queue Progress Trackers */}
       {activeTab !== 'studio' && <SparkUploadQueueBanner variant="floating" />}
       {activeTab !== 'feed' && activeTab !== 'studio' && activeTab !== 'videos' && (
-        <VideoUploadProgressChip variant="floating" />
+        <VideoUploadProgressChip
+          variant="floating"
+          onViewPost={() => setActiveTab('feed')}
+        />
       )}
 
       {/* Bottom Tab Bar on Mobile & Tablet (< 1024px) with safe-area padding */}
@@ -1974,30 +1977,42 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
               {/* Caller avatar & identity near the top */}
               <div className="flex flex-col items-center pt-4 lg:pt-1">
-                <div className="relative mx-auto w-[120px] h-[120px] flex items-center justify-center">
+                <div className="relative mx-auto w-[124px] h-[124px] flex items-center justify-center">
+                  {/* Ambient vibrant rotating glow aura */}
                   <div
+                    aria-hidden="true"
+                    className="absolute -inset-4 rounded-full wavelink-call-ring-aura"
+                  />
+                  {/* Triple staggered expanding vibrant sonic ripples */}
+                  <div
+                    aria-hidden="true"
                     className="absolute inset-0 rounded-full wavelink-call-pulse-ring"
-                    style={{
-                      border: '2px solid color-mix(in srgb, var(--accent-primary) 75%, #22c55e)'
-                    }}
                   />
                   <div
-                    className="absolute -inset-2 rounded-full wavelink-call-pulse-ring--delayed"
-                    style={{
-                      border: '2px solid color-mix(in srgb, var(--accent-secondary) 60%, #ffffff)'
-                    }}
+                    aria-hidden="true"
+                    className="absolute -inset-1.5 rounded-full wavelink-call-pulse-ring--delayed"
                   />
-                  <img
-                    src={
-                      incomingCall.callerPhotoURL ||
-                      `https://api.dicebear.com/7.x/shapes/svg?seed=${incomingCall.callerId}`
-                    }
-                    alt={incomingCall.callerName}
-                    className="w-[120px] h-[120px] rounded-full object-cover shadow-2xl relative bg-slate-900"
-                    style={{
-                      boxShadow: '0 0 0 3px color-mix(in srgb, var(--accent-primary) 75%, #ffffff), 0 18px 40px rgba(0, 0, 0, 0.5)'
-                    }}
+                  <div
+                    aria-hidden="true"
+                    className="absolute -inset-2.5 rounded-full wavelink-call-pulse-ring--third"
                   />
+                  {/* Crisp rotating multi-color luminous ring + subtle rhythmic avatar pulse */}
+                  <div className="relative w-[124px] h-[124px] rounded-full flex items-center justify-center wavelink-call-avatar-heartbeat">
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-full wavelink-call-ring-spinner"
+                    />
+                    <div className="relative w-[114px] h-[114px] rounded-full p-[2.5px] bg-[#070b14]/90 shadow-2xl">
+                      <img
+                        src={
+                          incomingCall.callerPhotoURL ||
+                          `https://api.dicebear.com/7.x/shapes/svg?seed=${incomingCall.callerId}`
+                        }
+                        alt={incomingCall.callerName}
+                        className="w-full h-full rounded-full object-cover bg-slate-900"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <h3 className="mt-5 text-2xl sm:text-[1.65rem] font-extrabold text-white tracking-tight max-w-[85vw] truncate">

@@ -13,24 +13,34 @@ import {
 } from '../firebase';
 import { collection, doc, getDocs, query, orderBy, deleteDoc } from 'firebase/firestore';
 
+import { resolveMediaDisplayUrl } from './mediaUrl';
+
 export function normalizeCloudflareHttpsUrl(rawUrl: string): string {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return '';
-  if (trimmed.startsWith('/')) {
-    if (CLOUDFLARE_PUBLIC_URL && CLOUDFLARE_PUBLIC_URL.startsWith('http')) {
-      return `${CLOUDFLARE_PUBLIC_URL.replace(/\/+$/, '')}${trimmed}`;
-    }
-    if (typeof window !== 'undefined' && window.location?.origin) {
-      return `${window.location.origin}${trimmed}`;
-    }
-    return trimmed;
-  }
+
+  // Use single MEDIA_BASE_URL helper for relative /api/cloudflare/media/... paths
+  // and legacy ais-dev-...run.app / localhost URLs
   if (
-    typeof window !== 'undefined' &&
-    window.location?.protocol === 'https:' &&
-    trimmed.startsWith('http://') &&
-    trimmed.includes(window.location.host)
+    trimmed.startsWith('/api/cloudflare/media/') ||
+    trimmed.startsWith('/api/media/video/') ||
+    /^https?:\/\/(?:ais-(?:dev|pre)-|localhost|127\.0\.0\.1|0\.0\.0\.0)/i.test(trimmed)
   ) {
+    return resolveMediaDisplayUrl(trimmed, CLOUDFLARE_PUBLIC_URL || undefined);
+  }
+
+  let publicHttpsOrigin = '';
+  if (CLOUDFLARE_PUBLIC_URL && CLOUDFLARE_PUBLIC_URL.startsWith('http')) {
+    publicHttpsOrigin = CLOUDFLARE_PUBLIC_URL.replace(/\/+$/, '').replace(/^http:\/\//i, 'https://');
+  } else if (typeof window !== 'undefined' && window.location?.origin) {
+    publicHttpsOrigin = window.location.origin.replace(/\/+$/, '').replace(/^http:\/\//i, 'https://');
+  }
+
+  if (trimmed.startsWith('/')) {
+    return publicHttpsOrigin ? `${publicHttpsOrigin}${trimmed}` : trimmed;
+  }
+
+  if (trimmed.startsWith('http://')) {
     return trimmed.replace(/^http:\/\//i, 'https://');
   }
   return trimmed;
@@ -43,8 +53,8 @@ const STORE_NAME = 'videos';
 const memoryVideoCache = new Map<string, string>();
 
 // Video Upload Limits (Feed / Reels / Studio):
-// - Maximum file size before compression: 100 MB
-// - Maximum duration: 60 seconds for Free users, 90 seconds for Pro users
+// - Maximum file size: 100 MB
+// - Maximum duration: Posts and Reels up to 90 seconds, Sparks up to 30 seconds
 // - Browser compression target: max 720p, ~1.8 Mbps, MP4/WebM
 export const FREE_VIDEO_MAX_SECONDS = 90;
 export const PRO_VIDEO_MAX_SECONDS = 90;
@@ -64,13 +74,13 @@ export function getMaxVideoDurationSeconds(_isProUser: boolean = false): number 
 
 // ============================================================================
 // SPARKS DEDICATED LIMITS & SAFE MIME TYPES
-// - Up to 90 seconds
-// - Max file size cap: 100 MB before compression (80 MB Spark storage cap)
+// - Sparks up to 30 seconds
+// - Max file size cap: 100 MB
 // ============================================================================
-export const SPARK_MAX_FILE_MB = 80;
-export const SPARK_MAX_FILE_BYTES = SPARK_MAX_FILE_MB * 1024 * 1024; // 80 MB
-export const FREE_SPARK_MAX_SECONDS = 90;
-export const PRO_SPARK_MAX_SECONDS = 90;
+export const SPARK_MAX_FILE_MB = 100;
+export const SPARK_MAX_FILE_BYTES = SPARK_MAX_FILE_MB * 1024 * 1024; // 100 MB
+export const FREE_SPARK_MAX_SECONDS = 30;
+export const PRO_SPARK_MAX_SECONDS = 30;
 
 export const ALLOWED_SPARK_VIDEO_MIMES = new Set([
   'video/mp4',
@@ -317,7 +327,7 @@ export async function validateSparkMediaBeforeUpload(
       fileSize: file.size,
       formattedSize,
       maxAllowedSeconds,
-      error: `This file is ${formattedSize}, which exceeds the ${SPARK_MAX_FILE_MB} MB Spark limit. Please choose or trim a file under ${SPARK_MAX_FILE_MB} MB.`
+      error: 'This video is too big, the limit is 100 MB.'
     };
   }
 
@@ -343,8 +353,8 @@ export async function validateSparkMediaBeforeUpload(
       };
     }
 
-    // Client-side duration enforcement (Free <= 60s, Pro <= 90s)
-    if (!isProUser && durationSeconds > FREE_SPARK_MAX_SECONDS + 0.4) {
+    // Client-side duration enforcement (Sparks up to 30 seconds)
+    if (durationSeconds > FREE_SPARK_MAX_SECONDS + 0.5) {
       return {
         valid: false,
         mediaType: 'video',
@@ -355,24 +365,8 @@ export async function validateSparkMediaBeforeUpload(
         width,
         height,
         maxAllowedSeconds: FREE_SPARK_MAX_SECONDS,
-        showTryProNote: true,
-        error: 'Free Sparks can be up to 60 seconds. Go Pro for 90.'
-      };
-    }
-
-    if (isProUser && durationSeconds > PRO_SPARK_MAX_SECONDS + 0.4) {
-      return {
-        valid: false,
-        mediaType: 'video',
-        mimeType: typeCheck.mimeType,
-        fileSize: file.size,
-        formattedSize,
-        durationSeconds,
-        width,
-        height,
-        maxAllowedSeconds: PRO_SPARK_MAX_SECONDS,
         showTryProNote: false,
-        error: 'Pro Sparks can be up to 90 seconds. Please trim your video to 90 seconds or less.'
+        error: `Spark videos can be up to 30 seconds (this video is ${Math.round(durationSeconds)}s). Please trim or choose a clip under 30 seconds.`
       };
     }
   }
@@ -403,7 +397,7 @@ export async function validateSparkMediaBeforeUpload(
         height,
         maxAllowedSeconds,
         showTryProNote: Boolean(data?.tryPro),
-        error: data?.error || (!isProUser ? 'Free Sparks can be up to 60 seconds. Go Pro for 90.' : 'Spark media validation failed.')
+        error: data?.error || 'Spark videos can be up to 30 seconds and under 100 MB.'
       };
     }
   } catch {
@@ -481,6 +475,8 @@ export interface ImageCompressionOptions {
   targetMaxBytes?: number;
   mimeType?: 'image/jpeg' | 'image/webp';
   thumbnailWidth?: number;
+  signal?: AbortSignal;
+  onCancelReady?: (cancelFn: () => void) => void;
 }
 
 /**
@@ -705,7 +701,7 @@ export async function uploadImageToCloudinary(
   }
 
   // Primary upload via Cloudflare Edge Media Gateway (CLOUDFLARE_UPLOAD_URL)
-  // Layer 3 server image safety check runs on this endpoint before saving.
+  // Includes 30-second stuck-upload watchdog and Cancel button support.
   const uploadViaCloudflareXhr = (): Promise<{
     secureUrl: string;
     thumbnailUrl: string;
@@ -717,7 +713,51 @@ export async function uploadImageToCloudinary(
     mediaSafety?: 'safe' | 'borderline';
   }> =>
     new Promise((resolve, reject) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        reject(new Error("You're offline. Check your internet connection and tap Try again."));
+        return;
+      }
+      if (compressionOptions?.signal?.aborted) {
+        reject(new Error('Upload cancelled.'));
+        return;
+      }
+
       const xhr = new XMLHttpRequest();
+      let stallTimer: ReturnType<typeof setTimeout> | null = null;
+      let stalledOut = false;
+
+      const clearStall = () => {
+        if (stallTimer) {
+          clearTimeout(stallTimer);
+          stallTimer = null;
+        }
+      };
+
+      const resetStall = () => {
+        clearStall();
+        stallTimer = setTimeout(() => {
+          stalledOut = true;
+          try {
+            xhr.abort();
+          } catch {}
+          reject(new Error('Upload stopped because there was no progress for 30 seconds. Tap Try again.'));
+        }, 30000);
+      };
+
+      const abortHandler = () => {
+        clearStall();
+        try {
+          xhr.abort();
+        } catch {}
+      };
+
+      if (compressionOptions?.signal) {
+        compressionOptions.signal.addEventListener('abort', abortHandler, { once: true });
+      }
+      if (compressionOptions?.onCancelReady) {
+        compressionOptions.onCancelReady(abortHandler);
+      }
+
       xhr.open('POST', CLOUDFLARE_UPLOAD_URL, true);
       xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
@@ -726,6 +766,9 @@ export async function uploadImageToCloudinary(
       xhr.setRequestHeader('X-Resource-Type', 'image');
       xhr.setRequestHeader('X-Image-Width', String(localWidth));
       xhr.setRequestHeader('X-Image-Height', String(localHeight));
+      if (typeof window !== 'undefined' && window.location?.origin) {
+        xhr.setRequestHeader('X-Client-Origin', window.location.origin);
+      }
       if (authTokenHeader) {
         xhr.setRequestHeader('Authorization', authTokenHeader);
       }
@@ -733,7 +776,10 @@ export async function uploadImageToCloudinary(
         xhr.setRequestHeader('X-WaveLink-Uid', auth.currentUser.uid);
       }
 
+      resetStall();
+
       xhr.upload.onprogress = (event: ProgressEvent) => {
+        resetStall();
         if (!onProgress) return;
         if (event.lengthComputable && event.total > 0) {
           const pct = Math.max(1, Math.min(99, Math.round((event.loaded / event.total) * 100)));
@@ -744,6 +790,7 @@ export async function uploadImageToCloudinary(
       };
 
       xhr.onload = () => {
+        clearStall();
         const status = xhr.status || 0;
         let parsed: any = null;
         try {
@@ -796,11 +843,16 @@ export async function uploadImageToCloudinary(
       };
 
       xhr.onerror = () => {
+        clearStall();
         reject(new Error('Network error while uploading image via Cloudflare.'));
       };
 
       xhr.onabort = () => {
-        reject(new Error('Image upload was cancelled.'));
+        clearStall();
+        if (stalledOut) return;
+        const cancelErr = new Error('Upload cancelled.') as Error & { isCancelled?: boolean };
+        cancelErr.isCancelled = true;
+        reject(cancelErr);
       };
 
       if (onProgress) onProgress(5);
@@ -810,8 +862,7 @@ export async function uploadImageToCloudinary(
   try {
     return await uploadViaCloudflareXhr();
   } catch (cfErr: any) {
-    // Never bypass Layer 3 image safety rejections via fallback
-    if (cfErr?.isSafetyRejection || cfErr?.status === 422) {
+    if (cfErr?.isSafetyRejection || cfErr?.status === 422 || cfErr?.isCancelled || compressionOptions?.signal?.aborted) {
       throw cfErr;
     }
     console.warn('[WaveLink Cloudflare Image Upload Fallback]:', cfErr);
@@ -1296,7 +1347,7 @@ export function validateVideoFileSize(
       requiresProUpgrade: false,
       formattedSize,
       maxAllowedMB,
-      error: `This video is ${formattedSize}, which is over the ${MAX_VIDEO_RAW_MB} MB limit before compression. Please choose a video under ${MAX_VIDEO_RAW_MB} MB.`
+      error: 'This video is too big, the limit is 100 MB.'
     };
   }
 
@@ -1323,15 +1374,15 @@ export interface VideoSelectionInspectionResult {
 
 /**
  * Inspects a selected video file in the browser using its video metadata as soon as the user picks it:
- * - Enforces a maximum file size of 100 MB before compression with a friendly error.
- * - Enforces up to 60 seconds for Free users and up to 90 seconds for Pro users.
- *   If longer, returns `needsTrim: true` and a clear duration limit message so the user can trim or upgrade.
+ * - Enforces a maximum file size of 100 MB with a plain-language error ("This video is too big, the limit is 100 MB.").
+ * - Enforces up to 90 seconds for Posts & Reels, and up to 30 seconds for Sparks.
  */
 export async function inspectAndValidateVideoFile(
   file: File | Blob,
-  isProUser: boolean = false
+  isProUser: boolean = false,
+  customMaxSeconds?: number
 ): Promise<VideoSelectionInspectionResult> {
-  const maxAllowedSeconds = getMaxVideoDurationSeconds(isProUser);
+  const maxAllowedSeconds = customMaxSeconds || getMaxVideoDurationSeconds(isProUser);
   const sizeCheck = validateVideoFileSize(file, isProUser);
   if (!sizeCheck.valid) {
     return {
@@ -1351,7 +1402,8 @@ export async function inspectAndValidateVideoFile(
   try {
     const meta = await inspectSparkVideoMetadata(file);
     const dur = Math.max(0.5, Math.round(meta.durationSeconds * 10) / 10);
-    if (dur > maxAllowedSeconds + 0.4) {
+    if (dur > maxAllowedSeconds + 0.5) {
+      const label = maxAllowedSeconds <= 30 ? 'Sparks' : 'Posts and Reels';
       return {
         valid: false,
         needsTrim: true,
@@ -1362,9 +1414,7 @@ export async function inspectAndValidateVideoFile(
         formattedSize: sizeCheck.formattedSize,
         suggestedTrimStart: 0,
         suggestedTrimEnd: maxAllowedSeconds,
-        error: isProUser
-          ? `Pro videos can be up to 90 seconds (this video is ${Math.round(dur)}s). Trim your clip to 90s or less.`
-          : `Free users can upload videos up to 60 seconds, and Pro users up to 90 seconds (this video is ${Math.round(dur)}s). Trim to 60s or upgrade to Pro.`
+        error: `${label} can be up to ${maxAllowedSeconds} seconds (this video is ${Math.round(dur)}s). Trim your clip to ${maxAllowedSeconds}s or less.`
       };
     }
 
@@ -2285,13 +2335,16 @@ export function startDirectVideoUploadToCloudinary(params: {
           xhr.setRequestHeader('X-Upload-Id', postId);
           xhr.setRequestHeader('X-Image-Width', String(width));
           xhr.setRequestHeader('X-Image-Height', String(height));
+          if (typeof window !== 'undefined' && window.location?.origin) {
+            xhr.setRequestHeader('X-Client-Origin', window.location.origin);
+          }
           if (auth.currentUser?.uid) {
             xhr.setRequestHeader('X-WaveLink-Uid', auth.currentUser.uid);
           }
         }
 
         if (onStateChange) onStateChange('running');
-        resetStallTimer(45000);
+        resetStallTimer(30000);
 
         xhr.upload.onprogress = (event: ProgressEvent) => {
           if (isCancelledByUser || isPausedByUser || isWaitingForNetwork) return;
@@ -2300,7 +2353,7 @@ export function startDirectVideoUploadToCloudinary(params: {
 
           if (event.loaded > 0) {
             highestLoadedBytes = loaded;
-            resetStallTimer(45000);
+            resetStallTimer(30000);
           }
 
           if (total > 0 && onProgress) {

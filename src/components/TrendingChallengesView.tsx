@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { db, cleanFirestoreData, getAuthHeaders, batchCacheUserProfiles, handleFirestoreError, OperationType } from '../firebase';
+import { db } from '../firebase';
 import {
   collection,
   query,
@@ -10,55 +10,71 @@ import {
   getDocs,
   getDoc,
   doc,
-  setDoc,
-  updateDoc,
-  arrayUnion
 } from 'firebase/firestore';
-import { Post, CreatorChallenge, UserProfile, CreatorSpotlight, Announcement, AfricanCountryCode } from '../types';
-import { CrystalBadge, registerActiveWeeklyWinner } from './CrystalBadge';
-import { sendNotification } from '../services/notificationService';
-import { INTEREST_CATALOG } from './InterestPickerModal';
-import { QuotaExceededBanner } from './QuotaExceededBanner';
-import { Avatar } from './Avatar';
-import { UnifiedPostCard } from './UnifiedPostCard';
-import { cleanCaption } from '../utils/cleanCaption';
-import { isExcludedFromPublicLeaderboards } from '../config/progressionConfig';
-import { awardProgressionAction } from '../services/progressionService';
-import { validateAndModerateText } from '../services/moderationService';
-import { ActiveChallengeBanner } from './ActiveChallengeBanner';
-import { WinnersWallView } from './WinnersWallView';
 import {
-  fetchChallengesCached,
-  getActiveChallengeFromList,
-  isChallengeExpired,
-  resolveUnifiedBadge,
-} from '../services/challengesService';
+  Post,
+  CreatorChallenge,
+  ChallengeEntry,
+  ChallengeParticipant,
+  ChallengeWinner,
+  CreatorSpotlight,
+  Announcement,
+  CustomBadge,
+} from '../types';
+import { QuotaExceededBanner } from './QuotaExceededBanner';
+import { WinnersWallView } from './WinnersWallView';
+import { AdminChallengesManager } from './AdminChallengesManager';
 import { BadgeIconGlyph } from './BadgeIconGlyph';
 import {
-  AFRICAN_COUNTRIES,
+  enterPostIntoChallenge,
+  fetchChallengeEntriesPage,
+  fetchChallengesCached,
+  fetchCustomBadgesCached,
+  formatCountdownParts,
+  getChallengeNormalizedStatus,
+  getChallengePrizeDisplay,
+  joinChallenge,
+  reportChallengeEntry,
+  resolveUnifiedBadge,
+  voteOnChallengeEntry,
+} from '../services/challengesService';
+import { savePostDocument } from '../services/postService';
+import { uploadImageToCloudinary, uploadSparkVideoToStorage } from '../utils/mediaStorage';
+import {
   DEFAULT_CREATOR_SPOTLIGHT,
   getAfricanCountryMeta,
-  formatEventInViewerLocalTime
+  formatEventInViewerLocalTime,
 } from '../utils/africanCultureConfig';
 import {
-  Flame,
-  Trophy,
-  TrendingUp,
-  Hash,
-  Share2,
-  Heart,
-  MessageCircle,
-  Clock,
-  Sparkles,
-  Plus,
-  Bell,
   Award,
-  ShieldCheck,
-  ArrowUpRight,
-  Calendar,
+  Camera,
+  Check,
+  CheckCircle2,
+  Clock,
+  Crown,
+  Dices,
+  ExternalLink,
+  FileText,
+  Flag,
+  Flame,
+  Gift,
+  Hash,
+  Image as ImageIcon,
+  Loader2,
   MapPin,
-  Edit3,
-  RefreshCw
+  Plus,
+  RefreshCw,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  ThumbsUp,
+  TrendingUp,
+  Trophy,
+  Upload,
+  UserCheck,
+  Users,
+  Video,
+  X,
 } from 'lucide-react';
 
 interface TrendingChallengesViewProps {
@@ -72,22 +88,35 @@ interface TrendingChallengesViewProps {
 const DEFAULT_WEEKLY_CHALLENGES: CreatorChallenge[] = [
   {
     id: 'challenge_weekly_default_1',
+    title: 'Best Campus & Daily Hustle Moment',
     theme: 'Best Campus & Daily Hustle Moment',
     themeSw: 'Wakati Bora wa Chuo au Mihangaiko ya Kila Siku',
     hashtag: '#WaveHustleTZ',
     description:
-      'Share a short photo or video reel showing your daily hustle, school life, or creative work! Top creator by authentic reactions & shares wins the Weekly Winner badge on their profile for 7 days.',
-    descriptionSw:
-      'Shiriki picha au video fupi ikionyesha mihangaiko yako ya kila siku, maisha ya chuo au kazi yako ya ubunifu! Mshindi kwa likes na shares halali atapata beji ya Mshindi wa Wiki kwa siku 7.',
+      'Share a photo or short video showing your daily hustle, creative work, or campus life! Collect votes from the community to win.',
+    rules:
+      '1. Post an original photo or video.\n2. Keep it family-friendly and positive.\n3. One vote per person per entry.',
+    type: 'any',
+    whoCanJoin: 'everyone',
+    winnerSelectionMode: 'most_votes',
+    prizeType: 'both',
+    prizePoints: 500,
+    prizeLabel: '500 WavePoints + Challenge Champion Badge',
+    maxEntriesPerUser: 2,
+    startDate: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    endDate: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
     deadline: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
-    status: 'active',
+    status: 'open',
+    participantsCount: 1,
+    entriesCount: 0,
+    votesCount: 0,
     createdBy: 'admin',
-    createdByName: 'WaveLink Admin',
-    createdAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString()
-  }
+    createdByName: 'WaveLink Host',
+    createdAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+  },
 ];
 
-// Client-side rate limit helper against spam shares/reactions per post per user
+// Client-side rate limit helper against spam shares/reactions per post per user (preserved for backward compatibility)
 const MAX_SHARES_PER_POST_PER_DAY = 3;
 
 export function canUserCountShareForLeaderboard(userId: string, postId: string): boolean {
@@ -106,12 +135,6 @@ export function canUserCountShareForLeaderboard(userId: string, postId: string):
   }
 }
 
-/**
- * Computes anti-spam verified engagement score for a post:
- * - Deduplicates unique user IDs in `likes` and `reactions`
- * - Excludes self-likes/self-shares by the post author
- * - Caps counted shares per post to prevent bot/script inflation
- */
 export function computeAntiSpamPostScore(post: Post): {
   uniqueReactions: number;
   verifiedShares: number;
@@ -133,35 +156,15 @@ export function computeAntiSpamPostScore(post: Post): {
       }
     });
   }
-
   const fallbackReactions = Math.min(
     post.likesCount || 0,
     Math.max(uniqueReactorIds.size, Math.min(50, post.likesCount || 0))
   );
-  const uniqueReactions = Math.max(uniqueReactorIds.size, fallbackReactions);
-
-  const uniqueSharerIds = new Set<string>();
-  if (Array.isArray(post.sharedBy)) {
-    post.sharedBy.forEach((uid) => {
-      if (uid && uid !== post.authorId) uniqueSharerIds.add(uid);
-    });
-  }
-  const rawShares = typeof post.sharesCount === 'number' ? post.sharesCount : uniqueSharerIds.size;
-  // Anti-spam cap: max 40 counted shares per single post unless backed by unique user IDs
-  const verifiedShares = Math.min(
-    Math.max(uniqueSharerIds.size, rawShares),
-    Math.max(uniqueSharerIds.size + 5, 40)
-  );
-
-  const comments = Math.min(post.commentsCount || 0, 50);
-  const totalScore = uniqueReactions * 2 + verifiedShares * 3 + comments;
-
-  return {
-    uniqueReactions,
-    verifiedShares,
-    comments,
-    totalScore
-  };
+  const uniqueReactions = uniqueReactorIds.size > 0 ? uniqueReactorIds.size : fallbackReactions;
+  const verifiedShares = Math.min(post.sharesCount || 0, uniqueReactions * 2 + 5);
+  const comments = Math.min(post.commentsCount || 0, uniqueReactions * 3 + 10);
+  const totalScore = uniqueReactions * 3 + comments * 2 + verifiedShares * 2;
+  return { uniqueReactions, verifiedShares, comments, totalScore };
 }
 
 export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
@@ -169,1566 +172,1873 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
   onJoinChallengeWithTag,
   onJoinChallenge,
   onViewProfile,
-  onOpenAdminPanel
 }) => {
-  const { currentUser, userProfile, isAdmin, showGlobalToast } = useAuth();
-  const { language, t } = useLanguage();
+  const { currentUser: user, userProfile, isSuperAdmin } = useAuth();
+  const { language } = useLanguage();
+  const isSwahili = language === 'sw';
 
-  const [posts, setPosts] = useState<Post[]>([]);
+  const isHostOrAdmin = useMemo(() => {
+    if (!user) return false;
+    if (isSuperAdmin) return true;
+    const role = String(userProfile?.role || '').toLowerCase();
+    return (
+      role === 'admin' ||
+      role === 'super_admin' ||
+      role === 'subadmin' ||
+      role === 'moderator' ||
+      Boolean(userProfile?.isSubAdmin) ||
+      Boolean(userProfile?.isModerator)
+    );
+  }, [user, userProfile, isSuperAdmin]);
+
+  // Top-level view mode: Challenge Page vs Host Control Panel
+  const [showHostPanel, setShowHostPanel] = useState(false);
+
+  // Challenges & Badges state
   const [challenges, setChallenges] = useState<CreatorChallenge[]>(DEFAULT_WEEKLY_CHALLENGES);
-  const [usersMap, setUsersMap] = useState<Record<string, UserProfile>>({});
-  const [remindedChallengeIds, setRemindedChallengeIds] = useState<string[]>([]);
-  const [isAwardingWinner, setIsAwardingWinner] = useState(false);
+  const [customBadges, setCustomBadges] = useState<CustomBadge[]>([]);
+  const [selectedChallengeId, setSelectedChallengeId] = useState<string>('');
+  const [loadingChallenges, setLoadingChallenges] = useState(true);
+
+  // Tabs inside Challenge Page: Entries | Rules | Winners | Community
+  const [activeTab, setActiveTab] = useState<'entries' | 'rules' | 'winners' | 'community'>('entries');
+
+  // Paginated Entries & Viewer Participation/Voting State
+  const [entries, setEntries] = useState<ChallengeEntry[]>([]);
+  const [entriesLoading, setEntriesLoading] = useState(false);
+  const [entriesSort, setEntriesSort] = useState<'votes' | 'newest'>('votes');
+  const [entriesOffset, setEntriesOffset] = useState(0);
+  const [entriesHasMore, setEntriesHasMore] = useState(false);
+  const [myParticipant, setMyParticipant] = useState<ChallengeParticipant | null>(null);
+  const [votedEntryIds, setVotedEntryIds] = useState<Set<string>>(new Set());
+  const [votingEntryId, setVotingEntryId] = useState<string | null>(null);
+
+  // Joining & Quick Entry Modal State
+  const [joiningBusy, setJoiningBusy] = useState(false);
+  const [showQuickEntryModal, setShowQuickEntryModal] = useState(false);
+  const [entryCaption, setEntryCaption] = useState('');
+  const [entryMediaUrl, setEntryMediaUrl] = useState('');
+  const [entryMediaType, setEntryMediaType] = useState<'image' | 'video' | 'none'>('none');
+  const [uploadingEntryMedia, setUploadingEntryMedia] = useState(false);
+  const [submittingEntry, setSubmittingEntry] = useState(false);
+
+  // Report Entry Modal State
+  const [reportTargetEntry, setReportTargetEntry] = useState<ChallengeEntry | null>(null);
+  const [reportReason, setReportReason] = useState('Off-topic or breaks challenge rules');
+  const [submittingReport, setSubmittingReport] = useState(false);
+
+  // Toast / Inline Status Message
+  const [statusBanner, setStatusBanner] = useState<{
+    type: 'success' | 'error' | 'info';
+    text: string;
+  } | null>(null);
+
+  // One-time Confetti State for Ended Challenges with a Winner
+  const [showWinnerConfetti, setShowWinnerConfetti] = useState(false);
+
+  // Winners Wall Modal
   const [winnersWallChallenge, setWinnersWallChallenge] = useState<CreatorChallenge | null>(null);
 
-  // Admin quick challenge creation modal state
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newTheme, setNewTheme] = useState('');
-  const [newHashtag, setNewHashtag] = useState('#');
-  const [newDesc, setNewDesc] = useState('');
-  const [newDays, setNewDays] = useState('7');
-  const [isSavingChallenge, setIsSavingChallenge] = useState(false);
-
-  // Creator Spotlight of the Week state
+  // Community & Trending Secondary Data (loaded lazily only when Community tab is opened)
+  const [trendingHashtags, setTrendingHashtags] = useState<Array<{ tag: string; count: number }>>([]);
   const [spotlight, setSpotlight] = useState<CreatorSpotlight>(DEFAULT_CREATOR_SPOTLIGHT);
-  const [showSpotlightModal, setShowSpotlightModal] = useState(false);
-  const [spotName, setSpotName] = useState('');
-  const [spotUsername, setSpotUsername] = useState('@');
-  const [spotCountry, setSpotCountry] = useState<AfricanCountryCode>('TZ');
-  const [spotCategory, setSpotCategory] = useState('Bongo Flava & Acoustic Music');
-  const [spotHeadlineEn, setSpotHeadlineEn] = useState('');
-  const [spotHeadlineSw, setSpotHeadlineSw] = useState('');
-  const [isSavingSpotlight, setIsSavingSpotlight] = useState(false);
-
-  // Trending category filter
-  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('all');
-
-  // Community Events (Local Time) state
   const [communityEvents, setCommunityEvents] = useState<Announcement[]>([]);
-  const [showCreateEventModal, setShowCreateEventModal] = useState(false);
-  const [evTitle, setBpEvTitle] = useState('');
-  const [evBody, setBpEvBody] = useState('');
-  const [evDate, setBpEvDate] = useState(() => new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10));
-  const [evTime, setBpEvTime] = useState('16:00');
-  const [evLocation, setBpEvLocation] = useState('Dar es Salaam / Online');
-  const [evCountry, setBpEvCountry] = useState<AfricanCountryCode>('TZ');
-  const [isSavingEvent, setIsSavingEvent] = useState(false);
-  const [isLoadingData, setIsLoadingData] = useState(false);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [communityLoaded, setCommunityLoaded] = useState(false);
 
-  const loadLeaderboardData = useCallback(async (isRefresh = false) => {
-    if (isRefresh) {
-      setIsRefreshing(true);
-    } else {
-      setIsLoadingData(true);
+  const myEntryCardRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedChallenge = useMemo(() => {
+    if (challenges.length === 0) return DEFAULT_WEEKLY_CHALLENGES[0];
+    if (selectedChallengeId) {
+      const found = challenges.find((c) => c.id === selectedChallengeId);
+      if (found) return found;
     }
+    const openOrVoting = challenges.find((c) => {
+      const st = getChallengeNormalizedStatus(c);
+      return st === 'open' || st === 'voting';
+    });
+    return openOrVoting || challenges[0];
+  }, [challenges, selectedChallengeId]);
 
+  // Live countdown ticker
+  const endIso = selectedChallenge?.endDate || selectedChallenge?.deadline;
+  const [countdown, setCountdown] = useState(() => formatCountdownParts(endIso));
+  useEffect(() => {
+    setCountdown(formatCountdownParts(endIso));
+    if (!endIso) return;
+    const timer = window.setInterval(() => {
+      setCountdown(formatCountdownParts(endIso));
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [endIso]);
+
+  // Load challenges & badges from 5-min cache (low Firestore reads)
+  const loadChallengesAndBadges = useCallback(async (force = false) => {
+    setLoadingChallenges(true);
     try {
-      // 1. Posts query: bounded to 35 most recent posts
-      const qPosts = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(35));
-      // 2. Challenges via shared 5-min cache (zero duplicate Firestore reads across Explore & Challenges)
-      // 3. Users query: bounded to 30 active creators
-      const qUsers = query(collection(db, 'users'), limit(30));
-      // 4. Spotlight document
-      const docSpotlightRef = doc(db, 'creatorSpotlights', 'current');
-      // 5. Events query: bounded to 6 announcements
-      const qEvents = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(6));
-
-      const [postsSnap, cachedChallenges, usersSnap, spotlightSnap, eventsSnap] = await Promise.allSettled([
-        getDocs(qPosts),
-        fetchChallengesCached(isRefresh),
-        getDocs(qUsers),
-        getDoc(docSpotlightRef),
-        getDocs(qEvents)
+      const [chList, bList] = await Promise.all([
+        fetchChallengesCached(force),
+        fetchCustomBadgesCached(force),
       ]);
-
-      if (postsSnap.status === 'fulfilled') {
-        const list: Post[] = [];
-        postsSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as Post));
-        setPosts(list);
-      } else {
-        handleFirestoreError(postsSnap.reason, OperationType.LIST, 'posts');
-      }
-
-      if (cachedChallenges.status === 'fulfilled') {
-        const list = cachedChallenges.value;
-        list.forEach((data) => {
-          if (data.winnerUserId && data.winnerBadgeUntil) {
-            registerActiveWeeklyWinner(data.winnerUserId, data.winnerBadgeUntil);
-          }
+      if (chList.length > 0) {
+        setChallenges(chList);
+        setSelectedChallengeId((prev) => {
+          if (prev && chList.some((c) => c.id === prev)) return prev;
+          const active = chList.find((c) => {
+            const st = getChallengeNormalizedStatus(c);
+            return st === 'open' || st === 'voting';
+          });
+          return (active || chList[0]).id;
         });
-        if (list.length > 0) {
-          setChallenges(list);
-        }
       }
-
-      if (usersSnap.status === 'fulfilled') {
-        const map: Record<string, UserProfile> = {};
-        const profileList: UserProfile[] = [];
-        usersSnap.value.forEach((d) => {
-          const u = { id: d.id, ...d.data() } as UserProfile;
-          map[d.id] = u;
-          profileList.push(u);
-          if (u.weeklyWinnerUntil) {
-            registerActiveWeeklyWinner(u.id, u.weeklyWinnerUntil);
-            if (u.email) registerActiveWeeklyWinner(u.email, u.weeklyWinnerUntil);
-          }
-        });
-        setUsersMap(map);
-        batchCacheUserProfiles(profileList);
-      } else {
-        handleFirestoreError(usersSnap.reason, OperationType.LIST, 'users');
-      }
-
-      if (spotlightSnap.status === 'fulfilled' && spotlightSnap.value.exists()) {
-        setSpotlight({ id: spotlightSnap.value.id, ...spotlightSnap.value.data() } as CreatorSpotlight);
-      }
-
-      if (eventsSnap.status === 'fulfilled') {
-        const evs: Announcement[] = [];
-        eventsSnap.value.forEach((d) => {
-          evs.push({ id: d.id, ...d.data() } as Announcement);
-        });
-        setCommunityEvents(evs);
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'leaderboardData');
+      setCustomBadges(bList);
     } finally {
-      setIsLoadingData(false);
-      setIsRefreshing(false);
+      setLoadingChallenges(false);
     }
   }, []);
 
   useEffect(() => {
-    loadLeaderboardData(false);
-  }, [loadLeaderboardData]);
+    loadChallengesAndBadges(false);
+  }, [loadChallengesAndBadges]);
 
-  // 1. Hashtags growing fastest today
-  const trendingHashtags = useMemo(() => {
-    const tagStats = new Map<string, { tag: string; postsCount: number; velocityScore: number }>();
-    const now = Date.now();
-    const oneDayMs = 24 * 60 * 60 * 1000;
-
-    posts.forEach((p) => {
-      const ageMs = Math.max(0, now - new Date(p.createdAt || now).getTime());
-      const isToday = ageMs <= oneDayMs * 2;
-      const { totalScore } = computeAntiSpamPostScore(p);
-      const boostMultiplier = isToday ? 2.5 : 1;
-
-      const extractedTags = new Set<string>();
-      if (Array.isArray(p.hashtags)) {
-        p.hashtags.forEach((h) => {
-          const clean = h.startsWith('#') ? h : `#${h}`;
-          if (clean.length > 1) extractedTags.add(clean);
+  // Load Paginated Entries for the Selected Challenge (12 at a time)
+  const loadChallengeEntries = useCallback(
+    async (challengeId: string, sort: 'votes' | 'newest', offset: number, append: boolean) => {
+      if (!challengeId || challengeId === 'challenge_weekly_default_1') {
+        setEntries([]);
+        setEntriesHasMore(false);
+        setMyParticipant(null);
+        return;
+      }
+      setEntriesLoading(true);
+      try {
+        const res = await fetchChallengeEntriesPage(challengeId, {
+          sortBy: sort,
+          offset,
+          limit: 12,
         });
+        setEntries((prev) => (append ? [...prev, ...res.entries] : res.entries));
+        setEntriesHasMore(res.hasMore);
+        setEntriesOffset(res.nextOffset);
+        if (!append) {
+          setMyParticipant(res.myParticipant);
+          setVotedEntryIds(new Set(res.myVotedEntryIds));
+        } else {
+          setVotedEntryIds((prev) => {
+            const next = new Set(prev);
+            res.myVotedEntryIds.forEach((id) => next.add(id));
+            return next;
+          });
+        }
+        if (res.challenge) {
+          setChallenges((prev) =>
+            prev.map((c) => (c.id === res.challenge!.id ? { ...c, ...res.challenge! } : c))
+          );
+        }
+      } catch {
+        if (!append) setEntries([]);
+      } finally {
+        setEntriesLoading(false);
       }
-      const regexMatches = (p.content || '').match(/#[a-zA-Z0-9_]+/g);
-      if (regexMatches) {
-        regexMatches.forEach((m) => extractedTags.add(m));
-      }
+    },
+    []
+  );
 
-      extractedTags.forEach((rawTag) => {
-        const key = rawTag.toLowerCase();
-        const existing = tagStats.get(key) || {
-          tag: rawTag,
-          postsCount: 0,
-          velocityScore: 0
-        };
-        existing.postsCount += 1;
-        existing.velocityScore += Math.round((totalScore + 3) * boostMultiplier);
-        tagStats.set(key, existing);
-      });
-    });
-
-    const sorted = Array.from(tagStats.values()).sort((a, b) => b.velocityScore - a.velocityScore);
-    if (sorted.length >= 4) return sorted.slice(0, 8);
-
-    // Fallback trending tags if few posts have hashtags yet
-    const defaults = [
-      { tag: '#WaveHustleTZ', postsCount: 14, velocityScore: 96 },
-      { tag: '#WaveLinkTZ', postsCount: 28, velocityScore: 88 },
-      { tag: '#BongoFlava', postsCount: 19, velocityScore: 74 },
-      { tag: '#SokaTZ', postsCount: 15, velocityScore: 65 },
-      { tag: '#CampusVibes', postsCount: 11, velocityScore: 52 },
-      { tag: '#ComedyTZ', postsCount: 9, velocityScore: 44 }
-    ];
-    for (const d of defaults) {
-      if (!sorted.some((s) => s.tag.toLowerCase() === d.tag.toLowerCase())) {
-        sorted.push(d);
-      }
+  useEffect(() => {
+    if (selectedChallenge?.id) {
+      loadChallengeEntries(selectedChallenge.id, entriesSort, 0, false);
     }
-    return sorted.slice(0, 8);
-  }, [posts]);
+  }, [selectedChallenge?.id, entriesSort, loadChallengeEntries]);
 
-  // 2. Posts growing fastest today
-  const fastestGrowingPosts = useMemo(() => {
-    const now = Date.now();
-    const dayMs = 24 * 60 * 60 * 1000;
-    return [...posts]
-      .map((post) => {
-        const ageMs = Math.max(1, now - new Date(post.createdAt || now).getTime());
-        const recencyWeight = ageMs <= dayMs ? 2.2 : ageMs <= 3 * dayMs ? 1.4 : 0.8;
-        const metrics = computeAntiSpamPostScore(post);
-        const growthScore = Math.round((metrics.totalScore + 2) * recencyWeight);
-        return { post, metrics, growthScore };
-      })
-      .sort((a, b) => b.growthScore - a.growthScore)
-      .slice(0, 6);
-  }, [posts]);
-
-  // 3. Weekly Leaderboard (Reactions + Shares over last 7 days, spam-protected)
-  const weeklyLeaderboard = useMemo(() => {
-    const now = Date.now();
-    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-    const creatorScores = new Map<
-      string,
-      {
-        userId: string;
-        name: string;
-        username?: string;
-        email?: string;
-        photoURL?: string;
-        reactions: number;
-        shares: number;
-        postsCount: number;
-        score: number;
-      }
-    >();
-
-    posts.forEach((p) => {
-      if (!p.authorId || p.authorId === 'wavelink_support_bot') return;
-      const ageMs = now - new Date(p.createdAt || now).getTime();
-      if (ageMs > sevenDaysMs) return;
-
-      const currentCreatorPosts = creatorScores.get(p.authorId)?.postsCount || 0;
-      // Anti-spam rule: only a creator's top 10 posts in a week count toward leaderboard
-      if (currentCreatorPosts >= 10) return;
-
-      const { uniqueReactions, verifiedShares } = computeAntiSpamPostScore(p);
-      const postScore = uniqueReactions * 2 + verifiedShares * 3 + 2;
-
-      const profile = usersMap[p.authorId];
-      // Teen Wellbeing Rule: never show under-18 / teen accounts on public leaderboards to strangers
-      if (profile && isExcludedFromPublicLeaderboards(profile)) return;
-
-      const existing = creatorScores.get(p.authorId) || {
-        userId: p.authorId,
-        name: profile?.displayName || p.authorName || 'Creator',
-        username: profile?.username || p.authorUsername,
-        email: profile?.email || p.authorEmail,
-        photoURL: profile?.photoURL || p.authorPhotoURL,
-        reactions: 0,
-        shares: 0,
-        postsCount: 0,
-        score: 0
-      };
-
-      existing.reactions += uniqueReactions;
-      existing.shares += verifiedShares;
-      existing.postsCount += 1;
-      existing.score += postScore;
-      creatorScores.set(p.authorId, existing);
-    });
-
-    const ranked = Array.from(creatorScores.values()).sort((a, b) => b.score - a.score);
-    // Register #1 leader for the Weekly Winner badge preview
-    if (ranked.length > 0) {
-      registerActiveWeeklyWinner(ranked[0].userId);
+  // Trigger confetti ONCE when viewing an ended challenge that has a winner
+  const challengeWinners: ChallengeWinner[] = useMemo(() => {
+    if (!selectedChallenge) return [];
+    if (Array.isArray(selectedChallenge.winners) && selectedChallenge.winners.length > 0) {
+      return [...selectedChallenge.winners].sort((a, b) => a.placement - b.placement);
     }
-    return ranked.slice(0, 10);
-  }, [posts, usersMap]);
-
-  const activeChallenge = challenges.find((c) => c.status === 'active') || challenges[0] || DEFAULT_WEEKLY_CHALLENGES[0];
-
-  const formatDeadlineRemaining = (deadlineIso: string) => {
-    const diff = new Date(deadlineIso).getTime() - Date.now();
-    if (!Number.isFinite(diff) || diff <= 0) {
-      return language === 'sw' ? 'Imekamilika' : 'Ended';
+    if (selectedChallenge.winnerUserId) {
+      return [
+        {
+          uid: selectedChallenge.winnerUserId,
+          displayName: selectedChallenge.winnerName || 'Challenge Winner',
+          username: selectedChallenge.winnerUsername,
+          photoURL: selectedChallenge.winnerPhotoURL,
+          placement: 1,
+          badgeId: selectedChallenge.badgeId || 'weekly_winner',
+          awardedAt:
+            selectedChallenge.winnerAwardedAt ||
+            selectedChallenge.updatedAt ||
+            selectedChallenge.createdAt,
+        },
+      ];
     }
-    const days = Math.floor(diff / (24 * 60 * 60 * 1000));
-    const hours = Math.floor((diff % (24 * 60 * 60 * 1000)) / (60 * 60 * 1000));
-    if (days > 0) {
-      return language === 'sw' ? `Siku ${days} na saa ${hours} zimebaki` : `${days}d ${hours}h left`;
+    return [];
+  }, [selectedChallenge]);
+
+  const normalizedStatus = useMemo(
+    () => getChallengeNormalizedStatus(selectedChallenge),
+    [selectedChallenge]
+  );
+
+  useEffect(() => {
+    if (!selectedChallenge || normalizedStatus !== 'ended' || challengeWinners.length === 0) {
+      setShowWinnerConfetti(false);
+      return;
     }
-    return language === 'sw' ? `Saa ${Math.max(1, hours)} zimebaki` : `${Math.max(1, hours)}h left`;
-  };
-
-  const handleSharePost = async (post: Post) => {
-    if (!currentUser) return;
-    const shareUrl = `${window.location.origin}/?post=${post.id}`;
-    const shareText = `${post.authorName} on WaveLink: "${(post.content || '').slice(0, 90)}"`;
-
+    const confettiKey = `wavelink_challenge_winner_confetti_${selectedChallenge.id}`;
     try {
-      if (navigator.share) {
-        await navigator.share({ title: 'WaveLink', text: shareText, url: shareUrl });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(`${shareText} ${shareUrl}`);
+      const alreadyShown = localStorage.getItem(confettiKey);
+      if (!alreadyShown) {
+        localStorage.setItem(confettiKey, '1');
+        setShowWinnerConfetti(true);
+        const timer = window.setTimeout(() => setShowWinnerConfetti(false), 4500);
+        return () => window.clearTimeout(timer);
       }
     } catch {
-      // user cancelled native share sheet
+      // ignore storage restriction
     }
+  }, [selectedChallenge, normalizedStatus, challengeWinners.length]);
 
-    // Enforce anti-spam share limit per user per post
-    const allowed = canUserCountShareForLeaderboard(currentUser.uid, post.id);
-    if (!allowed) {
-      showGlobalToast(t('trends.share_limit_toast'));
+  // Lazy load Community & Trending tab only when user clicks it (0 extra Firestore reads on initial load)
+  useEffect(() => {
+    if (activeTab !== 'community' || communityLoaded) return;
+    setCommunityLoaded(true);
+    (async () => {
+      try {
+        const [postsSnap, spotSnap, eventsSnap] = await Promise.all([
+          getDocs(query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(20))).catch(
+            () => null
+          ),
+          getDoc(doc(db, 'appConfig', 'creatorSpotlight')).catch(() => null),
+          getDocs(
+            query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(6))
+          ).catch(() => null),
+        ]);
+
+        if (postsSnap) {
+          const counts = new Map<string, number>();
+          postsSnap.docs.forEach((d) => {
+            const data = d.data();
+            const tags: string[] = Array.isArray(data.hashtags) ? data.hashtags : [];
+            tags.forEach((raw) => {
+              const t = String(raw || '').trim();
+              if (t.startsWith('#') && t.length > 2) {
+                counts.set(t, (counts.get(t) || 0) + 1);
+              }
+            });
+          });
+          const sortedTags = Array.from(counts.entries())
+            .map(([tag, count]) => ({ tag, count }))
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 8);
+          setTrendingHashtags(sortedTags);
+        }
+
+        if (spotSnap && spotSnap.exists()) {
+          setSpotlight({ ...DEFAULT_CREATOR_SPOTLIGHT, ...(spotSnap.data() as CreatorSpotlight) });
+        }
+
+        if (eventsSnap) {
+          setCommunityEvents(
+            eventsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Announcement))
+          );
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+  }, [activeTab, communityLoaded]);
+
+  // Detect user's own entry in this challenge
+  const myEntry = useMemo(() => {
+    if (!user) return null;
+    return entries.find((e) => e.uid === user.uid) || null;
+  }, [entries, user]);
+
+  const hasJoined = Boolean(myParticipant) || Boolean(myEntry);
+  const hasEntered = Boolean(myEntry) || Number(myParticipant?.postCount || 0) > 0;
+
+  // Step 1 Action: Tap "Join"
+  const handleJoinChallenge = async () => {
+    if (!user) {
+      setStatusBanner({ type: 'error', text: 'Please sign in first to join this challenge.' });
+      return;
+    }
+    if (!selectedChallenge) return;
+    setJoiningBusy(true);
+    setStatusBanner(null);
+    try {
+      const res = await joinChallenge(selectedChallenge.id, {
+        displayName: userProfile?.displayName || user.displayName || 'Creator',
+        username: userProfile?.username || '',
+        photoURL: userProfile?.photoURL || user.photoURL || '',
+      });
+      setMyParticipant(res.participant);
+      if (!res.alreadyJoined) {
+        setChallenges((prev) =>
+          prev.map((c) =>
+            c.id === selectedChallenge.id
+              ? { ...c, participantsCount: Number(c.participantsCount || 0) + 1 }
+              : c
+          )
+        );
+      }
+      setStatusBanner({
+        type: 'success',
+        text: 'You joined! Now tap "Post your entry" to submit your entry.',
+      });
+    } catch (err: any) {
+      setStatusBanner({
+        type: 'error',
+        text: err?.message || 'Could not join challenge. Please try again.',
+      });
+    } finally {
+      setJoiningBusy(false);
+    }
+  };
+
+  // Step 2 Action: Tap "Post your entry"
+  const handleOpenPostEntry = () => {
+    if (!selectedChallenge) return;
+    if (onJoinChallenge) {
+      onJoinChallenge(selectedChallenge);
+      return;
+    }
+    setEntryCaption(`${selectedChallenge.hashtag} `);
+    setEntryMediaUrl('');
+    setEntryMediaType('none');
+    setShowQuickEntryModal(true);
+  };
+
+  const handleQuickEntryMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingEntryMedia(true);
+    setStatusBanner(null);
+    try {
+      const isVid = file.type.startsWith('video/');
+      let url = '';
+      if (isVid) {
+        const uploadedVid = await uploadSparkVideoToStorage({
+          sparkId: `entry_vid_${Date.now()}`,
+          userId: user?.uid || 'anon',
+          file,
+          isProUser: Boolean(userProfile?.isPro),
+        });
+        url = uploadedVid.downloadUrl;
+      } else {
+        const uploadedImg = await uploadImageToCloudinary(file);
+        url = uploadedImg.secureUrl;
+      }
+      if (!url || !url.startsWith('http')) {
+        throw new Error('Only secure https:// media links are allowed.');
+      }
+      setEntryMediaUrl(url);
+      setEntryMediaType(isVid ? 'video' : 'image');
+    } catch (err: any) {
+      setStatusBanner({
+        type: 'error',
+        text: err?.message || 'Media upload failed. Please try again.',
+      });
+    } finally {
+      setUploadingEntryMedia(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSubmitQuickEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !selectedChallenge) return;
+    const reqType = selectedChallenge.type || 'any';
+    if (reqType === 'photo' && entryMediaType !== 'image') {
+      setStatusBanner({ type: 'error', text: 'This challenge requires a photo entry.' });
+      return;
+    }
+    if (reqType === 'video' && entryMediaType !== 'video') {
+      setStatusBanner({ type: 'error', text: 'This challenge requires a video entry.' });
+      return;
+    }
+    if (!entryCaption.trim() && !entryMediaUrl) {
+      setStatusBanner({ type: 'error', text: 'Please add a photo, video, or caption for your entry.' });
       return;
     }
 
+    setSubmittingEntry(true);
+    setStatusBanner(null);
     try {
-      if (currentUser.uid !== post.authorId) {
-        await updateDoc(doc(db, 'posts', post.id), {
-          sharesCount: (post.sharesCount || 0) + 1,
-          sharedBy: arrayUnion(currentUser.uid),
-          updatedAt: new Date().toISOString()
-        });
-      }
-      // Also notify server anti-spam share endpoint
-      const headers = await getAuthHeaders();
-      fetch('/api/challenges/record-share', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ postId: post.id, authorId: post.authorId })
-      }).catch(() => {});
+      const fullContent = entryCaption.includes(selectedChallenge.hashtag)
+        ? entryCaption.trim()
+        : `${entryCaption.trim()} ${selectedChallenge.hashtag}`.trim();
 
-      showGlobalToast(t('trends.shared_toast'));
-    } catch {
-      showGlobalToast(t('trends.shared_toast'));
-    }
-  };
-
-  const handleSetChallengeReminder = async (challenge: CreatorChallenge) => {
-    if (!currentUser) return;
-    if (remindedChallengeIds.includes(challenge.id)) return;
-    setRemindedChallengeIds((prev) => [...prev, challenge.id]);
-
-    await sendNotification({
-      recipientId: currentUser.uid,
-      actorId: currentUser.uid,
-      actorName: 'WaveLink Challenges 🏆',
-      type: 'challenge_reminder',
-      title:
-        language === 'sw'
-          ? `Kikumbusho cha Shindano: ${challenge.hashtag}`
-          : `Challenge Reminder: ${challenge.hashtag}`,
-      body:
-        language === 'sw'
-          ? `Usisahau kushiriki kwenye "${challenge.themeSw || challenge.theme}" kabla ya muda kuisha!`
-          : `Don't forget to post your entry for "${challenge.theme}" with ${challenge.hashtag} before the deadline!`,
-      entityId: challenge.id
-    });
-
-    showGlobalToast(
-      language === 'sw'
-        ? 'Kikumbusho cha shindano kimewekwa! 🔔'
-        : 'Challenge reminder scheduled! 🔔'
-    );
-  };
-
-  const handleAdminAwardWeeklyWinner = async (leader: {
-    userId: string;
-    name: string;
-    username?: string;
-    photoURL?: string;
-  }) => {
-    if (!isAdmin || !currentUser) return;
-    setIsAwardingWinner(true);
-    try {
-      const nextWeekIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-      await updateDoc(doc(db, 'users', leader.userId), {
-        weeklyWinnerUntil: nextWeekIso,
-        weeklyWinnerChallengeTitle: activeChallenge.theme,
-        weeklyWinnerHashtag: activeChallenge.hashtag,
-        updatedAt: new Date().toISOString()
+      const savedPost = await savePostDocument({
+        authorId: user.uid,
+        authorName: userProfile?.displayName || user.displayName || 'Creator',
+        authorUsername: userProfile?.username || '',
+        authorPhotoURL: userProfile?.photoURL || user.photoURL || '',
+        content: fullContent,
+        text: fullContent,
+        mediaType: entryMediaType,
+        type: entryMediaType === 'none' ? 'text' : entryMediaType,
+        mediaUrl: entryMediaUrl || '',
+        imageUrl: entryMediaType === 'image' ? entryMediaUrl : undefined,
+        videoUrl: entryMediaType === 'video' ? entryMediaUrl : undefined,
+        thumbnailUrl: entryMediaUrl || undefined,
+        hashtags: [selectedChallenge.hashtag],
+        challengeId: selectedChallenge.id,
+        challengeHashtag: selectedChallenge.hashtag,
       });
 
-      if (activeChallenge.id && !activeChallenge.id.startsWith('challenge_weekly_default')) {
-        await updateDoc(doc(db, 'challenges', activeChallenge.id), {
-          winnerUserId: leader.userId,
-          winnerName: leader.name,
-          winnerUsername: leader.username || '',
-          winnerPhotoURL: leader.photoURL || '',
-          winnerAwardedAt: new Date().toISOString(),
-          winnerBadgeUntil: nextWeekIso
-        });
-      }
-
-      registerActiveWeeklyWinner(leader.userId, nextWeekIso);
-
-      // Award server-verified Challenge Win XP & badge on winner's profile
-      awardProgressionAction('challenge_won', {
-        targetUserId: leader.userId,
-        challengeId: activeChallenge.id,
-        challengeTitle: activeChallenge.theme,
-        challengeHashtag: activeChallenge.hashtag,
-        placement: 1
-      }).catch(() => {});
-
-      await sendNotification({
-        recipientId: leader.userId,
-        actorId: currentUser.uid,
-        actorName: 'WaveLink Official 🏆',
-        type: 'challenge_reminder',
-        title:
-          language === 'sw'
-            ? 'Hongera! Wewe ni Mshindi wa Wiki 🏆'
-            : 'Congratulations! You won the Weekly Challenge 🏆',
-        body:
-          language === 'sw'
-            ? `Umepata beji ya Mshindi wa Wiki kwenye wasifu wako kwa siku 7 zijazo!`
-            : `Your profile now displays the Weekly Challenge Winner badge for the next 7 days!`,
-        entityId: activeChallenge.id
+      const entered = await enterPostIntoChallenge({
+        challengeId: selectedChallenge.id,
+        postId: savedPost.id,
+        content: fullContent,
+        mediaType: entryMediaType,
+        thumbnailUrl: entryMediaUrl,
+        imageUrl: entryMediaType === 'image' ? entryMediaUrl : '',
+        authorName: userProfile?.displayName || user.displayName || 'Creator',
+        authorUsername: userProfile?.username || '',
+        authorPhotoURL: userProfile?.photoURL || user.photoURL || '',
       });
 
-      showGlobalToast(`🏆 Awarded 7-Day Weekly Winner Badge to ${leader.name}!`);
-    } catch (err) {
-      console.warn('Award winner notice:', err);
+      setMyParticipant(entered.participant);
+      setEntries((prev) => [entered.entry, ...prev.filter((item) => item.id !== entered.entry.id)]);
+      setShowQuickEntryModal(false);
+      setActiveTab('entries');
+      setStatusBanner({
+        type: 'success',
+        text: 'Your entry is live! Share it with friends to get votes.',
+      });
+    } catch (err: any) {
+      setStatusBanner({
+        type: 'error',
+        text: err?.message || 'Could not post your entry. Please try again.',
+      });
     } finally {
-      setIsAwardingWinner(false);
+      setSubmittingEntry(false);
     }
   };
 
-  const handleCreateChallengeSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isAdmin || !currentUser || !newTheme.trim() || !newHashtag.trim()) return;
-    const challengeText = `${newTheme.trim()} ${newHashtag.trim()} ${newDesc.trim()}`.trim();
-    const modVerdict = await validateAndModerateText(challengeText, 'challenge', userProfile);
-    if (!modVerdict.allowed) {
-      showGlobalToast(modVerdict.friendlyMessage);
+  // Vote on an entry (Server-Authoritative: 1 vote/person, no self-vote, account > 24h old)
+  const handleVoteOnEntry = async (entry: ChallengeEntry) => {
+    if (!user) {
+      setStatusBanner({ type: 'error', text: 'Please sign in to vote on entries.' });
       return;
     }
-    setIsSavingChallenge(true);
+    if (entry.uid === user.uid) {
+      setStatusBanner({ type: 'info', text: 'You cannot vote for your own entry.' });
+      return;
+    }
+    if (votedEntryIds.has(entry.id)) {
+      setStatusBanner({ type: 'info', text: 'You already voted for this entry (1 vote per person).' });
+      return;
+    }
+    if (!selectedChallenge) return;
+
+    setVotingEntryId(entry.id);
+    setStatusBanner(null);
     try {
-      const cleanTag = newHashtag.trim().startsWith('#')
-        ? newHashtag.trim().replace(/\s+/g, '')
-        : `#${newHashtag.trim().replace(/\s+/g, '')}`;
-      const daysNum = Math.max(1, Math.min(30, parseInt(newDays, 10) || 7));
-      const deadlineIso = new Date(Date.now() + daysNum * 24 * 60 * 60 * 1000).toISOString();
-      const challengeId = `challenge_${Date.now()}`;
-
-      const newChallenge: CreatorChallenge = {
-        id: challengeId,
-        theme: newTheme.trim(),
-        hashtag: cleanTag,
-        description:
-          newDesc.trim() ||
-          `Share your best post with ${cleanTag}! Top creator by reactions and shares wins the Weekly Winner profile badge.`,
-        deadline: deadlineIso,
-        status: 'active',
-        createdBy: currentUser.uid,
-        createdByName: userProfile?.displayName || 'Admin',
-        createdAt: new Date().toISOString()
-      };
-
-      await setDoc(doc(db, 'challenges', challengeId), cleanFirestoreData(newChallenge));
-      setShowCreateModal(false);
-      setNewTheme('');
-      setNewHashtag('#');
-      setNewDesc('');
-      showGlobalToast(
-        language === 'sw'
-          ? 'Shindano jipya la wiki limechapishwa! 🏆'
-          : 'New Weekly Creator Challenge published! 🏆'
+      const res = await voteOnChallengeEntry(selectedChallenge.id, entry.id);
+      setVotedEntryIds((prev) => new Set(prev).add(entry.id));
+      setEntries((prev) =>
+        prev.map((item) =>
+          item.id === entry.id
+            ? { ...item, votesCount: res.votesCount, likesCount: res.votesCount }
+            : item
+        )
       );
-    } catch (err) {
-      console.warn('Create challenge error:', err);
+      setChallenges((prev) =>
+        prev.map((c) =>
+          c.id === selectedChallenge.id
+            ? { ...c, votesCount: Number(c.votesCount || 0) + 1 }
+            : c
+        )
+      );
+      setStatusBanner({
+        type: 'success',
+        text: `Vote counted for ${entry.authorName}!`,
+      });
+    } catch (err: any) {
+      setStatusBanner({
+        type: 'error',
+        text: err?.message || 'Could not record your vote.',
+      });
     } finally {
-      setIsSavingChallenge(false);
+      setVotingEntryId(null);
     }
   };
 
-  const handleSaveSpotlightSubmit = async (e: React.FormEvent) => {
+  // Report an entry
+  const handleSubmitEntryReport = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !currentUser || !spotName.trim()) return;
-    setIsSavingSpotlight(true);
+    if (!selectedChallenge || !reportTargetEntry) return;
+    setSubmittingReport(true);
     try {
-      const updatedSpotlight: CreatorSpotlight = {
-        id: 'current',
-        userId: `spotlight_${Date.now()}`,
-        displayName: spotName.trim(),
-        username: spotUsername.trim().startsWith('@')
-          ? spotUsername.trim()
-          : `@${spotUsername.trim()}`,
-        photoURL: `https://api.dicebear.com/7.x/shapes/svg?seed=${encodeURIComponent(spotName.trim())}`,
-        countryCode: spotCountry,
-        categoryLabel: spotCategory.trim() || 'East African Creator',
-        headlineEn:
-          spotHeadlineEn.trim() ||
-          `Chosen by the WaveLink Admin Team for authentic East African creativity in ${spotCategory}.`,
-        headlineSw:
-          spotHeadlineSw.trim() ||
-          `Amechaguliwa na Timu ya Admin ya WaveLink kwa ubunifu halisi wa Afrika Mashariki kwenye ${spotCategory}.`,
-        chosenByName: userProfile?.displayName || 'WaveLink Admin',
-        updatedAt: new Date().toISOString()
-      };
-      await setDoc(doc(db, 'creatorSpotlights', 'current'), cleanFirestoreData(updatedSpotlight));
-      setSpotlight(updatedSpotlight);
-      setShowSpotlightModal(false);
-      showGlobalToast(
-        language === 'sw'
-          ? 'Mbunifu Bora wa Wiki amesasishwa! 🌟'
-          : 'Creator Spotlight of the Week updated! 🌟'
+      await reportChallengeEntry(
+        selectedChallenge.id,
+        reportTargetEntry.id,
+        reportReason.trim()
       );
-    } catch (err) {
-      console.warn('Spotlight save notice:', err);
+      setReportTargetEntry(null);
+      setStatusBanner({
+        type: 'success',
+        text: 'Thank you. Your report was sent to the challenge host.',
+      });
+    } catch (err: any) {
+      setStatusBanner({
+        type: 'error',
+        text: err?.message || 'Could not send report.',
+      });
     } finally {
-      setIsSavingSpotlight(false);
+      setSubmittingReport(false);
     }
   };
 
-  const handleCreateCommunityEventSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isAdmin || !currentUser || !evTitle.trim() || !evBody.trim()) return;
-    setIsSavingEvent(true);
-    try {
-      const eventId = `event_${Date.now()}`;
-      const newEvent: Announcement = {
-        id: eventId,
-        title: evTitle.trim(),
-        body: evBody.trim(),
-        category: 'event',
-        isPinned: false,
-        eventDate: evDate,
-        eventTime: evTime,
-        eventLocation: evLocation.trim() || 'East Africa',
-        countryCode: evCountry,
-        rsvpUserIds: [currentUser.uid],
-        rsvpCount: 1,
-        authorId: currentUser.uid,
-        authorEmail: currentUser.email || '',
-        authorName: userProfile?.displayName || 'WaveLink Admin',
-        createdAt: new Date().toISOString()
-      };
-      await setDoc(doc(db, 'announcements', eventId), cleanFirestoreData(newEvent));
-      setShowCreateEventModal(false);
-      setBpEvTitle('');
-      setBpEvBody('');
-      showGlobalToast(
-        language === 'sw'
-          ? 'Tukio la Jamii limechapishwa! 📅'
-          : 'Community Event published with local time! 📅'
-      );
-    } catch (err) {
-      console.warn('Create event error:', err);
-    } finally {
-      setIsSavingEvent(false);
-    }
+  // Scroll to or open my entry
+  const handleViewMyEntry = () => {
+    setActiveTab('entries');
+    window.setTimeout(() => {
+      if (myEntryCardRef.current) {
+        myEntryCardRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 100);
   };
 
-  const spotlightCountryMeta = getAfricanCountryMeta(spotlight.countryCode);
+  // Status badge styling: Upcoming | Open | Voting | Ended
+  const statusBadgeMeta = useMemo(() => {
+    const map = {
+      upcoming: {
+        label: isSwahili ? 'Inakuja' : 'Upcoming',
+        bg: 'rgba(59,130,246,0.22)',
+        border: 'rgba(59,130,246,0.5)',
+        color: '#93c5fd',
+      },
+      open: {
+        label: isSwahili ? 'Wazi' : 'Open',
+        bg: 'rgba(16,185,129,0.22)',
+        border: 'rgba(16,185,129,0.5)',
+        color: '#6ee7b7',
+      },
+      voting: {
+        label: isSwahili ? 'Kura' : 'Voting',
+        bg: 'rgba(245,158,11,0.22)',
+        border: 'rgba(245,158,11,0.5)',
+        color: '#fcd34d',
+      },
+      ended: {
+        label: isSwahili ? 'Imeisha' : 'Ended',
+        bg: 'rgba(239,68,68,0.2)',
+        border: 'rgba(239,68,68,0.45)',
+        color: '#fca5a5',
+      },
+      cancelled: {
+        label: isSwahili ? 'Imefutwa' : 'Ended',
+        bg: 'rgba(148,163,184,0.2)',
+        border: 'rgba(148,163,184,0.45)',
+        color: '#cbd5e1',
+      },
+    };
+    return map[normalizedStatus] || map.open;
+  }, [normalizedStatus, isSwahili]);
+
+  const prizeDisplay = useMemo(
+    () => getChallengePrizeDisplay(selectedChallenge, customBadges),
+    [selectedChallenge, customBadges]
+  );
+
+  const pastChallengesWithWinners = useMemo(
+    () =>
+      challenges.filter(
+        (c) =>
+          (Array.isArray(c.winners) && c.winners.length > 0) || Boolean(c.winnerUserId)
+      ),
+    [challenges]
+  );
+
+  const confettiItems = useMemo(() => {
+    const palette = ['#f59e0b', '#ec4899', '#8b5cf6', '#10b981', '#38bdf8'];
+    return Array.from({ length: 24 }).map((_, idx) => ({
+      id: idx,
+      left: `${(idx * 41) % 100}%`,
+      delay: `${(idx % 6) * 0.18}s`,
+      duration: `${2.2 + (idx % 4) * 0.4}s`,
+      color: palette[idx % palette.length],
+    }));
+  }, []);
 
   return (
-    <div className="max-w-5xl mx-auto py-5 px-3 sm:px-6 space-y-6">
-      <QuotaExceededBanner onRetry={() => loadLeaderboardData(true)} />
+    <div className="wl-challenge-shell space-y-5">
+      <QuotaExceededBanner />
 
-      <div className="flex items-center justify-between px-1">
-        <span className="text-xs font-bold text-stone-500">
-          {language === 'sw' ? 'Matokeo na Takwimu za Wiki' : 'Weekly Challenges & Live Trends'}
-        </span>
-        <button
-          type="button"
-          disabled={isRefreshing || isLoadingData}
-          onClick={() => loadLeaderboardData(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold transition active:scale-95 cursor-pointer disabled:opacity-50"
-        >
-          <RefreshCw size={13} className={isRefreshing ? 'animate-spin text-[#0D9488]' : 'text-stone-500'} />
-          <span>{isRefreshing ? (language === 'sw' ? 'Inapakia...' : 'Refreshing...') : (language === 'sw' ? 'Sasisha Data' : 'Refresh Data')}</span>
-        </button>
-      </div>
+      {/* One-time Confetti Overlay when viewing an ended challenge with a winner */}
+      {showWinnerConfetti ? (
+        <div className="pointer-events-none fixed inset-0 overflow-hidden z-[90]" aria-hidden="true">
+          <style>{`
+            @keyframes wlChallengeWinnerConfetti {
+              0% { transform: translateY(-10vh) rotate(0deg); opacity: 1; }
+              100% { transform: translateY(105vh) rotate(480deg); opacity: 0; }
+            }
+          `}</style>
+          {confettiItems.map((piece) => (
+            <span
+              key={piece.id}
+              style={{
+                position: 'absolute',
+                top: '-14px',
+                left: piece.left,
+                width: '8px',
+                height: '13px',
+                borderRadius: '2px',
+                backgroundColor: piece.color,
+                animation: `wlChallengeWinnerConfetti ${piece.duration} ease-out ${piece.delay} forwards`,
+              }}
+            />
+          ))}
+        </div>
+      ) : null}
 
-      {/* Active Weekly Challenge Banner at top of Challenges section */}
-      {(() => {
-        const currentActive = getActiveChallengeFromList(challenges);
-        const pastChallenges = challenges.filter((c) => c.id !== currentActive?.id && (c.status === 'completed' || isChallengeExpired(c)));
-        return (
-          <div className="space-y-4">
-            {currentActive && (
-              <ActiveChallengeBanner
-                challenge={currentActive}
-                onJoinWithPost={(ch) => {
-                  if (onJoinChallenge) {
-                    onJoinChallenge(ch);
-                  } else if (onJoinChallengeWithTag) {
-                    onJoinChallengeWithTag(ch.hashtag);
-                  }
+      {/* Top Navigation Row: Challenge Switcher + Host Control Panel Button */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar max-w-full py-0.5">
+          {challenges.map((ch) => {
+            const active = ch.id === selectedChallenge?.id && !showHostPanel;
+            const st = getChallengeNormalizedStatus(ch);
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => {
+                  setSelectedChallengeId(ch.id);
+                  setShowHostPanel(false);
                 }}
-                onOpenWinnersWall={(ch) => setWinnersWallChallenge(ch)}
-              />
-            )}
-
-            {/* Past Challenges & Winners Wall Cards */}
-            {pastChallenges.length > 0 && (
-              <div
-                className="rounded-3xl border p-4 sm:p-5 space-y-3"
+                className="wl-challenge-tap-btn px-3.5 py-2 text-xs border shrink-0"
                 style={{
-                  backgroundColor: 'var(--bg-surface, #ffffff)',
-                  borderColor: 'var(--border-subtle, rgba(0,0,0,0.08))',
-                  color: 'var(--text-primary, #1c1917)',
+                  backgroundColor: active ? 'var(--accent-primary, #8b5cf6)' : 'var(--bg-surface)',
+                  borderColor: active ? 'var(--accent-primary, #8b5cf6)' : 'var(--border-subtle)',
+                  color: active ? '#ffffff' : 'var(--text-primary)',
                 }}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Trophy size={16} className="text-amber-500 shrink-0" />
-                    <h3 className="text-sm sm:text-base font-extrabold">
-                      {language === 'sw' ? 'Mashindano Yaliyopita & Washindi' : 'Past Challenges & Winners'}
-                    </h3>
+                <Trophy className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate max-w-[160px]">{ch.title || ch.theme}</span>
+                <span className="px-1.5 py-0.5 rounded text-[10px] uppercase opacity-80 bg-black/20">
+                  {st}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {isHostOrAdmin ? (
+          <button
+            type="button"
+            onClick={() => setShowHostPanel((v) => !v)}
+            className="wl-challenge-tap-btn px-4 py-2 text-xs sm:text-sm border shrink-0"
+            style={{
+              backgroundColor: showHostPanel ? 'var(--accent-primary)' : 'var(--bg-surface)',
+              borderColor: showHostPanel ? 'var(--accent-primary)' : 'var(--border-subtle)',
+              color: showHostPanel ? '#ffffff' : 'var(--text-primary)',
+            }}
+          >
+            <Settings className="w-4 h-4 text-amber-400" />
+            <span>{showHostPanel ? 'Back to Challenge Page' : 'Host Control Panel'}</span>
+          </button>
+        ) : null}
+      </div>
+
+      {/* Status Toast Banner */}
+      {statusBanner ? (
+        <div
+          className="rounded-2xl border px-4 py-3 text-xs sm:text-sm font-bold flex items-center justify-between gap-3"
+          style={{
+            backgroundColor:
+              statusBanner.type === 'success'
+                ? 'rgba(16,185,129,0.14)'
+                : statusBanner.type === 'error'
+                ? 'rgba(239,68,68,0.14)'
+                : 'rgba(59,130,246,0.14)',
+            borderColor:
+              statusBanner.type === 'success'
+                ? 'rgba(16,185,129,0.4)'
+                : statusBanner.type === 'error'
+                ? 'rgba(239,68,68,0.4)'
+                : 'rgba(59,130,246,0.4)',
+            color:
+              statusBanner.type === 'success'
+                ? '#6ee7b7'
+                : statusBanner.type === 'error'
+                ? '#fca5a5'
+                : '#93c5fd',
+          }}
+        >
+          <span>{statusBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      ) : null}
+
+      {/* =====================================================================
+          SECTION 2: FOR THE HOST (SIMPLE CONTROL PANEL)
+          ===================================================================== */}
+      {showHostPanel && isHostOrAdmin ? (
+        <AdminChallengesManager
+          isAdmin={isHostOrAdmin}
+          onViewProfile={onViewProfile}
+          initialChallengeId={selectedChallenge?.id || null}
+          onChallengesUpdated={() => {
+            loadChallengesAndBadges(true);
+            if (selectedChallenge?.id) {
+              loadChallengeEntries(selectedChallenge.id, entriesSort, 0, false);
+            }
+          }}
+        />
+      ) : (
+        /* =====================================================================
+           SECTION 1: FOR EVERYONE — A CHALLENGE PAGE ANYONE CAN UNDERSTAND
+           ===================================================================== */
+        <div className="space-y-5">
+          {/* ENDED WINNER CARD AT THE TOP (with winner picture, name, and prize, + confetti once) */}
+          {normalizedStatus === 'ended' && challengeWinners.length > 0 ? (
+            <section
+              aria-label="Challenge Winner Announcement"
+              className="wl-challenge-card p-5 sm:p-6 border-2 relative overflow-hidden"
+              style={{
+                borderColor: 'rgba(245,158,11,0.55)',
+                background:
+                  'linear-gradient(135deg, rgba(245,158,11,0.16) 0%, var(--bg-surface) 70%)',
+              }}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-4 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onViewProfile?.(challengeWinners[0].uid)}
+                    className="w-16 h-16 rounded-full overflow-hidden border-2 border-amber-400 shrink-0 flex items-center justify-center font-extrabold text-xl shadow-lg"
+                    style={{ backgroundColor: 'var(--bg-subtle)' }}
+                  >
+                    {challengeWinners[0].photoURL ? (
+                      <img
+                        src={challengeWinners[0].photoURL}
+                        alt={challengeWinners[0].displayName}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span>
+                        {(challengeWinners[0].displayName || 'W').slice(0, 1).toUpperCase()}
+                      </span>
+                    )}
+                  </button>
+
+                  <div className="min-w-0">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold uppercase bg-amber-500/20 text-amber-300 border border-amber-400/40">
+                      <Crown className="w-3.5 h-3.5" />
+                      <span>Challenge Winner</span>
+                    </div>
+                    <h2 className="text-lg sm:text-2xl font-black truncate mt-1">
+                      {challengeWinners[0].displayName}
+                    </h2>
+                    <p className="text-xs sm:text-sm font-bold text-amber-300 flex items-center gap-1.5 mt-0.5">
+                      <Gift className="w-4 h-4 shrink-0" />
+                      <span>Won: {prizeDisplay}</span>
+                    </p>
                   </div>
-                  {isAdmin && onOpenAdminPanel && (
-                    <button
-                      type="button"
-                      onClick={onOpenAdminPanel}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold border"
-                      style={{
-                        backgroundColor: 'var(--bg-subtle, rgba(0,0,0,0.04))',
-                        borderColor: 'var(--border-subtle, rgba(0,0,0,0.1))',
-                      }}
-                    >
-                      Manage
-                    </button>
-                  )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {pastChallenges.slice(0, 6).map((ch) => {
-                    const topWinners = ch.winners?.length
-                      ? ch.winners
-                      : ch.winnerName
-                      ? [{ uid: ch.winnerUserId || '', displayName: ch.winnerName, placement: 1, awardedAt: ch.winnerAwardedAt || ch.createdAt }]
-                      : [];
-                    const prizeBadge = resolveUnifiedBadge(ch.badgeId);
-                    return (
-                      <div
-                        key={ch.id}
-                        className="rounded-2xl border p-3.5 flex flex-col justify-between gap-3"
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('winners')}
+                  className="wl-challenge-tap-btn px-4 py-2.5 text-xs sm:text-sm border shrink-0"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'rgba(245,158,11,0.45)',
+                  }}
+                >
+                  <Trophy className="w-4 h-4 text-amber-400" />
+                  <span>See All Winners</span>
+                </button>
+              </div>
+            </section>
+          ) : null}
+
+          {/* HERO CARD: Cover Image, Title, Status Badge, Countdown, Big Prize, How It Works (3 steps), Big Join/Enter CTA */}
+          {loadingChallenges && !selectedChallenge ? (
+            <div
+              className="h-80 rounded-3xl animate-pulse"
+              style={{ backgroundColor: 'var(--bg-subtle)' }}
+            />
+          ) : selectedChallenge ? (
+            <section className="wl-challenge-card shadow-lg">
+              {/* Cover Image Banner + Status Badge + Live Countdown */}
+              <div className="wl-challenge-hero-cover relative w-full overflow-hidden">
+                {selectedChallenge.coverImageUrl ? (
+                  <img
+                    src={selectedChallenge.coverImageUrl}
+                    alt={selectedChallenge.title || selectedChallenge.theme}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div
+                    className="w-full h-full"
+                    style={{
+                      background:
+                        'linear-gradient(135deg, var(--accent-primary, #8b5cf6) 0%, var(--accent-secondary, #ec4899) 55%, #f59e0b 100%)',
+                    }}
+                  />
+                )}
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    background:
+                      'linear-gradient(180deg, rgba(8,12,24,0.35) 0%, rgba(8,12,24,0.88) 100%)',
+                  }}
+                />
+
+                {/* Top Badges inside Cover: Status (Upcoming | Open | Voting | Ended) & Live Countdown */}
+                <div className="absolute top-3.5 left-3.5 right-3.5 flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold uppercase tracking-wider border backdrop-blur-md"
+                    style={{
+                      backgroundColor: statusBadgeMeta.bg,
+                      borderColor: statusBadgeMeta.border,
+                      color: statusBadgeMeta.color,
+                    }}
+                  >
+                    <Flame className="w-3.5 h-3.5" />
+                    <span>{statusBadgeMeta.label}</span>
+                  </span>
+
+                  <span
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold tabular-nums border backdrop-blur-md"
+                    style={{
+                      backgroundColor: 'rgba(15, 23, 42, 0.78)',
+                      borderColor: 'rgba(255, 255, 255, 0.18)',
+                      color: '#fcd34d',
+                    }}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>{countdown.compact}</span>
+                  </span>
+                </div>
+
+                {/* Bottom of Cover: Title & Hashtag */}
+                <div className="absolute bottom-3.5 left-4 right-4 text-white">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-amber-300 mb-1">
+                    <span>{selectedChallenge.hashtag}</span>
+                    <span>•</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Users className="w-3.5 h-3.5" />
+                      {selectedChallenge.participantsCount || entries.length || 0} people joined
+                    </span>
+                  </div>
+                  <h1 className="text-xl sm:text-3xl font-black tracking-tight leading-tight">
+                    {isSwahili && selectedChallenge.themeSw
+                      ? selectedChallenge.themeSw
+                      : selectedChallenge.title || selectedChallenge.theme}
+                  </h1>
+                </div>
+              </div>
+
+              {/* Hero Body */}
+              <div className="wl-challenge-hero-body space-y-5">
+                {/* THE PRIZE IN BIG TEXT + SMART CTA BUTTON */}
+                <div className="wl-challenge-prize-banner wl-challenge-subtle-box">
+                  <div className="space-y-1 min-w-0">
+                    <p
+                      className="text-xs font-extrabold uppercase tracking-wider flex items-center gap-1.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <Gift className="w-4 h-4 text-amber-400" />
+                      <span>{isSwahili ? 'Zawadi ya Mshindi' : 'Winner Prize'}</span>
+                    </p>
+                    <p className="text-xl sm:text-2xl font-black text-amber-400 break-words leading-snug">
+                      🏆 {prizeDisplay}
+                    </p>
+                    <p className="text-xs sm:text-sm" style={{ color: 'var(--text-secondary)' }}>
+                      {isSwahili && selectedChallenge.descriptionSw
+                        ? selectedChallenge.descriptionSw
+                        : selectedChallenge.description}
+                    </p>
+                  </div>
+
+                  {/* BIG JOIN -> POST YOUR ENTRY -> YOU ENTERED BUTTON */}
+                  <div className="wl-challenge-cta-row shrink-0">
+                    {normalizedStatus === 'ended' || normalizedStatus === 'cancelled' ? (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('winners')}
+                        className="wl-challenge-tap-btn wl-challenge-cta-primary px-6 py-3 text-sm border"
                         style={{
-                          backgroundColor: 'var(--bg-subtle, rgba(0,0,0,0.03))',
-                          borderColor: 'var(--border-subtle, rgba(0,0,0,0.08))',
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
                         }}
                       >
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-bold opacity-75 truncate">{ch.hashtag}</span>
-                            {prizeBadge && <BadgeIconGlyph badge={prizeBadge} size="xs" />}
-                          </div>
-                          <h4 className="font-extrabold text-sm truncate">{ch.title || ch.theme}</h4>
-                          {topWinners.length > 0 ? (
-                            <p className="text-xs opacity-80 truncate">
-                              🏆 {topWinners.map((w) => w.displayName).join(', ')}
-                            </p>
-                          ) : (
-                            <p className="text-xs opacity-60">Winners coming soon</p>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setWinnersWallChallenge(ch)}
-                          className="min-h-[40px] w-full px-3 py-2 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5"
+                        <Trophy className="w-4 h-4 text-amber-400" />
+                        <span>View Winners</span>
+                      </button>
+                    ) : hasEntered ? (
+                      <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                        <span
+                          className="wl-challenge-tap-btn px-4 py-3 text-sm border"
                           style={{
-                            backgroundColor: 'var(--bg-surface, rgba(255,255,255,0.08))',
-                            borderColor: 'var(--border-subtle, rgba(0,0,0,0.12))',
+                            backgroundColor: 'rgba(16,185,129,0.16)',
+                            borderColor: 'rgba(16,185,129,0.45)',
+                            color: '#6ee7b7',
                           }}
                         >
-                          <Trophy size={13} className="text-amber-500" />
-                          <span>Winners Wall</span>
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>You entered</span>
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={handleViewMyEntry}
+                          className="wl-challenge-tap-btn px-4 py-3 text-xs sm:text-sm border"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                          <span>View my entry</span>
                         </button>
+                      </div>
+                    ) : hasJoined ? (
+                      <button
+                        type="button"
+                        onClick={handleOpenPostEntry}
+                        className="wl-challenge-tap-btn wl-challenge-cta-primary px-6 py-3.5 text-base text-white shadow-lg"
+                        style={{
+                          background:
+                            'linear-gradient(135deg, var(--accent-primary, #8b5cf6), var(--accent-secondary, #ec4899))',
+                        }}
+                      >
+                        <Upload className="w-5 h-5" />
+                        <span>Post your entry</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={joiningBusy || normalizedStatus === 'upcoming'}
+                        onClick={handleJoinChallenge}
+                        className="wl-challenge-tap-btn wl-challenge-cta-primary px-6 py-3.5 text-base text-white shadow-lg disabled:opacity-50"
+                        style={{
+                          background:
+                            'linear-gradient(135deg, var(--accent-primary, #8b5cf6), var(--accent-secondary, #ec4899))',
+                        }}
+                      >
+                        {joiningBusy ? (
+                          <Loader2 className="w-5 h-5 animate-spin" />
+                        ) : (
+                          <Plus className="w-5 h-5" />
+                        )}
+                        <span>
+                          {normalizedStatus === 'upcoming' ? 'Opens Soon' : 'Join'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* "HOW IT WORKS" IN 3 SHORT STEPS WITH ICONS (1. Join, 2. Post your entry, 3. Win) */}
+                <div className="space-y-2">
+                  <p
+                    className="text-xs font-extrabold uppercase tracking-wider"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {isSwahili ? 'Jinsi Inavyofanya Kazi' : 'How it works'}
+                  </p>
+                  <div className="wl-challenge-steps-grid">
+                    <div className="wl-challenge-subtle-box p-3.5 flex items-center gap-3">
+                      <div
+                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 font-extrabold"
+                        style={{
+                          backgroundColor: 'rgba(139,92,246,0.18)',
+                          color: '#c4b5fd',
+                        }}
+                      >
+                        <UserCheck className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-extrabold">1. Join</p>
+                        <p className="text-xs opacity-75">Tap Join to enter the challenge</p>
+                      </div>
+                    </div>
+
+                    <div className="wl-challenge-subtle-box p-3.5 flex items-center gap-3">
+                      <div
+                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 font-extrabold"
+                        style={{
+                          backgroundColor: 'rgba(236,72,153,0.18)',
+                          color: '#f9a8d4',
+                        }}
+                      >
+                        <Camera className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-extrabold">2. Post your entry</p>
+                        <p className="text-xs opacity-75">
+                          Share your {selectedChallenge.type === 'any' || !selectedChallenge.type ? 'photo, video, or text' : selectedChallenge.type}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="wl-challenge-subtle-box p-3.5 flex items-center gap-3">
+                      <div
+                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 font-extrabold"
+                        style={{
+                          backgroundColor: 'rgba(245,158,11,0.18)',
+                          color: '#fcd34d',
+                        }}
+                      >
+                        <Trophy className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-extrabold">3. Win</p>
+                        <p className="text-xs opacity-75">Get votes to win the prize & badge</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          ) : null}
+
+          {/* TABS: Entries | Rules | Winners (plus Community) */}
+          <div className="flex items-center justify-between gap-2 border-b pb-2 overflow-x-auto no-scrollbar" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center gap-2">
+              {(
+                [
+                  {
+                    id: 'entries',
+                    label: `Entries (${selectedChallenge?.entriesCount || entries.length || 0})`,
+                    Icon: Sparkles,
+                  },
+                  { id: 'rules', label: 'Rules', Icon: ShieldCheck },
+                  {
+                    id: 'winners',
+                    label: `Winners (${challengeWinners.length})`,
+                    Icon: Trophy,
+                  },
+                  { id: 'community', label: 'Trending', Icon: TrendingUp },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.Icon;
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className="wl-challenge-tap-btn px-4 py-2.5 text-xs sm:text-sm border shrink-0"
+                    style={{
+                      backgroundColor: active ? 'var(--accent-primary)' : 'var(--bg-surface)',
+                      borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                      color: active ? '#ffffff' : 'var(--text-primary)',
+                    }}
+                  >
+                    <Icon className="w-4 h-4" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === 'entries' ? (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setEntriesSort('votes')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border"
+                  style={{
+                    backgroundColor:
+                      entriesSort === 'votes' ? 'var(--bg-subtle)' : 'transparent',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  Most votes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntriesSort('newest')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border"
+                  style={{
+                    backgroundColor:
+                      entriesSort === 'newest' ? 'var(--bg-subtle)' : 'transparent',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  Newest
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {/* =================================================================
+              TAB 1: ENTRIES (Clean grid with creator name, picture, vote count, vote button)
+              ================================================================= */}
+          {activeTab === 'entries' ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-bold px-1">
+                <span className="inline-flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-sky-400" />
+                  <span>
+                    {selectedChallenge?.participantsCount || entries.length || 0} people joined
+                  </span>
+                </span>
+                <span className="opacity-75">
+                  1 vote per person · Account must be 24h+ old
+                </span>
+              </div>
+
+              {entriesLoading && entries.length === 0 ? (
+                <div className="wl-challenge-entries-grid">
+                  {[1, 2, 3].map((n) => (
+                    <div
+                      key={n}
+                      className="h-72 rounded-3xl animate-pulse"
+                      style={{ backgroundColor: 'var(--bg-subtle)' }}
+                    />
+                  ))}
+                </div>
+              ) : entries.length === 0 ? (
+                /* Empty state with one friendly sentence and one big button */
+                <div className="wl-challenge-card p-8 sm:p-10 text-center space-y-4">
+                  <Sparkles className="w-10 h-10 mx-auto text-amber-400 opacity-85" />
+                  <p className="text-sm sm:text-base font-bold max-w-md mx-auto">
+                    No entries have been posted yet — be the first creator to post your entry!
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!hasJoined) {
+                        handleJoinChallenge();
+                      } else {
+                        handleOpenPostEntry();
+                      }
+                    }}
+                    className="wl-challenge-tap-btn px-6 py-3.5 text-sm sm:text-base text-white shadow-lg mx-auto"
+                    style={{
+                      background:
+                        'linear-gradient(135deg, var(--accent-primary, #8b5cf6), var(--accent-secondary, #ec4899))',
+                    }}
+                  >
+                    <Plus className="w-5 h-5" />
+                    <span>{hasJoined ? 'Post your entry' : 'Join & Post your entry'}</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="wl-challenge-entries-grid">
+                    {entries.map((entry) => {
+                      const isMine = Boolean(user && entry.uid === user.uid);
+                      const hasVoted = votedEntryIds.has(entry.id);
+                      const votes = Number(entry.votesCount ?? entry.likesCount ?? 0);
+                      const mediaSrc = entry.thumbnailUrl || entry.imageUrl || '';
+
+                      return (
+                        <article
+                          key={entry.id}
+                          ref={isMine ? myEntryCardRef : undefined}
+                          className="wl-challenge-card flex flex-col justify-between transition-all"
+                          style={{
+                            borderColor: isMine
+                              ? 'var(--accent-primary, #8b5cf6)'
+                              : 'var(--border-subtle)',
+                          }}
+                        >
+                          <div>
+                            {/* Creator Header: Picture, Name, Report Button */}
+                            <div className="p-3.5 flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onViewProfile?.(entry.uid)}
+                                className="flex items-center gap-2.5 min-w-0 text-left"
+                              >
+                                <div
+                                  className="w-10 h-10 rounded-full overflow-hidden border shrink-0 flex items-center justify-center font-bold text-xs"
+                                  style={{
+                                    borderColor: 'var(--border-subtle)',
+                                    backgroundColor: 'var(--bg-subtle)',
+                                  }}
+                                >
+                                  {entry.authorPhotoURL ? (
+                                    <img
+                                      src={entry.authorPhotoURL}
+                                      alt={entry.authorName}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <span>
+                                      {(entry.authorName || 'C').slice(0, 1).toUpperCase()}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-sm font-extrabold truncate">
+                                    {entry.authorName}
+                                    {isMine ? ' (You)' : ''}
+                                  </p>
+                                  {entry.authorUsername ? (
+                                    <p className="text-xs opacity-70 truncate">
+                                      @{entry.authorUsername}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              </button>
+
+                              {!isMine && user ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReportTargetEntry(entry);
+                                    setReportReason('Off-topic or breaks challenge rules');
+                                  }}
+                                  aria-label="Report entry"
+                                  title="Report entry"
+                                  className="min-w-[40px] min-h-[40px] rounded-xl inline-flex items-center justify-center opacity-60 hover:opacity-100"
+                                >
+                                  <Flag className="w-4 h-4" />
+                                </button>
+                              ) : null}
+                            </div>
+
+                            {/* Media or Text Preview */}
+                            {mediaSrc ? (
+                              <div
+                                className="w-full h-56 overflow-hidden border-y"
+                                style={{
+                                  borderColor: 'var(--border-subtle)',
+                                  backgroundColor: 'var(--bg-subtle)',
+                                }}
+                              >
+                                {entry.mediaType === 'video' ? (
+                                  <video
+                                    src={mediaSrc}
+                                    controls
+                                    playsInline
+                                    preload="metadata"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <img
+                                    src={mediaSrc}
+                                    alt={entry.excerpt || 'Challenge entry'}
+                                    className="w-full h-full object-cover"
+                                    loading="lazy"
+                                  />
+                                )}
+                              </div>
+                            ) : null}
+
+                            {entry.excerpt ? (
+                              <div className="p-3.5">
+                                <p className="text-xs sm:text-sm line-clamp-3 leading-relaxed">
+                                  {entry.excerpt}
+                                </p>
+                              </div>
+                            ) : null}
+                          </div>
+
+                          {/* Footer: Server Vote Count & Vote Button */}
+                          <div
+                            className="p-3.5 border-t flex items-center justify-between gap-3"
+                            style={{ borderColor: 'var(--border-subtle)' }}
+                          >
+                            <div>
+                              <p className="text-base font-black tabular-nums text-emerald-400">
+                                {votes} {votes === 1 ? 'vote' : 'votes'}
+                              </p>
+                              <p className="text-[11px] opacity-65">Verified count</p>
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={
+                                isMine ||
+                                hasVoted ||
+                                votingEntryId === entry.id ||
+                                normalizedStatus === 'ended' ||
+                                normalizedStatus === 'cancelled'
+                              }
+                              onClick={() => handleVoteOnEntry(entry)}
+                              className="wl-challenge-tap-btn px-4 py-2.5 text-xs sm:text-sm border disabled:opacity-55"
+                              style={{
+                                backgroundColor: hasVoted
+                                  ? 'rgba(16,185,129,0.2)'
+                                  : isMine
+                                  ? 'var(--bg-subtle)'
+                                  : 'var(--accent-primary, #8b5cf6)',
+                                borderColor: hasVoted
+                                  ? 'rgba(16,185,129,0.5)'
+                                  : 'var(--border-subtle)',
+                                color: hasVoted
+                                  ? '#6ee7b7'
+                                  : isMine
+                                  ? 'var(--text-secondary)'
+                                  : '#ffffff',
+                              }}
+                            >
+                              {votingEntryId === entry.id ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : hasVoted ? (
+                                <Check className="w-4 h-4" />
+                              ) : (
+                                <ThumbsUp className="w-4 h-4" />
+                              )}
+                              <span>
+                                {hasVoted ? 'Voted' : isMine ? 'Your Entry' : 'Vote'}
+                              </span>
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+
+                  {entriesHasMore && selectedChallenge ? (
+                    <div className="text-center pt-2">
+                      <button
+                        type="button"
+                        disabled={entriesLoading}
+                        onClick={() =>
+                          loadChallengeEntries(
+                            selectedChallenge.id,
+                            entriesSort,
+                            entriesOffset,
+                            true
+                          )
+                        }
+                        className="wl-challenge-tap-btn px-6 py-2.5 text-xs sm:text-sm border"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                        }}
+                      >
+                        {entriesLoading ? 'Loading...' : 'Load More Entries'}
+                      </button>
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </div>
+          ) : null}
+
+          {/* =================================================================
+              TAB 2: RULES (Short, plain words with icons)
+              ================================================================= */}
+          {activeTab === 'rules' && selectedChallenge ? (
+            <div className="space-y-4">
+              <div className="wl-challenge-card p-5 space-y-3">
+                <h3 className="text-base font-extrabold flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-amber-400" />
+                  <span>Challenge Rules</span>
+                </h3>
+                <p className="text-sm whitespace-pre-line leading-relaxed opacity-90">
+                  {selectedChallenge.rules || selectedChallenge.description}
+                </p>
+              </div>
+
+              <div className="wl-challenge-rules-grid">
+                <div className="wl-challenge-card p-4 flex items-start gap-3">
+                  <Users className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-extrabold uppercase opacity-70">Who can join</p>
+                    <p className="text-sm font-bold mt-0.5">
+                      {selectedChallenge.whoCanJoin === 'pro'
+                        ? 'WaveLink Pro members'
+                        : selectedChallenge.whoCanJoin === 'followers'
+                        ? 'Followers of the host'
+                        : 'Everyone on WaveLink'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="wl-challenge-card p-4 flex items-start gap-3">
+                  <Camera className="w-5 h-5 text-pink-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-extrabold uppercase opacity-70">Entry type & limit</p>
+                    <p className="text-sm font-bold mt-0.5">
+                      {(selectedChallenge.type || 'any').toUpperCase()} · Up to{' '}
+                      {selectedChallenge.maxEntriesPerUser || 1}{' '}
+                      {(selectedChallenge.maxEntriesPerUser || 1) === 1 ? 'entry' : 'entries'} per person
+                    </p>
+                  </div>
+                </div>
+
+                <div className="wl-challenge-card p-4 flex items-start gap-3">
+                  <Trophy className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-extrabold uppercase opacity-70">
+                      How the winner is chosen
+                    </p>
+                    <p className="text-sm font-bold mt-0.5">
+                      {selectedChallenge.winnerSelectionMode === 'random_draw'
+                        ? 'Random draw across eligible entries'
+                        : selectedChallenge.winnerSelectionMode === 'host_pick'
+                        ? 'Host picks the winning entry'
+                        : 'Most votes from the community'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="wl-challenge-card p-4 flex items-start gap-3">
+                  <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-extrabold uppercase opacity-70">
+                      Fairness & anti-cheating
+                    </p>
+                    <p className="text-sm font-bold mt-0.5">
+                      1 vote per person · No self-votes · Voters must have an account 24h+ old
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {/* =================================================================
+              TAB 3: WINNERS
+              ================================================================= */}
+          {activeTab === 'winners' ? (
+            <div className="space-y-4">
+              {challengeWinners.length === 0 ? (
+                <div className="wl-challenge-card p-8 text-center space-y-3">
+                  <Trophy className="w-10 h-10 mx-auto text-amber-400 opacity-80" />
+                  <p className="text-sm sm:text-base font-bold">
+                    Winners have not been announced for this challenge yet.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('entries')}
+                    className="wl-challenge-tap-btn px-5 py-2.5 text-xs sm:text-sm border mx-auto"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    Vote on Entries
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {challengeWinners.map((w) => {
+                    const badge = resolveUnifiedBadge(
+                      w.badgeId || selectedChallenge?.badgeId || 'weekly_winner',
+                      customBadges
+                    );
+                    return (
+                      <div
+                        key={`${w.uid}_${w.placement}`}
+                        className="wl-challenge-card p-4 space-y-3 border-2"
+                        style={{ borderColor: 'rgba(245,158,11,0.45)' }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold bg-amber-500/20 text-amber-300">
+                            <Crown className="w-3.5 h-3.5" />
+                            <span>
+                              {w.placement === 1
+                                ? '1st Place'
+                                : w.placement === 2
+                                ? '2nd Place'
+                                : w.placement === 3
+                                ? '3rd Place'
+                                : `#${w.placement} Winner`}
+                            </span>
+                          </span>
+                          {w.isManualPick ? (
+                            <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-purple-500/20 text-purple-300">
+                              Manual pick
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => onViewProfile?.(w.uid)}
+                            className="w-12 h-12 rounded-full overflow-hidden border-2 border-amber-400 shrink-0 flex items-center justify-center font-bold"
+                          >
+                            {w.photoURL ? (
+                              <img
+                                src={w.photoURL}
+                                alt={w.displayName}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <span>{(w.displayName || 'W').slice(0, 1).toUpperCase()}</span>
+                            )}
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-base font-extrabold truncate">{w.displayName}</p>
+                            {w.username ? (
+                              <p className="text-xs opacity-70 truncate">@{w.username}</p>
+                            ) : null}
+                          </div>
+                          {badge ? <BadgeIconGlyph badge={badge} size="sm" /> : null}
+                        </div>
+
+                        <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                          <Gift className="w-4 h-4" />
+                          <span>
+                            Prize:{' '}
+                            {w.prizePointsAwarded
+                              ? `${w.prizePointsAwarded.toLocaleString()} WavePoints`
+                              : prizeDisplay}
+                          </span>
+                        </div>
                       </div>
                     );
                   })}
                 </div>
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
-      {/* 0. Creator Spotlight of the Week (Chosen by Admin) + Subtle Kitenge Border */}
-      <div className="bg-white border border-stone-200/90 rounded-3xl overflow-hidden shadow-xs">
-        <div className="kitenge-border-strip" />
-        <div className="p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 kanga-pattern-subtle">
-          <div className="flex items-start sm:items-center gap-4 min-w-0">
-            <Avatar
-              uid={spotlight.userId}
-              src={
-                spotlight.photoURL ||
-                `https://api.dicebear.com/7.x/shapes/svg?seed=${spotlight.userId}`
-              }
-              alt={spotlight.displayName}
-              fallbackName={spotlight.displayName}
-              size={60}
-              showStatus={true}
-              ringClassName="kanga-avatar-frame--gold"
-            />
-            <div className="min-w-0 space-y-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold uppercase tracking-wider">
-                  <Sparkles size={11} className="text-amber-600" />
-                  <span>{t('spotlight.badge')}</span>
-                </span>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 text-[#0D9488] border border-teal-200 text-[11px] font-bold">
-                  <span>{spotlightCountryMeta.flag}</span>
-                  <span>
-                    {language === 'sw' ? spotlightCountryMeta.nameSw : spotlightCountryMeta.nameEn}
-                  </span>
-                </span>
-                <span className="text-[11px] font-bold text-[#2563EB] bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
-                  {spotlight.categoryLabel}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-base sm:text-lg font-black text-stone-900">
-                  {spotlight.displayName}
-                </h3>
-                {spotlight.username && (
-                  <span className="text-xs font-mono font-bold text-[#2563EB]">
-                    {spotlight.username}
-                  </span>
-                )}
-              </div>
-
-              <p className="text-xs sm:text-sm text-stone-700 leading-relaxed max-w-2xl">
-                {language === 'sw' ? spotlight.headlineSw : spotlight.headlineEn}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {spotlight.username && onSelectHashtag && (
-              <button
-                type="button"
-                onClick={() => onSelectHashtag(spotlight.username!)}
-                className="px-4 py-2 rounded-2xl bg-[#0D9488] hover:bg-teal-700 text-white text-xs font-extrabold transition cursor-pointer"
-              >
-                {language === 'sw' ? 'Tazama Machapisho' : 'View Creator Waves'}
-              </button>
-            )}
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSpotName(spotlight.displayName);
-                  setSpotUsername(spotlight.username || '@');
-                  setSpotCountry(spotlight.countryCode || 'TZ');
-                  setSpotCategory(spotlight.categoryLabel);
-                  setSpotHeadlineEn(spotlight.headlineEn);
-                  setSpotHeadlineSw(spotlight.headlineSw);
-                  setShowSpotlightModal(true);
-                }}
-                className="px-3.5 py-2 rounded-2xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer"
-              >
-                <Edit3 size={13} />
-                <span>{t('spotlight.adminPick')}</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* 0B. Trending African Content Categories Bar (Bongo Flava, Amapiano, Afrobeats, Gengetone, Comedy, Football, Fashion, School Life, Small Business, Food, Farming, Faith, Gaming) */}
-      <div className="bg-white border border-stone-200/90 rounded-3xl p-4 sm:p-5 shadow-xs space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div>
-            <h3 className="text-sm font-extrabold text-stone-900">
-              {language === 'sw'
-                ? 'Makundi Yanayovuma Afrika Mashariki'
-                : 'East African Trending Content Categories'}
-            </h3>
-            <p className="text-[11px] text-stone-500">
-              {language === 'sw'
-                ? 'Gusa kundi kuchuja machapisho au kuona hashtag zake'
-                : 'Tap any category to explore Bongo Flava, Amapiano, Afrobeats, Gengetone, Kilimo & more'}
-            </p>
-          </div>
-          {selectedCategoryFilter !== 'all' && (
-            <button
-              type="button"
-              onClick={() => setSelectedCategoryFilter('all')}
-              className="text-xs font-bold text-[#2563EB] hover:underline cursor-pointer"
-            >
-              {language === 'sw' ? 'Onyesha Yote' : 'Show All'}
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-          <button
-            type="button"
-            onClick={() => setSelectedCategoryFilter('all')}
-            className={`px-3 py-1.5 rounded-2xl text-xs font-extrabold shrink-0 border transition cursor-pointer ${
-              selectedCategoryFilter === 'all'
-                ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                : 'bg-stone-50 text-stone-700 border-stone-200 hover:border-blue-300'
-            }`}
-          >
-            🌍 {language === 'sw' ? 'Yote' : 'All Categories'}
-          </button>
-          {INTEREST_CATALOG.map((cat) => {
-            const active = selectedCategoryFilter === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => {
-                  setSelectedCategoryFilter(cat.id);
-                  if (onSelectHashtag && cat.hashtags[0]) {
-                    onSelectHashtag(cat.hashtags[0]);
-                  }
-                }}
-                className={`px-3 py-1.5 rounded-2xl text-xs font-extrabold shrink-0 border flex items-center gap-1.5 transition cursor-pointer ${
-                  active
-                    ? 'bg-[#0D9488] text-white border-[#0D9488]'
-                    : 'bg-stone-50 text-stone-800 border-stone-200 hover:border-teal-300'
-                }`}
-              >
-                <span>{cat.emoji}</span>
-                <span>{language === 'sw' ? cat.labelSw : cat.labelEn}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 1. Weekly Creator Challenge Spotlight Card */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#2563EB] via-[#0284C7] to-[#0D9488] text-white p-6 sm:p-7 shadow-lg">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-2 max-w-2xl">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-xs text-white text-xs font-extrabold uppercase tracking-wider">
-                <Trophy size={13} className="text-amber-300" />
-                <span>{t('trends.weekly_challenge')}</span>
-              </span>
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-400/25 border border-amber-300/40 text-amber-100 text-xs font-bold">
-                <Clock size={12} />
-                <span>
-                  {t('trends.deadline')}: {formatDeadlineRemaining(activeChallenge.deadline)}
-                </span>
-              </span>
-            </div>
-
-            <h2 className="text-xl sm:text-2xl font-black tracking-tight">
-              {language === 'sw' && activeChallenge.themeSw
-                ? activeChallenge.themeSw
-                : activeChallenge.theme}
-            </h2>
-
-            <p className="text-xs sm:text-sm text-blue-50 leading-relaxed">
-              {language === 'sw' && activeChallenge.descriptionSw
-                ? activeChallenge.descriptionSw
-                : activeChallenge.description}
-            </p>
-
-            <div className="pt-2 flex items-center gap-2.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => {
-                  if (onJoinChallengeWithTag) {
-                    onJoinChallengeWithTag(activeChallenge.hashtag);
-                  } else if (onSelectHashtag) {
-                    onSelectHashtag(activeChallenge.hashtag);
-                  }
-                }}
-                className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-white hover:bg-blue-50 text-[#1D4ED8] font-extrabold text-xs sm:text-sm flex items-center gap-2 shadow-md transition active:scale-95 cursor-pointer"
-              >
-                <Sparkles size={15} className="text-[#0D9488]" />
-                <span>
-                  {t('trends.join_challenge')} ({activeChallenge.hashtag})
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSetChallengeReminder(activeChallenge)}
-                className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-bold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
-              >
-                <Bell size={14} />
-                <span>
-                  {remindedChallengeIds.includes(activeChallenge.id)
-                    ? language === 'sw'
-                      ? 'Kikumbusho Kimewekwa ✓'
-                      : 'Reminder Set ✓'
-                    : language === 'sw'
-                    ? 'Nikumbushe'
-                    : 'Remind Me'}
-                </span>
-              </button>
-
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(true)}
-                  className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-stone-950 font-extrabold text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer"
-                >
-                  <Plus size={15} />
-                  <span>{language === 'sw' ? 'Weka Shindano Jipya' : 'Post New Challenge'}</span>
-                </button>
               )}
-            </div>
-          </div>
 
-          {/* Winner Badge Preview Card */}
-          <div className="p-4 rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 text-center shrink-0 sm:w-52 space-y-1.5">
-            <div className="w-11 h-11 rounded-2xl bg-amber-400/25 border border-amber-300/40 flex items-center justify-center mx-auto text-amber-300">
-              <Award size={24} />
-            </div>
-            <div className="text-xs font-extrabold text-amber-200 uppercase tracking-wider">
-              {language === 'sw' ? 'Zawadi ya Mshindi' : 'Winner Prize'}
-            </div>
-            <div className="text-sm font-black text-white">
-              🏆 {t('trends.winner_badge')}
-            </div>
-            <p className="text-[11px] text-blue-100 leading-snug">
-              {language === 'sw'
-                ? 'Beji ya dhahabu kwenye wasifu wako kwa wiki 1 nzima!'
-                : 'Exclusive gold badge on your profile & posts for the next week!'}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* 2. Two-Column Layout: Trending Hashtags Today + Weekly Leaderboard */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left 5 cols: Hashtags Growing Fastest Today */}
-        <div className="lg:col-span-5 bg-white border border-stone-200/90 rounded-3xl p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="p-2 rounded-xl bg-blue-50 text-[#2563EB]">
-                <TrendingUp size={18} />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-sm sm:text-base text-stone-900">
-                  {t('trends.growing_hashtags')}
-                </h3>
-                <p className="text-[11px] text-stone-500">
-                  {language === 'sw' ? 'Gusa hashtag kuona machapisho' : 'Tap any hashtag to explore posts'}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="divide-y divide-stone-100">
-            {trendingHashtags.map((item, idx) => (
-              <button
-                key={item.tag}
-                type="button"
-                onClick={() => onSelectHashtag && onSelectHashtag(item.tag)}
-                className="w-full py-3 px-2 hover:bg-stone-50 rounded-xl flex items-center justify-between gap-3 transition text-left cursor-pointer group"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-6 h-6 rounded-lg bg-stone-100 text-stone-600 font-mono text-xs font-extrabold flex items-center justify-center shrink-0">
-                    {idx + 1}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="font-extrabold text-sm text-stone-900 group-hover:text-[#2563EB] truncate flex items-center gap-1">
-                      <Hash size={13} className="text-[#0D9488] shrink-0" />
-                      <span>{item.tag.replace(/^#/, '')}</span>
-                    </div>
-                    <span className="text-[11px] text-stone-500">
-                      {item.postsCount} {language === 'sw' ? 'machapisho' : 'waves today'}
-                    </span>
-                  </div>
-                </div>
-
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-[#0D9488] text-[11px] font-extrabold shrink-0">
-                  <ArrowUpRight size={12} />
-                  <span>+{item.velocityScore}%</span>
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Right 7 cols: Weekly Creator Leaderboard */}
-        <div className="lg:col-span-7 bg-white border border-stone-200/90 rounded-3xl p-5 shadow-xs space-y-4">
-          <div className="flex items-start justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-amber-50 text-amber-600 border border-amber-200/70">
-                <Trophy size={18} />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-sm sm:text-base text-stone-900">
-                  {t('trends.leaderboard')}
-                </h3>
-                <p className="text-[11px] text-stone-500 leading-snug">
-                  {t('trends.leaderboard_desc')}
-                </p>
-              </div>
-            </div>
-
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-stone-100 text-stone-600 text-[10px] font-bold">
-              <ShieldCheck size={12} className="text-[#0D9488]" />
-              <span>{language === 'sw' ? 'Ulinzi Dhidi ya Spam' : 'Anti-Spam Active'}</span>
-            </span>
-          </div>
-
-          {weeklyLeaderboard.length === 0 ? (
-            <div className="p-8 text-center text-xs text-stone-500 bg-stone-50 rounded-2xl">
-              {language === 'sw'
-                ? 'Chapisha na ushiriki ili kuingia kwenye orodha ya washindi wa wiki!'
-                : 'Post and share waves this week to appear on the Weekly Leaderboard!'}
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {weeklyLeaderboard.map((entry, idx) => {
-                const isFirst = idx === 0;
-                return (
-                  <div
-                    key={entry.userId}
-                    className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 flex-wrap transition ${
-                      isFirst
-                        ? 'bg-gradient-to-r from-amber-50/90 via-yellow-50/50 to-teal-50/50 border-amber-300 shadow-2xs'
-                        : 'bg-stone-50/70 border-stone-200/80'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
+              {pastChallengesWithWinners.length > 0 ? (
+                <div className="space-y-2.5 pt-2">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider opacity-75">
+                    Past Challenge Winners
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {pastChallengesWithWinners.map((ch) => (
                       <div
-                        className={`w-7 h-7 rounded-xl font-extrabold text-xs flex items-center justify-center shrink-0 ${
-                          idx === 0
-                            ? 'bg-amber-500 text-white shadow-xs'
-                            : idx === 1
-                            ? 'bg-stone-300 text-stone-800'
-                            : idx === 2
-                            ? 'bg-amber-700/80 text-white'
-                            : 'bg-white border border-stone-200 text-stone-600'
-                        }`}
+                        key={ch.id}
+                        className="wl-challenge-card p-3.5 flex items-center justify-between gap-3"
                       >
-                        #{idx + 1}
-                      </div>
-
-                      <Avatar
-                        uid={entry.userId}
-                        src={
-                          entry.photoURL ||
-                          `https://api.dicebear.com/7.x/shapes/svg?seed=${entry.userId}`
-                        }
-                        alt={entry.name}
-                        fallbackName={entry.name}
-                        size={40}
-                        showStatus={true}
-                        ringClassName={isFirst ? 'ring-2 ring-amber-400' : 'ring-1 ring-stone-200'}
-                      />
-
-                      <div className="min-w-0">
-                        <CrystalBadge
-                          userId={entry.userId}
-                          email={entry.email}
-                          name={entry.name}
-                          isWeeklyWinner={isFirst}
-                          size="sm"
-                        />
-                        <div className="flex items-center gap-3 text-[11px] text-stone-500 mt-0.5 font-medium">
-                          <span>❤️ {entry.reactions}</span>
-                          <span>🔄 {entry.shares}</span>
-                          <span>📝 {entry.postsCount}</span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-amber-400">{ch.hashtag}</p>
+                          <p className="text-sm font-extrabold truncate">{ch.title || ch.theme}</p>
+                          <p className="text-xs opacity-75 truncate">
+                            Winner: {ch.winners?.[0]?.displayName || ch.winnerName || 'Announced'}
+                          </p>
                         </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <div className="text-right">
-                        <span className="text-sm font-black font-mono text-stone-900 block">
-                          {entry.score} pts
-                        </span>
-                        <span className="text-[10px] text-stone-500 block">
-                          {language === 'sw' ? 'Alama za Wiki' : 'Weekly Score'}
-                        </span>
-                      </div>
-
-                      {isAdmin && isFirst && (
                         <button
                           type="button"
-                          disabled={isAwardingWinner}
-                          onClick={() => handleAdminAwardWeeklyWinner(entry)}
-                          className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[11px] transition cursor-pointer"
-                          title="Confirm & Grant 7-Day Winner Badge on Profile"
+                          onClick={() => setWinnersWallChallenge(ch)}
+                          className="wl-challenge-tap-btn px-3 py-2 text-xs border shrink-0"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
                         >
-                          {isAwardingWinner ? '...' : 'Award 7d Badge'}
+                          <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                          <span>View</span>
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    ))}
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* 3. Posts Growing Fastest Today */}
-      <div className="bg-white border border-stone-200/90 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
-            <div className="p-2 rounded-xl bg-rose-50 text-rose-600">
-              <Flame size={18} />
-            </div>
-            <div>
-              <h3 className="font-extrabold text-base text-stone-900">
-                {t('trends.growing_posts')}
-              </h3>
-              <p className="text-xs text-stone-500">
-                {language === 'sw'
-                  ? 'Machapisho yanayopata likes, maoni na kusambazwa kwa kasi zaidi leo'
-                  : 'Posts gaining the most reactions, comments, and shares today'}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-          {fastestGrowingPosts.map(({ post }, idx) => (
-            <UnifiedPostCard
-              key={post.id}
-              post={post}
-              aspectOverride="4:5"
-              badgeLabel={`#${idx + 1}`}
-              isLiked={Boolean(post.likes?.includes(currentUser?.uid || ''))}
-              onOpenVideoInReels={(videoPost) => {
-                const videoQueue = fastestGrowingPosts
-                  .map((entry) => entry.post)
-                  .filter((p) => Boolean(p.videoUrl || p.hasVideoChunks || p.mediaType === 'video'));
-                window.dispatchEvent(new CustomEvent('wavelink:navigate-tab', { detail: 'videos' }));
-                window.setTimeout(() => {
-                  window.dispatchEvent(
-                    new CustomEvent('wavelink:open-reels-queue', {
-                      detail: {
-                        startPost: videoPost,
-                        queue: videoQueue.length > 0 ? videoQueue : [videoPost]
-                      }
-                    })
-                  );
-                }, 40);
-              }}
-              onOpenPostDetail={(target) => handleSharePost(target)}
-              onLongPressQuickActions={(target) => handleSharePost(target)}
-            />
-          ))}
-        </div>
-      </div>
-
-      {/* 4. Community Events Section (Admin can post local events, with dates in viewer's local time) */}
-      <div className="bg-white border border-stone-200/90 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-teal-50 text-[#0D9488] border border-teal-200/70">
-              <Calendar size={18} />
-            </div>
-            <div>
-              <h3 className="font-extrabold text-base text-stone-900">
-                {t('events.title')}
-              </h3>
-              <p className="text-xs text-stone-500">
-                {t('events.subtitle')}
-              </p>
-            </div>
-          </div>
-
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => setShowCreateEventModal(true)}
-              className="px-4 py-2 rounded-2xl bg-[#0D9488] hover:bg-teal-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
-            >
-              <Plus size={14} />
-              <span>{t('events.postEvent')}</span>
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {(communityEvents.length > 0
-            ? communityEvents.slice(0, 4)
-            : [
-                {
-                  id: 'default_ea_event_1',
-                  title:
-                    language === 'sw'
-                      ? 'Tamasha la Wabunifu wa Afrika Mashariki & Bongo Flava Showcase'
-                      : 'East African Creators Meetup & Bongo Flava Live Showcase',
-                  body:
-                    language === 'sw'
-                      ? 'Ungana na wabunifu wa muziki, vichekesho na biashara ndogo kutoka Dar es Salaam, Nairobi na Kampala!'
-                      : 'Connect with music, comedy, and small business creators across Dar es Salaam, Nairobi, and Kampala!',
-                  category: 'event' as const,
-                  eventDate: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
-                  eventTime: '17:00',
-                  eventLocation: 'Dar es Salaam & Live Stream',
-                  countryCode: 'TZ' as const,
-                  authorId: 'admin',
-                  authorEmail: 'keylanmbilinyi5@gmail.com',
-                  authorName: 'WaveLink Community',
-                  createdAt: new Date().toISOString()
-                }
-              ]
-          ).map((ev) => {
-            const evCountryMeta = getAfricanCountryMeta(ev.countryCode);
-            const localTimeStr = formatEventInViewerLocalTime(
-              ev.eventDate,
-              ev.eventTime,
-              language === 'sw' ? 'sw' : 'en'
-            );
-            return (
-              <div
-                key={ev.id}
-                className="p-4 rounded-2xl bg-stone-50/90 border border-stone-200/80 flex flex-col justify-between gap-3"
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 text-[#0D9488] border border-teal-200 text-[10px] font-extrabold">
-                      <span>{evCountryMeta.flag}</span>
-                      <span>
-                        {language === 'sw' ? evCountryMeta.nameSw : evCountryMeta.nameEn}
-                      </span>
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#2563EB] bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
-                      <Clock size={11} />
-                      <span>
-                        {localTimeStr} ({t('events.localTimeLabel')})
-                      </span>
-                    </span>
-                  </div>
-
-                  <h4 className="font-extrabold text-sm text-stone-900">
-                    {ev.title}
-                  </h4>
-                  <p className="text-xs text-stone-600 leading-relaxed line-clamp-2">
-                    {ev.body}
-                  </p>
                 </div>
+              ) : null}
+            </div>
+          ) : null}
 
-                {ev.eventLocation && (
-                  <div className="pt-2 border-t border-stone-200/60 flex items-center justify-between text-[11px] text-stone-500 font-semibold">
-                    <span className="inline-flex items-center gap-1">
-                      <MapPin size={12} className="text-[#0D9488]" />
-                      <span>{ev.eventLocation}</span>
-                    </span>
-                    <span>{ev.authorName}</span>
+          {/* =================================================================
+              TAB 4: COMMUNITY & TRENDING HASHTAGS (Preserves existing features)
+              ================================================================= */}
+          {activeTab === 'community' ? (
+            <div className="space-y-4">
+              {/* Trending Hashtags */}
+              <div className="wl-challenge-card p-5 space-y-3">
+                <h3 className="text-sm font-extrabold flex items-center gap-2">
+                  <Hash className="w-4 h-4 text-sky-400" />
+                  <span>Trending Hashtags</span>
+                </h3>
+                {trendingHashtags.length === 0 ? (
+                  <p className="text-xs opacity-70">No trending hashtags right now.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {trendingHashtags.map((item) => (
+                      <button
+                        key={item.tag}
+                        type="button"
+                        onClick={() => {
+                          onSelectHashtag?.(item.tag);
+                          onJoinChallengeWithTag?.(item.tag);
+                        }}
+                        className="wl-challenge-tap-btn px-3.5 py-2 text-xs border"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: 'var(--border-subtle)',
+                        }}
+                      >
+                        <span>{item.tag}</span>
+                        <span className="opacity-65">({item.count})</span>
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
-            );
-          })}
+
+              {/* Creator Spotlight */}
+              {spotlight ? (
+                <div className="wl-challenge-card p-5 flex items-center justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-400">
+                      Creator Spotlight
+                    </span>
+                    <h4 className="text-base font-extrabold truncate">{spotlight.displayName}</h4>
+                    <p className="text-xs opacity-80 line-clamp-2">
+                      {isSwahili
+                        ? spotlight.headlineSw || spotlight.bioSw || spotlight.bioEn
+                        : spotlight.headlineEn || spotlight.bioEn}
+                    </p>
+                  </div>
+                  {spotlight.userId ? (
+                    <button
+                      type="button"
+                      onClick={() => onViewProfile?.(spotlight.userId!)}
+                      className="wl-challenge-tap-btn px-4 py-2 text-xs border shrink-0"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      View Profile
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* Community Events */}
+              {communityEvents.length > 0 ? (
+                <div className="wl-challenge-card p-5 space-y-3">
+                  <h3 className="text-sm font-extrabold">Community Events</h3>
+                  <div className="space-y-2.5">
+                    {communityEvents.map((ev) => {
+                      const countryMeta = getAfricanCountryMeta(ev.countryCode);
+                      const eventIso = (ev as any).eventStartsAtIso || ev.eventDate;
+                      return (
+                        <div
+                          key={ev.id}
+                          className="wl-challenge-subtle-box p-3.5 flex flex-col gap-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold">{ev.title}</span>
+                            {countryMeta ? (
+                              <span className="text-[11px] opacity-75">
+                                {countryMeta.flag}{' '}
+                                {isSwahili ? countryMeta.nameSw : countryMeta.nameEn}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="text-xs opacity-80">{ev.content}</p>
+                          {eventIso ? (
+                            <p className="text-[11px] text-amber-300 font-semibold">
+                              {formatEventInViewerLocalTime(eventIso)}
+                            </p>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
-      </div>
+      )}
 
-      {/* Admin Create Challenge Modal */}
-      {showCreateModal && isAdmin && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/60 backdrop-blur-xs">
+      {/* =====================================================================
+          MODAL: QUICK POST YOUR ENTRY
+          ===================================================================== */}
+      {showQuickEntryModal && selectedChallenge ? (
+        <div
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setShowQuickEntryModal(false)}
+        >
           <form
-            onSubmit={handleCreateChallengeSubmit}
-            className="w-full max-w-md bg-white border border-stone-200 rounded-3xl p-6 shadow-2xl space-y-4"
+            onSubmit={handleSubmitQuickEntry}
+            className="w-full max-w-md rounded-3xl border p-5 sm:p-6 space-y-4 shadow-2xl"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)',
+            }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-lg font-extrabold text-stone-900 flex items-center gap-2">
-              <Trophy size={18} className="text-amber-500" />
-              <span>Post Weekly Creator Challenge</span>
-            </h3>
-
-            <div>
-              <label className="block text-xs font-bold text-stone-700 mb-1">
-                Challenge Theme / Title
-              </label>
-              <input
-                type="text"
-                required
-                value={newTheme}
-                onChange={(e) => setNewTheme(e.target.value)}
-                placeholder="e.g. Best Bongo Comedy Skit of the Week"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-200 text-sm text-stone-900"
-              />
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-amber-400" />
+                <span>Post your entry</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowQuickEntryModal(false)}
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  Challenge Hashtag
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newHashtag}
-                  onChange={(e) => setNewHashtag(e.target.value)}
-                  placeholder="#ComedyWeekTZ"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-200 text-sm font-mono text-stone-900"
-                />
+            <p className="text-xs opacity-80">
+              Entering <strong>{selectedChallenge.title || selectedChallenge.theme}</strong> (
+              {selectedChallenge.hashtag})
+            </p>
+
+            {selectedChallenge.type !== 'text' ? (
+              <div className="space-y-2">
+                {entryMediaUrl ? (
+                  <div className="relative rounded-2xl overflow-hidden border" style={{ borderColor: 'var(--border-subtle)' }}>
+                    {entryMediaType === 'video' ? (
+                      <video src={entryMediaUrl} controls className="w-full max-h-56 object-cover" />
+                    ) : (
+                      <img src={entryMediaUrl} alt="Preview" className="w-full max-h-56 object-cover" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEntryMediaUrl('');
+                        setEntryMediaType('none');
+                      }}
+                      className="absolute top-2 right-2 px-2.5 py-1 rounded-lg bg-black/70 text-white text-xs font-bold"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <label
+                    className="wl-challenge-tap-btn w-full py-6 border-2 border-dashed cursor-pointer flex-col"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    {uploadingEntryMedia ? (
+                      <Loader2 className="w-6 h-6 animate-spin" />
+                    ) : (
+                      <Upload className="w-6 h-6 text-amber-400" />
+                    )}
+                    <span className="text-xs font-bold">
+                      {uploadingEntryMedia
+                        ? 'Uploading secure https:// media...'
+                        : 'Tap to upload photo or video'}
+                    </span>
+                    <input
+                      type="file"
+                      accept={
+                        selectedChallenge.type === 'photo'
+                          ? 'image/*'
+                          : selectedChallenge.type === 'video'
+                          ? 'video/*'
+                          : 'image/*,video/*'
+                      }
+                      onChange={handleQuickEntryMediaUpload}
+                      className="hidden"
+                    />
+                  </label>
+                )}
               </div>
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  Duration (Days)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={newDays}
-                  onChange={(e) => setNewDays(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-200 text-sm text-stone-900"
-                />
-              </div>
-            </div>
+            ) : null}
 
             <div>
-              <label className="block text-xs font-bold text-stone-700 mb-1">
-                Description & Rules
-              </label>
+              <label className="block text-xs font-bold mb-1">Caption</label>
               <textarea
                 rows={3}
-                value={newDesc}
-                onChange={(e) => setNewDesc(e.target.value)}
-                placeholder="Explain how creators can participate and win the Weekly Winner profile badge..."
-                className="w-full p-3 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900 resize-none"
+                value={entryCaption}
+                onChange={(e) => setEntryCaption(e.target.value)}
+                placeholder={`Write a short caption with ${selectedChallenge.hashtag}...`}
+                className="w-full p-3.5 rounded-xl border text-sm bg-transparent"
+                style={{ borderColor: 'var(--border-subtle)' }}
               />
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="px-4 py-2 rounded-xl bg-stone-100 text-stone-700 text-xs font-bold"
+                onClick={() => setShowQuickEntryModal(false)}
+                className="wl-challenge-tap-btn px-4 py-2 text-xs border"
+                style={{ borderColor: 'var(--border-subtle)' }}
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={isSavingChallenge}
-                className="px-5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-extrabold"
+                disabled={submittingEntry || uploadingEntryMedia}
+                className="wl-challenge-tap-btn px-5 py-2.5 text-xs sm:text-sm text-white shadow-lg"
+                style={{
+                  background:
+                    'linear-gradient(135deg, var(--accent-primary, #8b5cf6), var(--accent-secondary, #ec4899))',
+                }}
               >
-                {isSavingChallenge ? 'Publishing...' : 'Publish Challenge'}
+                {submittingEntry ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                <span>Submit Entry</span>
               </button>
             </div>
           </form>
         </div>
-      )}
+      ) : null}
 
-      {/* Admin Choose Creator Spotlight of the Week Modal */}
-      {showSpotlightModal && isAdmin && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/60 backdrop-blur-xs">
+      {/* =====================================================================
+          MODAL: REPORT AN ENTRY
+          ===================================================================== */}
+      {reportTargetEntry ? (
+        <div
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setReportTargetEntry(null)}
+        >
           <form
-            onSubmit={handleSaveSpotlightSubmit}
-            className="w-full max-w-md bg-white border border-stone-200 rounded-3xl p-6 shadow-2xl space-y-3.5"
+            onSubmit={handleSubmitEntryReport}
+            className="w-full max-w-md rounded-3xl border p-5 sm:p-6 space-y-4 shadow-2xl"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)',
+            }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
-              <Sparkles size={18} className="text-amber-500" />
-              <span>{t('spotlight.adminPick')}</span>
-            </h3>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  Creator Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={spotName}
-                  onChange={(e) => setSpotName(e.target.value)}
-                  placeholder="Amina Juma"
-                  className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  Username
-                </label>
-                <input
-                  type="text"
-                  value={spotUsername}
-                  onChange={(e) => setSpotUsername(e.target.value)}
-                  placeholder="@amina_bongo"
-                  className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs font-mono text-stone-900"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  Country
-                </label>
-                <select
-                  value={spotCountry}
-                  onChange={(e) => setSpotCountry(e.target.value as AfricanCountryCode)}
-                  className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900"
-                >
-                  {AFRICAN_COUNTRIES.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.flag} {c.nameEn}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  Category
-                </label>
-                <input
-                  type="text"
-                  value={spotCategory}
-                  onChange={(e) => setSpotCategory(e.target.value)}
-                  placeholder="Bongo Flava & Comedy"
-                  className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-stone-700 mb-1">
-                Spotlight Note (English)
-              </label>
-              <textarea
-                rows={2}
-                value={spotHeadlineEn}
-                onChange={(e) => setSpotHeadlineEn(e.target.value)}
-                className="w-full p-2.5 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900 resize-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-stone-700 mb-1">
-                Maelezo ya Mbunifu (Kiswahili)
-              </label>
-              <textarea
-                rows={2}
-                value={spotHeadlineSw}
-                onChange={(e) => setSpotHeadlineSw(e.target.value)}
-                className="w-full p-2.5 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900 resize-none"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold flex items-center gap-2 text-rose-400">
+                <Flag className="w-5 h-5" />
+                <span>Report Entry by {reportTargetEntry.authorName}</span>
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowSpotlightModal(false)}
-                className="px-4 py-2 rounded-xl bg-stone-100 text-stone-700 text-xs font-bold"
+                onClick={() => setReportTargetEntry(null)}
+                className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <select
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border text-sm"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <option value="Off-topic or breaks challenge rules">
+                Off-topic or breaks challenge rules
+              </option>
+              <option value="Copied or stolen media">Copied or stolen media</option>
+              <option value="Spam or duplicate entry">Spam or duplicate entry</option>
+              <option value="Inappropriate content">Inappropriate content</option>
+            </select>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReportTargetEntry(null)}
+                className="wl-challenge-tap-btn px-4 py-2 text-xs border"
+                style={{ borderColor: 'var(--border-subtle)' }}
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={isSavingSpotlight}
-                className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold"
+                disabled={submittingReport}
+                className="wl-challenge-tap-btn px-4 py-2 text-xs bg-rose-600 text-white"
               >
-                {isSavingSpotlight ? 'Saving...' : 'Save Spotlight'}
+                {submittingReport ? 'Sending...' : 'Submit Report'}
               </button>
             </div>
           </form>
         </div>
-      )}
-
-      {/* Admin Post Community Event Modal */}
-      {showCreateEventModal && isAdmin && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/60 backdrop-blur-xs">
-          <form
-            onSubmit={handleCreateCommunityEventSubmit}
-            className="w-full max-w-md bg-white border border-stone-200 rounded-3xl p-6 shadow-2xl space-y-3.5"
-          >
-            <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
-              <Calendar size={18} className="text-[#0D9488]" />
-              <span>{t('events.postEvent')}</span>
-            </h3>
-
-            <div>
-              <label className="block text-xs font-bold text-stone-700 mb-1">
-                Event Title
-              </label>
-              <input
-                type="text"
-                required
-                value={evTitle}
-                onChange={(e) => setBpEvTitle(e.target.value)}
-                placeholder="e.g. Dar es Salaam Creator Meetup & Workshop"
-                className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  Date (Local Time)
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={evDate}
-                  onChange={(e) => setBpEvDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  Time (Local Time)
-                </label>
-                <input
-                  type="time"
-                  required
-                  value={evTime}
-                  onChange={(e) => setBpEvTime(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  Country
-                </label>
-                <select
-                  value={evCountry}
-                  onChange={(e) => setBpEvCountry(e.target.value as AfricanCountryCode)}
-                  className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900"
-                >
-                  {AFRICAN_COUNTRIES.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.flag} {c.nameEn}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-stone-700 mb-1">
-                  City / Location
-                </label>
-                <input
-                  type="text"
-                  value={evLocation}
-                  onChange={(e) => setBpEvLocation(e.target.value)}
-                  placeholder="Nairobi / Dar es Salaam / Online"
-                  className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-stone-700 mb-1">
-                Event Details
-              </label>
-              <textarea
-                rows={3}
-                required
-                value={evBody}
-                onChange={(e) => setBpEvBody(e.target.value)}
-                placeholder="Describe what creators will learn or experience..."
-                className="w-full p-2.5 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900 resize-none"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowCreateEventModal(false)}
-                className="px-4 py-2 rounded-xl bg-stone-100 text-stone-700 text-xs font-bold"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isSavingEvent}
-                className="px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-teal-700 text-white text-xs font-extrabold"
-              >
-                {isSavingEvent ? 'Publishing...' : 'Post Community Event'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      ) : null}
 
       <WinnersWallView
         challenge={winnersWallChallenge}

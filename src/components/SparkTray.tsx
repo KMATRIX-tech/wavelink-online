@@ -11,6 +11,7 @@ import {
   UserSparkGroup
 } from './MultiSparkPoster';
 import { deleteSparkAndStorageFile } from '../utils/mediaStorage';
+import { normalizeSparkDocument } from '../services/postService';
 import { useSparkUploadQueue } from '../services/sparkUploadQueue';
 import { SparkUploadQueueBanner } from './SparkUploadQueueBanner';
 import {
@@ -106,7 +107,7 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
         const expiredList: Spark[] = [];
 
         snapshot.forEach((docSnap) => {
-          const data = { ...(docSnap.data() as Spark), id: docSnap.id };
+          const data = normalizeSparkDocument(docSnap.id, docSnap.data() as Record<string, unknown>);
           const expiresAtTime = new Date(data.expiresAt).getTime();
           if (expiresAtTime > now) {
             list.push(data);

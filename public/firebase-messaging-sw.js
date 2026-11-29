@@ -316,3 +316,20 @@ self.addEventListener('fetch', (event) => {
     })
   );
 });
+
+// Background Sync API progressive enhancement for WaveLink's IndexedDB post upload queue
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'wavelink-post-upload-sync') {
+    event.waitUntil(
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+        clients.forEach((client) => {
+          try {
+            client.postMessage({ type: 'WAVELINK_BACKGROUND_UPLOAD_SYNC' });
+          } catch (_) {
+            // ignore client postMessage errors
+          }
+        });
+      })
+    );
+  }
+});

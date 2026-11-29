@@ -835,16 +835,55 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
 
 @keyframes wavelinkCallPulseRing {
   0% {
-    transform: scale(0.95);
-    opacity: 0.72;
+    transform: scale(0.96);
+    opacity: 0.92;
   }
-  70% {
-    transform: scale(1.28);
-    opacity: 0;
+  60% {
+    opacity: 0.42;
   }
   100% {
-    transform: scale(1.28);
+    transform: scale(1.56);
     opacity: 0;
+  }
+}
+
+@keyframes wavelinkCallRingSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes wavelinkCallAuraBreathe {
+  0%,
+  100% {
+    transform: scale(0.98) rotate(0deg);
+    opacity: 0.62;
+  }
+  50% {
+    transform: scale(1.16) rotate(180deg);
+    opacity: 0.96;
+  }
+}
+
+@keyframes wavelinkCallAvatarPulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  14% {
+    transform: scale(1.045);
+  }
+  28% {
+    transform: scale(1);
+  }
+  42% {
+    transform: scale(1.028);
+  }
+  58% {
+    transform: scale(1);
   }
 }
 
@@ -863,12 +902,73 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
   }
 }
 
+.wavelink-call-ring-aura {
+  background: conic-gradient(
+    from 0deg,
+    #22c55e,
+    #06b6d4,
+    var(--accent-primary, #3b82f6),
+    #a855f7,
+    #ec4899,
+    var(--accent-secondary, #06b6d4),
+    #22c55e
+  );
+  filter: blur(18px) saturate(1.45);
+  animation: wavelinkCallAuraBreathe 3.2s ease-in-out infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.wavelink-call-ring-spinner {
+  background: conic-gradient(
+    from 0deg,
+    #34d399,
+    #22d3ee,
+    var(--accent-primary, #3b82f6),
+    #c084fc,
+    #f472b6,
+    #fbbf24,
+    #34d399
+  );
+  box-shadow:
+    0 0 22px color-mix(in srgb, var(--accent-primary, #3b82f6) 65%, #22d3ee),
+    0 0 42px rgba(34, 197, 94, 0.35);
+  animation: wavelinkCallRingSpin 2.6s linear infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.wavelink-call-avatar-heartbeat {
+  animation: wavelinkCallAvatarPulse 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform;
+}
+
 .wavelink-call-pulse-ring {
-  animation: wavelinkCallPulseRing 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  border: 2.5px solid color-mix(in srgb, var(--accent-primary, #3b82f6) 55%, #34d399);
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--accent-primary, #3b82f6) 65%, #22d3ee),
+    inset 0 0 12px rgba(52, 211, 153, 0.35);
+  animation: wavelinkCallPulseRing 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
 }
 
 .wavelink-call-pulse-ring--delayed {
-  animation: wavelinkCallPulseRing 1.9s cubic-bezier(0.22, 1, 0.36, 1) 0.7s infinite;
+  border: 2.5px solid color-mix(in srgb, var(--accent-secondary, #a855f7) 60%, #22d3ee);
+  box-shadow:
+    0 0 20px color-mix(in srgb, var(--accent-secondary, #a855f7) 65%, #f472b6),
+    inset 0 0 12px rgba(34, 211, 238, 0.3);
+  animation: wavelinkCallPulseRing 2.1s cubic-bezier(0.16, 1, 0.3, 1) 0.7s infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.wavelink-call-pulse-ring--third {
+  border: 2px solid color-mix(in srgb, #f472b6 55%, #fbbf24);
+  box-shadow: 0 0 18px rgba(244, 114, 182, 0.55);
+  animation: wavelinkCallPulseRing 2.1s cubic-bezier(0.16, 1, 0.3, 1) 1.4s infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
 }
 
 .wavelink-call-reaction-burst {
@@ -883,10 +983,20 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .wavelink-call-ring-aura,
+  .wavelink-call-ring-spinner,
+  .wavelink-call-avatar-heartbeat,
   .wavelink-call-pulse-ring,
   .wavelink-call-pulse-ring--delayed,
+  .wavelink-call-pulse-ring--third,
   .wavelink-call-reaction-burst {
     animation: none !important;
+  }
+
+  .wavelink-call-pulse-ring,
+  .wavelink-call-pulse-ring--delayed,
+  .wavelink-call-pulse-ring--third {
+    opacity: 0.45;
   }
 }
 
@@ -896,6 +1006,84 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     radial-gradient(120% 80% at 20% 15%, color-mix(in srgb, var(--accent-primary) 55%, #090d16) 0%, transparent 62%),
     radial-gradient(100% 75% at 85% 80%, color-mix(in srgb, var(--accent-secondary) 52%, #090d16) 0%, transparent 62%),
     linear-gradient(160deg, #090d16 0%, color-mix(in srgb, var(--accent-primary) 28%, #0b1120) 52%, #060913 100%);
+}
+
+/* Blurred Peer Video Snapshot Ambient Backdrop Layers */
+@keyframes wavelinkCallBackdropFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.wavelink-call-peer-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.wavelink-call-peer-backdrop-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  will-change: opacity;
+}
+
+.wavelink-call-peer-backdrop-img--overlay {
+  transform: scale(1.24);
+  filter: blur(52px) saturate(1.55) brightness(0.76);
+  opacity: 0.82;
+}
+
+.wavelink-call-peer-backdrop-img--stage {
+  transform: scale(1.22);
+  filter: blur(38px) saturate(1.38) brightness(0.88);
+}
+
+.wavelink-call-peer-backdrop-img--fade-in {
+  animation: wavelinkCallBackdropFadeIn 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.wavelink-call-peer-backdrop-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.wavelink-call-peer-backdrop-scrim--overlay {
+  background:
+    radial-gradient(circle at center, rgba(6, 10, 20, 0.28) 0%, rgba(6, 10, 20, 0.72) 100%),
+    linear-gradient(180deg, rgba(6, 10, 20, 0.45) 0%, rgba(6, 10, 20, 0.65) 100%);
+}
+
+.wavelink-call-peer-backdrop-scrim--stage {
+  background:
+    radial-gradient(circle at center, rgba(6, 10, 20, 0.16) 0%, rgba(6, 10, 20, 0.56) 100%),
+    linear-gradient(180deg, rgba(6, 10, 20, 0.54) 0%, rgba(6, 10, 20, 0.32) 46%, rgba(6, 10, 20, 0.82) 100%);
+}
+
+.wavelink-call-remote-video {
+  z-index: 2;
+  transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wavelink-call-remote-video--contain {
+  object-fit: contain !important;
+  filter: drop-shadow(0 18px 46px rgba(0, 0, 0, 0.55));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wavelink-call-peer-backdrop-img--fade-in {
+    animation: none !important;
+  }
 }
 
 /* 1A. MOBILE CALL SCREENS (Strictly < 768px) */
@@ -1293,11 +1481,16 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
       max(0.75rem, env(safe-area-inset-left, 0px));
   }
 
-  .wavelink-call-avatar-frame,
-  .wavelink-call-avatar-img {
+  .wavelink-call-avatar-frame {
     width: 68px !important;
     height: 68px !important;
     margin-bottom: 0.5rem !important;
+  }
+
+  .wavelink-call-avatar-img {
+    width: 62px !important;
+    height: 62px !important;
+    margin-bottom: 0 !important;
   }
 
   .wavelink-call-local-pip {
@@ -5442,5 +5635,385 @@ html[data-has-custom-bg="true"] .wavelink-feed-vivid-bg {
   }
 }
 
+/* ============================================================================
+   WAVELINK STUDIO & CLEAN FEED CARDS
+   Strict Media Query Separation:
+   - Mobile styles ONLY inside @media (max-width: 767px)
+   - Desktop styles ONLY inside @media (min-width: 1024px)
+   Uses theme CSS variables (--bg-canvas, --bg-surface, --bg-subtle, --text-primary,
+   --text-secondary, --border-hairline, --accent-primary, --accent-secondary)
+   ============================================================================ */
 
+.wl-studio-shell {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100dvh;
+  position: relative;
+}
+
+.wl-studio-card {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+  border-radius: 1.25rem;
+}
+
+.wl-studio-subtle {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+}
+
+.wl-studio-accent-btn {
+  background: linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-secondary) 100%);
+  color: #ffffff;
+}
+
+/* Mobile-only Studio & Card styles (max-width: 767px) */
+@media (max-width: 767px) {
+  .wl-studio-shell {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+  }
+
+  .wl-studio-workspace {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0.75rem 0.85rem calc(5.25rem + env(safe-area-inset-bottom, 0px)) 0.85rem;
+    gap: 0.75rem;
+  }
+
+  .wl-studio-preview-stage {
+    width: 100%;
+    max-height: 45dvh;
+    height: 43dvh;
+    border-radius: 1.25rem;
+    overflow: hidden;
+    position: relative;
+    margin: 0 auto;
+    flex-shrink: 0;
+  }
+
+  .wl-studio-tools-strip {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    overflow-x: auto;
+    padding: 0.35rem 0.1rem;
+    scrollbar-width: none;
+    flex-shrink: 0;
+  }
+
+  .wl-studio-tools-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .wl-studio-bottom-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: rgba(9, 13, 22, 0.52);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+
+  .wl-studio-bottom-sheet {
+    width: 100%;
+    max-height: 54dvh;
+    overflow-y: auto;
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    border-top: 1px solid var(--border-hairline);
+    border-radius: 1.5rem 1.5rem 0 0;
+    padding: 0.9rem 1rem calc(1.2rem + env(safe-area-inset-bottom, 0px)) 1rem;
+    box-shadow: 0 -14px 34px rgba(0, 0, 0, 0.32);
+  }
+
+  .wl-studio-sticky-footer {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: var(--wl-keyboard-offset, 0px);
+    z-index: 75;
+    background-color: var(--bg-surface);
+    border-top: 1px solid var(--border-hairline);
+    padding: 0.65rem 0.9rem calc(0.65rem + env(safe-area-inset-bottom, 0px)) 0.9rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+}
+
+/* Desktop-only Studio Two-Column Layout (min-width: 1024px) */
+@media (min-width: 1024px) {
+  .wl-studio-shell {
+    border-radius: 1.75rem;
+    border: 1px solid var(--border-hairline);
+    background-color: var(--bg-surface);
+    min-height: 78dvh;
+    overflow: visible;
+  }
+
+  .wl-studio-workspace {
+    display: grid;
+    grid-template-columns: minmax(320px, 440px) minmax(0, 1fr);
+    gap: 1.5rem;
+    padding: 1.25rem 1.5rem 1.5rem 1.5rem;
+    align-items: start;
+  }
+
+  .wl-studio-workspace--single {
+    display: block;
+    padding: 1.25rem 1.5rem 1.5rem 1.5rem;
+  }
+
+  .wl-studio-preview-stage {
+    width: 100%;
+    height: 62dvh;
+    max-height: 640px;
+    border-radius: 1.5rem;
+    overflow: hidden;
+    position: sticky;
+    top: 1rem;
+  }
+
+  .wl-studio-tools-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .wl-studio-bottom-sheet-backdrop {
+    position: relative;
+    inset: auto;
+    background: transparent;
+    display: block;
+    z-index: 10;
+    margin-top: 0.75rem;
+  }
+
+  .wl-studio-bottom-sheet {
+    width: 100%;
+    background-color: var(--bg-subtle);
+    color: var(--text-primary);
+    border: 1px solid var(--border-hairline);
+    border-radius: 1.25rem;
+    padding: 1rem 1.15rem;
+  }
+
+  .wl-studio-sticky-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 30;
+    background-color: var(--bg-surface);
+    border-top: 1px solid var(--border-hairline);
+    padding: 0.85rem 1.5rem;
+    border-radius: 0 0 1.75rem 1.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+}
+
+/* ============================================================================
+   WAVELINK CHALLENGES REDESIGN (THEME VARIABLES, 44PX TAP TARGETS, ZERO OVERFLOW)
+   Mobile styles strictly inside @media (max-width: 767px)
+   Desktop styles strictly inside @media (min-width: 1024px)
+   ============================================================================ */
+.wl-challenge-shell {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  color: var(--text-primary);
+}
+
+.wl-challenge-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle, var(--border-hairline));
+  color: var(--text-primary);
+  border-radius: 1.5rem;
+  overflow: hidden;
+}
+
+.wl-challenge-subtle-box {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle, var(--border-hairline));
+  color: var(--text-primary);
+  border-radius: 1.15rem;
+}
+
+.wl-challenge-tap-btn {
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-weight: 700;
+  border-radius: 0.95rem;
+  transition: transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.wl-challenge-tap-btn:active {
+  transform: scale(0.98);
+}
+
+/* Mobile-only Challenge Layout (max-width: 767px) */
+@media (max-width: 767px) {
+  .wl-challenge-shell {
+    padding: 0.75rem 0.75rem 5.5rem 0.75rem;
+  }
+
+  .wl-challenge-hero-cover {
+    height: 190px;
+  }
+
+  .wl-challenge-hero-body {
+    padding: 1rem;
+  }
+
+  .wl-challenge-prize-banner {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.65rem;
+    padding: 0.9rem 1rem;
+  }
+
+  .wl-challenge-steps-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.6rem;
+  }
+
+  .wl-challenge-cta-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    width: 100%;
+  }
+
+  .wl-challenge-cta-primary {
+    width: 100%;
+    min-height: 48px;
+  }
+
+  .wl-challenge-entries-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.85rem;
+  }
+
+  .wl-challenge-rules-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+
+  .wl-challenge-host-stats-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+
+  .wl-challenge-host-form-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.85rem;
+  }
+
+  .wl-challenge-participant-row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+    padding: 0.85rem;
+  }
+}
+
+/* Desktop-only Challenge Layout (min-width: 1024px) */
+@media (min-width: 1024px) {
+  .wl-challenge-shell {
+    padding: 1.25rem 1.5rem 3rem 1.5rem;
+  }
+
+  .wl-challenge-hero-cover {
+    height: 250px;
+  }
+
+  .wl-challenge-hero-body {
+    padding: 1.5rem 1.75rem;
+  }
+
+  .wl-challenge-prize-banner {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem;
+    padding: 1.15rem 1.4rem;
+  }
+
+  .wl-challenge-steps-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.9rem;
+  }
+
+  .wl-challenge-cta-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .wl-challenge-cta-primary {
+    min-width: 220px;
+    min-height: 48px;
+  }
+
+  .wl-challenge-entries-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.1rem;
+  }
+
+  .wl-challenge-rules-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .wl-challenge-host-stats-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.9rem;
+  }
+
+  .wl-challenge-host-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.15rem;
+  }
+
+  .wl-challenge-participant-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1rem 1.2rem;
+  }
+}
 

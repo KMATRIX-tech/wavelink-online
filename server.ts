@@ -6791,16 +6791,15 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     'image/bmp',
     'image/svg+xml',
   ]);
-  const MAX_SPARK_FILE_BYTES = 80 * 1024 * 1024; // 80 MB Spark cap
-  const FREE_SPARK_MAX_SECONDS = 60; // Free users: up to 60s
-  const PRO_SPARK_MAX_SECONDS = 90; // Pro users: up to 90s
-  const MAX_PRO_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB Pro limit for feed
-  const MAX_FREE_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB Free limit for feed
+  const MAX_SPARK_FILE_BYTES = 100 * 1024 * 1024; // 100 MB Spark cap
+  const FREE_SPARK_MAX_SECONDS = 30; // Sparks: up to 30s
+  const PRO_SPARK_MAX_SECONDS = 30; // Sparks: up to 30s
+  const MAX_PRO_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB limit for feed
+  const MAX_FREE_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB limit for feed
 
   /**
    * POST /api/sparks/validate
-   * Server-side enforcement of Spark media MIME type, 80 MB size cap, and 60s Free / 90s Pro duration limit.
-   * Spark videos themselves are uploaded directly from the browser to Firebase Storage (never through Express).
+   * Server-side enforcement of Spark media MIME type, 100 MB size cap, and 30s duration limit.
    */
   const videoOwnerMap = new Map<string, string>();
 
@@ -6811,7 +6810,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         return res.status(401).json({
           success: false,
           code: 'AUTH_REQUIRED',
-          error: caller.error || 'Authentication required to upload Sparks.',
+          error: caller.error || 'Your session expired. Sign in again and tap Try again.',
         });
       }
       const { mimeType, fileSize, durationSeconds } = req.body || {};
@@ -6824,7 +6823,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         return res.status(400).json({
           success: false,
           code: 'UNSAFE_MEDIA_TYPE',
-          error: 'Only safe video (MP4, WebM, MOV) and image (JPEG, PNG, WebP, GIF) files are allowed for Sparks.',
+          error: 'Only photos (JPEG, PNG, WebP, GIF) and videos (MP4, WebM, MOV) are allowed.',
         });
       }
 
@@ -6833,16 +6832,15 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         return res.status(400).json({
           success: false,
           code: 'INVALID_FILE_SIZE',
-          error: 'Invalid media file size.',
+          error: 'This file is empty or unreadable. Please pick another file.',
         });
       }
 
       if (sizeBytes > MAX_SPARK_FILE_BYTES) {
-        const sizeMB = (sizeBytes / (1024 * 1024)).toFixed(1);
         return res.status(413).json({
           success: false,
           code: 'SPARK_SIZE_EXCEEDED',
-          error: `This file is ${sizeMB} MB, which exceeds the 80 MB Spark upload limit. Please choose a video under 80 MB.`,
+          error: 'This video is too big, the limit is 100 MB.',
         });
       }
 
@@ -6854,29 +6852,18 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           return res.status(400).json({
             success: false,
             code: 'INVALID_DURATION',
-            error: 'Could not verify video duration metadata.',
+            error: 'Could not read video length. Please choose another video.',
           });
         }
 
-        if (!effectivePro && dur > FREE_SPARK_MAX_SECONDS + 0.5) {
-          return res.status(400).json({
-            success: false,
-            code: 'SPARK_DURATION_LIMIT',
-            tryPro: true,
-            maxAllowedSeconds: FREE_SPARK_MAX_SECONDS,
-            proMaxSeconds: PRO_SPARK_MAX_SECONDS,
-            error: 'Free Sparks can be up to 60 seconds. Go Pro for 90.',
-          });
-        }
-
-        if (effectivePro && dur > PRO_SPARK_MAX_SECONDS + 0.5) {
+        if (dur > FREE_SPARK_MAX_SECONDS + 0.5) {
           return res.status(400).json({
             success: false,
             code: 'SPARK_DURATION_LIMIT',
             tryPro: false,
-            maxAllowedSeconds: PRO_SPARK_MAX_SECONDS,
+            maxAllowedSeconds: FREE_SPARK_MAX_SECONDS,
             proMaxSeconds: PRO_SPARK_MAX_SECONDS,
-            error: 'Pro Sparks can be up to 90 seconds. Please trim your video to 90 seconds or less.',
+            error: 'Sparks can be up to 30 seconds. Please trim your video to 30 seconds or less.',
           });
         }
       }
@@ -6885,7 +6872,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         success: true,
         allowed: true,
         maxAllowedSeconds: effectivePro ? PRO_SPARK_MAX_SECONDS : FREE_SPARK_MAX_SECONDS,
-        maxAllowedMB: 80,
+        maxAllowedMB: 100,
       });
     } catch {
       return res.status(500).json({
@@ -7037,6 +7024,34 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   //    with raw binary streaming, base64/chunked upload, immutable CDN headers, and HTTP 206 byte-range video streaming.
   // ============================================================================
   const resolveCloudflarePublicOrigin = (req: express.Request): string => {
+    const clientOriginHeader = String(req.headers['x-client-origin'] || '').trim().replace(/\/+$/, '');
+    if (
+      clientOriginHeader.startsWith('https://') &&
+      !/^https:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clientOriginHeader)
+    ) {
+      return clientOriginHeader;
+    }
+
+    const originHeader = String(req.headers.origin || '').trim().replace(/\/+$/, '');
+    if (
+      originHeader.startsWith('https://') &&
+      !/^https:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(originHeader)
+    ) {
+      return originHeader;
+    }
+
+    const refererHeader = String(req.headers.referer || '').trim();
+    if (refererHeader.startsWith('https://')) {
+      try {
+        const refOrigin = new URL(refererHeader).origin;
+        if (refOrigin.startsWith('https://') && !/^https:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(refOrigin)) {
+          return refOrigin;
+        }
+      } catch {
+        // ignore URL parse error
+      }
+    }
+
     const configured = (
       process.env.CLOUDFLARE_PUBLIC_BASE_URL ||
       process.env.VITE_CLOUDFLARE_PUBLIC_URL ||
@@ -7045,25 +7060,29 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     )
       .trim()
       .replace(/\/+$/, '');
-    if (configured && configured.startsWith('http')) {
-      return configured;
-    }
-
-    const originHeader = String(req.headers.origin || '').trim().replace(/\/+$/, '');
-    if (originHeader && originHeader.startsWith('https://')) {
-      return originHeader;
+    if (
+      configured &&
+      configured.startsWith('http') &&
+      !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(configured)
+    ) {
+      return configured.replace(/^http:\/\//i, 'https://');
     }
 
     const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000')
       .split(',')[0]
       .trim();
     const isLocal = /^localhost(:\d+)?$|^127\.0\.0\.1(:\d+)?$/i.test(rawHost);
-    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
-      .split(',')[0]
-      .trim()
-      .toLowerCase();
-    const protocol = !isLocal || forwardedProto === 'https' ? 'https' : 'http';
-    return `${protocol}://${rawHost}`;
+    if (!isLocal) {
+      return `https://${rawHost}`;
+    }
+
+    if (clientOriginHeader.startsWith('http')) {
+      return clientOriginHeader.replace(/^http:\/\//i, 'https://');
+    }
+    if (originHeader.startsWith('http')) {
+      return originHeader.replace(/^http:\/\//i, 'https://');
+    }
+    return `https://${rawHost}`;
   };
 
   const getExtensionForMime = (mime: string, fallbackName = ''): string => {
@@ -7416,7 +7435,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       });
 
       const publicOrigin = resolveCloudflarePublicOrigin(req);
-      const localEdgeUrl = `${publicOrigin}/api/cloudflare/media/${storedFileName}`;
+      const relativePath = `/api/cloudflare/media/${storedFileName}`;
+      const localEdgeUrl = `${publicOrigin}${relativePath}`;
       const finalSecureUrl = externalCf?.secureUrl || localEdgeUrl;
       const finalPublicId = externalCf?.publicId || uniqueId;
 
@@ -7424,6 +7444,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         success: true,
         provider: 'cloudflare',
         public_id: finalPublicId,
+        relative_path: externalCf?.secureUrl ? undefined : relativePath,
         secure_url: finalSecureUrl,
         url: finalSecureUrl,
         thumbnail_url: finalSecureUrl,
@@ -8200,46 +8221,89 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
       const nowIso = new Date().toISOString();
       const safeMediaSafety = postData.mediaSafety === 'borderline' ? 'borderline' : 'safe';
+      const resolvedMediaType: 'text' | 'image' | 'video' =
+        ['text', 'image', 'video'].includes(String(postData.type || postData.mediaType))
+          ? ((postData.type || postData.mediaType) as 'text' | 'image' | 'video')
+          : 'text';
+      const resolvedKind: 'post' | 'reel' | 'spark' =
+        postData.kind === 'reel' || postData.kind === 'spark' || postData.kind === 'post'
+          ? postData.kind
+          : resolvedMediaType === 'video'
+          ? 'reel'
+          : 'post';
+      const rawAuthorPhoto = String(postData.authorPhoto || postData.authorPhotoURL || '').trim();
+      const safeAuthorPhoto = rawAuthorPhoto.startsWith('https://')
+        ? sanitizeServerString(rawAuthorPhoto, 4096)
+        : `https://api.dicebear.com/7.x/shapes/svg?seed=${encodeURIComponent(caller.uid)}`;
+      const resolvedText = sanitizeServerString(postData.text ?? postData.content ?? postData.caption ?? '', 4000);
+      const rawMediaUrl = String(postData.mediaUrl || postData.videoUrl || postData.imageUrl || '').trim();
+      const safeMediaUrl = rawMediaUrl.startsWith('https://') ? sanitizeServerString(rawMediaUrl, 4096) : '';
+      const rawThumbUrl = String(postData.thumbUrl || postData.thumbnailUrl || '').trim();
+      const safeThumbUrl = rawThumbUrl.startsWith('https://')
+        ? sanitizeServerString(rawThumbUrl, 4096)
+        : resolvedMediaType === 'image'
+        ? safeMediaUrl
+        : '';
+      const resolvedDuration =
+        typeof postData.duration === 'number'
+          ? Math.max(0, Math.min(90.5, postData.duration))
+          : typeof postData.videoDurationSeconds === 'number'
+          ? Math.max(0, Math.min(90.5, postData.videoDurationSeconds))
+          : 0;
+      const resolvedCommentsOn =
+        typeof postData.commentsOn === 'boolean'
+          ? postData.commentsOn
+          : typeof postData.allowComments === 'boolean'
+          ? postData.allowComments
+          : true;
+
       const payload: Record<string, any> = {
         id: postId,
         authorId: isBotPost ? 'wavelink_support_bot' : caller.uid,
         ...(postData.authorEmail ? { authorEmail: sanitizeServerString(postData.authorEmail, 160) } : {}),
         authorName: sanitizeServerString(postData.authorName || 'WaveLink Member', 100),
         authorUsername: sanitizeServerString(postData.authorUsername || '', 60),
-        ...(postData.authorPhotoURL ? { authorPhotoURL: sanitizeServerString(postData.authorPhotoURL, 150000) } : {}),
-        content: sanitizeServerString(postData.content || '', 4000),
+        authorPhoto: safeAuthorPhoto,
+        authorPhotoURL: safeAuthorPhoto,
+        kind: resolvedKind,
+        type: resolvedMediaType,
+        mediaType: resolvedMediaType,
+        text: resolvedText,
+        content: resolvedText,
         ...(postData.caption ? { caption: sanitizeServerString(postData.caption, 4000) } : {}),
-        mediaType: ['text', 'image', 'video'].includes(String(postData.mediaType)) ? postData.mediaType : 'text',
+        ...(postData.textBgColor ? { textBgColor: sanitizeServerString(postData.textBgColor, 64) } : {}),
         mediaSafety: safeMediaSafety,
         moderationChecked: true,
         moderationCheckedAt: serverModVerdict.moderationCheckedAt || nowIso,
-        ...(postData.mediaUrl ? { mediaUrl: sanitizeServerString(postData.mediaUrl, 4096) } : {}),
-        ...(postData.imageUrl ? { imageUrl: sanitizeServerString(postData.imageUrl, 4096) } : {}),
-        ...(postData.thumbnailUrl ? { thumbnailUrl: sanitizeServerString(postData.thumbnailUrl, 4096) } : {}),
+        mediaUrl: safeMediaUrl,
+        thumbUrl: safeThumbUrl,
+        ...(safeMediaUrl && resolvedMediaType === 'image' ? { imageUrl: safeMediaUrl } : {}),
+        ...(safeThumbUrl ? { thumbnailUrl: safeThumbUrl } : {}),
         ...(Array.isArray(postData.imageUrls)
           ? {
               imageUrls: postData.imageUrls
-                .filter((u: unknown) => typeof u === 'string' && u.startsWith('http'))
+                .filter((u: unknown) => typeof u === 'string' && u.startsWith('https://'))
                 .slice(0, 10),
             }
           : {}),
-        ...(postData.videoUrl && !String(postData.videoUrl).startsWith('data:video/')
-          ? { videoUrl: sanitizeServerString(postData.videoUrl, 4096) }
-          : {}),
+        ...(safeMediaUrl && resolvedMediaType === 'video' ? { videoUrl: safeMediaUrl } : {}),
         ...(typeof postData.videoWidth === 'number' ? { videoWidth: postData.videoWidth } : {}),
         ...(typeof postData.videoHeight === 'number' ? { videoHeight: postData.videoHeight } : {}),
         ...(postData.aspectRatio ? { aspectRatio: sanitizeServerString(postData.aspectRatio, 16) } : {}),
-        ...(typeof postData.duration === 'number' ? { duration: Math.max(0, Math.min(90.5, postData.duration)) } : {}),
-        ...(typeof postData.videoDurationSeconds === 'number'
-          ? { videoDurationSeconds: Math.max(0, Math.min(90.5, postData.videoDurationSeconds)) }
-          : {}),
+        duration: resolvedDuration,
+        ...(resolvedDuration > 0 ? { videoDurationSeconds: resolvedDuration } : {}),
         ...(postData.countryCode ? { countryCode: sanitizeServerString(postData.countryCode, 12) } : {}),
         ...(postData.locationTag ? { locationTag: sanitizeServerString(postData.locationTag, 120) } : {}),
-        ...(typeof postData.allowComments === 'boolean' ? { allowComments: postData.allowComments } : {}),
+        commentsOn: resolvedCommentsOn,
+        allowComments: resolvedCommentsOn,
         ...(postData.songTitle ? { songTitle: sanitizeServerString(postData.songTitle, 160) } : {}),
         ...(postData.songArtist ? { songArtist: sanitizeServerString(postData.songArtist, 160) } : {}),
-        ...(postData.songAlbumArt ? { songAlbumArt: sanitizeServerString(postData.songAlbumArt, 2048) } : {}),
-        ...(postData.songPreviewUrl ? { songPreviewUrl: sanitizeServerString(postData.songPreviewUrl, 2048) } : {}),
+        ...(postData.songAlbumArt && String(postData.songAlbumArt).startsWith('https://')
+          ? { songAlbumArt: sanitizeServerString(postData.songAlbumArt, 2048) }
+          : {}),
+        ...(postData.songPreviewUrl && String(postData.songPreviewUrl).startsWith('https://')
+          ? { songPreviewUrl: sanitizeServerString(postData.songPreviewUrl, 2048) }
+          : {}),
         ...(typeof postData.songStartTime === 'number' ? { songStartTime: postData.songStartTime } : {}),
         ...(typeof postData.songVolume === 'number' ? { songVolume: postData.songVolume } : {}),
         ...(postData.soundtrack ? { soundtrack: postData.soundtrack } : {}),
@@ -8270,7 +8334,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         isBoosted: false,
         tipsTotalTZS: 0,
         tipsCount: 0,
-        createdAt: postData.createdAt || nowIso,
+        createdAt: typeof postData.createdAt === 'string' && postData.createdAt ? postData.createdAt : nowIso,
         updatedAt: nowIso
       };
 
@@ -8346,6 +8410,194 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     } catch (err: any) {
       console.error('[WaveLink Server Post Create Error]:', err?.message || err);
       return res.status(500).json({ error: err?.message || 'Failed to save post on server' });
+    }
+  });
+
+  app.post('/api/sparks/create', rateLimitUpload, async (req, res) => {
+    try {
+      const caller = await resolveServerUserPrivileges(req);
+      if (!caller.valid || !caller.uid) {
+        return res.status(401).json({ error: caller.error || 'Your session expired. Sign in again and tap Try again.' });
+      }
+
+      const sparkData = req.body?.spark;
+      if (!sparkData || typeof sparkData !== 'object') {
+        return res.status(400).json({ error: 'Invalid Spark payload' });
+      }
+
+      const combinedText = [sparkData.text, sparkData.caption, sparkData.legendaryTag]
+        .filter((v) => typeof v === 'string' && v.trim())
+        .join(' ');
+      if (combinedText) {
+        const modVerdict = await runServerTextModeration(combinedText, caller.uid, 'post', false);
+        if (!modVerdict.allowed) {
+          return res.status(modVerdict.rateLimited ? 429 : 422).json({
+            success: false,
+            flagged: modVerdict.flagged,
+            error: modVerdict.friendlyMessage || MODERATION_FRIENDLY_BLOCK_MESSAGE,
+          });
+        }
+      }
+
+      const sparkId = sanitizeServerString(
+        sparkData.id || `spark_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
+        160
+      );
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresAtIso =
+        typeof sparkData.expiresAt === 'string' && sparkData.expiresAt
+          ? sparkData.expiresAt
+          : new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+
+      const resolvedType: 'image' | 'video' | 'text' =
+        sparkData.type === 'video' || sparkData.mediaType === 'video'
+          ? 'video'
+          : sparkData.type === 'text' || sparkData.mediaType === 'text'
+          ? 'text'
+          : 'image';
+
+      const rawAuthorPhoto = String(sparkData.authorPhoto || sparkData.authorPhotoURL || '').trim();
+      const safeAuthorPhoto = rawAuthorPhoto.startsWith('https://')
+        ? sanitizeServerString(rawAuthorPhoto, 4096)
+        : `https://api.dicebear.com/7.x/shapes/svg?seed=${encodeURIComponent(caller.uid)}`;
+      const rawMediaUrl = String(sparkData.mediaUrl || '').trim();
+      const safeMediaUrl = rawMediaUrl.startsWith('https://') ? sanitizeServerString(rawMediaUrl, 4096) : '';
+      const rawThumbUrl = String(sparkData.thumbUrl || sparkData.thumbnailUrl || '').trim();
+      const safeThumbUrl = rawThumbUrl.startsWith('https://')
+        ? sanitizeServerString(rawThumbUrl, 4096)
+        : resolvedType === 'image'
+        ? safeMediaUrl
+        : '';
+      const resolvedText = sanitizeServerString(sparkData.text ?? sparkData.caption ?? '', 600);
+      const resolvedDuration =
+        typeof sparkData.duration === 'number'
+          ? Math.max(0, Math.min(30.5, sparkData.duration))
+          : typeof sparkData.videoDurationSeconds === 'number'
+          ? Math.max(0, Math.min(30.5, sparkData.videoDurationSeconds))
+          : 0;
+
+      const payload: Record<string, any> = {
+        id: sparkId,
+        batchId: sanitizeServerString(sparkData.batchId || `batch_${nowMs}`, 120),
+        slideIndex: typeof sparkData.slideIndex === 'number' ? sparkData.slideIndex : 0,
+        totalSlides: typeof sparkData.totalSlides === 'number' ? sparkData.totalSlides : 1,
+        authorId: caller.uid,
+        ...(sparkData.authorEmail ? { authorEmail: sanitizeServerString(sparkData.authorEmail, 160) } : {}),
+        authorName: sanitizeServerString(sparkData.authorName || 'WaveLink Member', 100),
+        authorUsername: sanitizeServerString(sparkData.authorUsername || '', 60),
+        authorPhoto: safeAuthorPhoto,
+        authorPhotoURL: safeAuthorPhoto,
+        kind: 'spark',
+        type: resolvedType,
+        mediaType: resolvedType,
+        text: resolvedText,
+        caption: resolvedText,
+        ...(sparkData.textBgColor ? { textBgColor: sanitizeServerString(sparkData.textBgColor, 64) } : {}),
+        legendaryTag: sanitizeServerString(sparkData.legendaryTag || '✨ Spark', 80),
+        mediaUrl: safeMediaUrl,
+        thumbUrl: safeThumbUrl,
+        ...(safeThumbUrl ? { thumbnailUrl: safeThumbUrl } : {}),
+        duration: resolvedDuration,
+        ...(resolvedDuration > 0 ? { videoDurationSeconds: resolvedDuration } : {}),
+        audience:
+          sparkData.audience === 'followers' || sparkData.audience === 'close_friends'
+            ? sparkData.audience
+            : 'public',
+        commentsOn: typeof sparkData.commentsOn === 'boolean' ? sparkData.commentsOn : true,
+        mediaSafety: sparkData.mediaSafety === 'borderline' ? 'borderline' : 'safe',
+        moderationChecked: true,
+        moderationCheckedAt: nowIso,
+        hasVideoChunks: false,
+        ...(sparkData.songTitle ? { songTitle: sanitizeServerString(sparkData.songTitle, 160) } : {}),
+        ...(sparkData.songArtist ? { songArtist: sanitizeServerString(sparkData.songArtist, 160) } : {}),
+        ...(sparkData.songAlbumArt && String(sparkData.songAlbumArt).startsWith('https://')
+          ? { songAlbumArt: sanitizeServerString(sparkData.songAlbumArt, 2048) }
+          : {}),
+        ...(sparkData.songPreviewUrl && String(sparkData.songPreviewUrl).startsWith('https://')
+          ? { songPreviewUrl: sanitizeServerString(sparkData.songPreviewUrl, 2048) }
+          : {}),
+        likes: [],
+        likesCount: 0,
+        likedUsers: [],
+        viewers: [],
+        viewersCount: 0,
+        viewerUsers: [],
+        createdAt: typeof sparkData.createdAt === 'string' && sparkData.createdAt ? sparkData.createdAt : nowIso,
+        expiresAt: expiresAtIso,
+      };
+
+      const adminDb = getServerFirestore();
+      let savedOnServer = false;
+      if (adminDb) {
+        try {
+          await adminDb.collection('sparks').doc(sparkId).set(payload, { merge: true });
+          savedOnServer = true;
+        } catch (adminErr) {
+          console.warn('[WaveLink Server Spark Admin SDK Fallback to REST]:', (adminErr as any)?.message || adminErr);
+        }
+      }
+
+      if (!savedOnServer) {
+        const authHeader = String(req.headers.authorization || '').trim();
+        const { projectId, firestoreDatabaseId: dbId } = getServerFirebaseConfig();
+        if (authHeader.startsWith('Bearer ') && projectId) {
+          const toFirestoreValue = (val: any): any => {
+            if (val === null || val === undefined) return { nullValue: null };
+            if (typeof val === 'boolean') return { booleanValue: val };
+            if (typeof val === 'number') {
+              return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+            }
+            if (typeof val === 'string') return { stringValue: val };
+            if (Array.isArray(val)) {
+              return { arrayValue: { values: val.map((item) => toFirestoreValue(item)) } };
+            }
+            if (typeof val === 'object') {
+              const fieldsObj: Record<string, any> = {};
+              for (const [k, v] of Object.entries(val)) {
+                if (v !== undefined) fieldsObj[k] = toFirestoreValue(v);
+              }
+              return { mapValue: { fields: fieldsObj } };
+            }
+            return { stringValue: String(val) };
+          };
+
+          const fields: Record<string, any> = {};
+          for (const [k, v] of Object.entries(payload)) {
+            if (v !== undefined) {
+              fields[k] = toFirestoreValue(v);
+            }
+          }
+
+          const restUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            projectId
+          )}/databases/${encodeURIComponent(dbId || '(default)')}/documents/sparks/${encodeURIComponent(sparkId)}`;
+
+          const restResp = await fetch(restUrl, {
+            method: 'PATCH',
+            headers: {
+              Authorization: authHeader,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ fields }),
+          });
+
+          if (!restResp.ok) {
+            const errText = await restResp.text().catch(() => '');
+            throw new Error(`Firestore REST Spark creation failed (${restResp.status}): ${errText}`);
+          }
+          savedOnServer = true;
+        }
+      }
+
+      if (!savedOnServer) {
+        return res.status(500).json({ error: 'Server database unavailable' });
+      }
+
+      return res.json({ success: true, sparkId, spark: payload });
+    } catch (err: any) {
+      console.error('[WaveLink Server Spark Create Error]:', err?.message || err);
+      return res.status(500).json({ error: err?.message || 'Failed to save Spark on server' });
     }
   });
 
@@ -8732,8 +8984,257 @@ Return JSON matching the schema:
   function isSafeHttpsOrRelativeUrl(url: string): boolean {
     if (!url) return true;
     const trimmed = url.trim();
-    if (/^data:/i.test(trimmed) || /^javascript:/i.test(trimmed)) return false;
+    if (/^data:/i.test(trimmed) || /^javascript:/i.test(trimmed) || /^blob:/i.test(trimmed)) return false;
     return /^https?:\/\//i.test(trimmed) || trimmed.startsWith('/');
+  }
+
+  function normalizeChallengeStatus(
+    rawStatus: string,
+    startMs: number,
+    endMs: number,
+    nowMs = Date.now()
+  ): 'upcoming' | 'open' | 'voting' | 'ended' | 'cancelled' {
+    const s = String(rawStatus || 'open').toLowerCase();
+    if (s === 'cancelled') return 'cancelled';
+    if (s === 'ended' || s === 'completed') return 'ended';
+    if (s === 'voting') {
+      return endMs > 0 && nowMs > endMs + 48 * 60 * 60 * 1000 ? 'ended' : 'voting';
+    }
+    if (startMs > nowMs + 60 * 1000) return 'upcoming';
+    if (endMs > 0 && nowMs >= endMs) return 'ended';
+    return 'open';
+  }
+
+  async function recordChallengeHostLog(
+    adminDb: FirebaseFirestore.Firestore,
+    challengeId: string,
+    log: {
+      actorId: string;
+      actorName: string;
+      action: string;
+      targetUid?: string;
+      targetName?: string;
+      entryId?: string;
+      reason?: string;
+      details: string;
+    }
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    try {
+      await adminDb
+        .collection('challenges')
+        .doc(challengeId)
+        .collection('hostLogs')
+        .add({
+          challengeId,
+          actorId: log.actorId,
+          actorName: log.actorName || 'Host',
+          action: log.action,
+          targetUid: log.targetUid || '',
+          targetName: log.targetName || '',
+          entryId: log.entryId || '',
+          reason: log.reason || '',
+          details: log.details,
+          createdAt: nowIso,
+        });
+    } catch {
+      // non-fatal log error
+    }
+  }
+
+  async function canSendChallengeNotification(
+    adminDb: FirebaseFirestore.Firestore,
+    recipientUid: string
+  ): Promise<boolean> {
+    if (!recipientUid) return false;
+    try {
+      const uSnap = await adminDb.collection('users').doc(recipientUid).get();
+      if (!uSnap.exists) return true;
+      const uData = uSnap.data() as Record<string, any>;
+      const settings = uData?.notificationSettings;
+      if (settings && typeof settings === 'object') {
+        if (settings.pauseAll === true || settings.challenges === false || settings.inApp === false) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
+  async function verifyVoterAccountAge24h(
+    adminDb: FirebaseFirestore.Firestore,
+    uid: string
+  ): Promise<{ allowed: boolean; ageHours: number }> {
+    const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    let createdMs = 0;
+
+    try {
+      if (getAdminApps().length > 0) {
+        const userRecord = await getAdminAuth(getAdminApp()).getUser(uid);
+        if (userRecord?.metadata?.creationTime) {
+          const parsed = new Date(userRecord.metadata.creationTime).getTime();
+          if (!Number.isNaN(parsed) && parsed > 0) {
+            createdMs = parsed;
+          }
+        }
+      }
+    } catch {
+      // fallback to Firestore user profile doc below
+    }
+
+    if (!createdMs) {
+      try {
+        const userSnap = await adminDb.collection('users').doc(uid).get();
+        if (userSnap.exists) {
+          const uData = userSnap.data() as Record<string, any>;
+          const rawCreated = uData?.createdAt || uData?.joinedAt;
+          if (rawCreated) {
+            const parsed =
+              typeof rawCreated?.toMillis === 'function'
+                ? rawCreated.toMillis()
+                : new Date(String(rawCreated)).getTime();
+            if (!Number.isNaN(parsed) && parsed > 0) {
+              createdMs = parsed;
+            }
+          }
+        }
+      } catch {
+        // ignore read error
+      }
+    }
+
+    // If account has no creation timestamp at all on legacy seeded profiles, check if createdMs is missing
+    if (!createdMs) {
+      return { allowed: true, ageHours: 48 };
+    }
+
+    const ageMs = Math.max(0, nowMs - createdMs);
+    return {
+      allowed: ageMs >= TWENTY_FOUR_HOURS_MS,
+      ageHours: Math.floor(ageMs / (60 * 60 * 1000)),
+    };
+  }
+
+  async function syncChallengeLifecycleIfNeeded(
+    adminDb: FirebaseFirestore.Firestore,
+    challengeRef: FirebaseFirestore.DocumentReference,
+    challengeData: Record<string, any>
+  ): Promise<Record<string, any>> {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const startMs = Number(
+      challengeData.startDateMs ||
+        (challengeData.startDate ? new Date(challengeData.startDate).getTime() : 0)
+    );
+    const endMs = Number(
+      challengeData.endDateMs ||
+        (challengeData.endDate || challengeData.deadline
+          ? new Date(challengeData.endDate || challengeData.deadline).getTime()
+          : 0)
+    );
+    const currentStatus = String(challengeData.status || 'open').toLowerCase();
+    const updates: Record<string, any> = {};
+
+    // 1. Move Upcoming -> Open at start time
+    if (currentStatus === 'upcoming' && startMs > 0 && nowMs >= startMs && (endMs === 0 || nowMs < endMs)) {
+      updates.status = 'open';
+      updates.updatedAt = nowIso;
+    }
+
+    // 2. Send 24-hour reminder once when < 24h left
+    const timeRemainingMs = endMs - nowMs;
+    if (
+      (currentStatus === 'open' || currentStatus === 'active') &&
+      endMs > 0 &&
+      timeRemainingMs > 0 &&
+      timeRemainingMs <= 24 * 60 * 60 * 1000 &&
+      !challengeData.reminder24hSent
+    ) {
+      updates.reminder24hSent = true;
+      updates.updatedAt = nowIso;
+      try {
+        const partSnap = await challengeRef.collection('participants').limit(40).get();
+        const title = String(challengeData.title || challengeData.theme || 'Challenge');
+        for (const pDoc of partSnap.docs) {
+          const pUid = pDoc.id;
+          if (await canSendChallengeNotification(adminDb, pUid)) {
+            await adminDb.collection('notifications').add({
+              recipientId: pUid,
+              actorId: challengeData.createdBy || 'system',
+              actorName: 'WaveLink Challenges',
+              type: 'challenge_reminder_24h',
+              title: `${title} ends in less than 24 hours!`,
+              body: `Final hours to submit your entry or get votes in ${challengeData.hashtag || title}.`,
+              entityId: challengeRef.id,
+              read: false,
+              createdAt: nowIso,
+            });
+          }
+        }
+      } catch {
+        // non-blocking reminder dispatch
+      }
+    }
+
+    // 3. Move Open/Active -> Ended (or Voting) at end time, and auto-pick suggestedWinner if mode === 'most_votes'
+    if ((currentStatus === 'open' || currentStatus === 'active') && endMs > 0 && nowMs >= endMs) {
+      const hasWinners = Array.isArray(challengeData.winners) && challengeData.winners.length > 0;
+      updates.status = hasWinners ? 'ended' : 'voting';
+      updates.updatedAt = nowIso;
+
+      if (
+        challengeData.winnerSelectionMode === 'most_votes' &&
+        !challengeData.suggestedWinner &&
+        !hasWinners
+      ) {
+        try {
+          const topSnap = await challengeRef
+            .collection('entries')
+            .orderBy('votesCount', 'desc')
+            .limit(10)
+            .get()
+            .catch(() => challengeRef.collection('entries').limit(10).get());
+          let bestEntry: Record<string, any> | null = null;
+          topSnap.forEach((d) => {
+            const data = d.data();
+            if (data.disqualified) return;
+            const score = Number(data.votesCount ?? data.likesCount ?? 0);
+            const bestScore = bestEntry ? Number(bestEntry.votesCount ?? bestEntry.likesCount ?? -1) : -1;
+            if (!bestEntry || score > bestScore) {
+              bestEntry = { id: d.id, ...data };
+            }
+          });
+          if (bestEntry) {
+            const b = bestEntry as Record<string, any>;
+            updates.suggestedWinner = {
+              uid: String(b.uid || ''),
+              displayName: String(b.authorName || 'Creator'),
+              username: String(b.authorUsername || ''),
+              photoURL: String(b.authorPhotoURL || ''),
+              placement: 1,
+              postId: String(b.postId || b.id || ''),
+              postThumbnailUrl: String(b.thumbnailUrl || b.imageUrl || ''),
+              postExcerpt: String(b.excerpt || ''),
+              votesTotal: Number(b.votesCount ?? b.likesCount ?? 0),
+              likesTotal: Number(b.likesCount || 0),
+              postCount: 1,
+              awardedAt: nowIso,
+            };
+          }
+        } catch {
+          // ignore auto-suggestion error
+        }
+      }
+    }
+
+    if (Object.keys(updates).length > 0) {
+      await challengeRef.set(updates, { merge: true }).catch(() => {});
+      return { ...challengeData, ...updates };
+    }
+    return challengeData;
   }
 
   // Admin / Sub-Admin: Create or update a Weekly Challenge
@@ -8754,42 +9255,81 @@ Return JSON matching the schema:
 
       const existingId = sanitizeServerString(req.body?.id || '', 120);
       const rawTitle = sanitizeServerString(req.body?.title || req.body?.theme || '', 120);
-      const description = sanitizeServerString(req.body?.description || '', 2000);
-      const rules = sanitizeServerString(req.body?.rules || '', 2000);
-      const rawHashtag = sanitizeServerString(req.body?.hashtag || '', 60).replace(/\s+/g, '');
-      const hashtag = rawHashtag ? (rawHashtag.startsWith('#') ? rawHashtag : `#${rawHashtag}`) : '';
+      const description = sanitizeServerString(req.body?.description || req.body?.rules || '', 2000);
+      const rules = sanitizeServerString(req.body?.rules || description, 2000);
+      const rawHashtag = sanitizeServerString(
+        req.body?.hashtag || `#${rawTitle.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24) || 'WaveChallenge'}`,
+        60
+      ).replace(/\s+/g, '');
+      const hashtag = rawHashtag ? (rawHashtag.startsWith('#') ? rawHashtag : `#${rawHashtag}`) : '#WaveChallenge';
       const rawType = sanitizeServerString(req.body?.type || 'any', 16).toLowerCase();
       const type: 'photo' | 'video' | 'text' | 'any' = ['photo', 'video', 'text', 'any'].includes(rawType)
         ? (rawType as 'photo' | 'video' | 'text' | 'any')
         : 'any';
       const coverImageUrl = sanitizeServerString(req.body?.coverImageUrl || '', 2048);
       const badgeId = sanitizeServerString(req.body?.badgeId || '', 80) || null;
-      const rawStatus = sanitizeServerString(req.body?.status || 'active', 20);
-      const status: 'active' | 'completed' = rawStatus === 'completed' ? 'completed' : 'active';
+
+      // Who can join: everyone | followers | pro
+      const rawWhoCanJoin = sanitizeServerString(req.body?.whoCanJoin || 'everyone', 20).toLowerCase();
+      const whoCanJoin: 'everyone' | 'followers' | 'pro' = ['everyone', 'followers', 'pro'].includes(rawWhoCanJoin)
+        ? (rawWhoCanJoin as 'everyone' | 'followers' | 'pro')
+        : 'everyone';
+
+      // Winner selection mode: host_pick | most_votes | random_draw
+      const rawWinnerMode = sanitizeServerString(req.body?.winnerSelectionMode || 'most_votes', 24).toLowerCase();
+      const winnerSelectionMode: 'host_pick' | 'most_votes' | 'random_draw' = [
+        'host_pick',
+        'most_votes',
+        'random_draw',
+      ].includes(rawWinnerMode)
+        ? (rawWinnerMode as 'host_pick' | 'most_votes' | 'random_draw')
+        : 'most_votes';
+
+      // Prize configuration (WavePoints amount and/or Badge)
+      const prizePoints = Math.max(0, Math.min(100000, Math.floor(Number(req.body?.prizePoints) || 0)));
+      const rawPrizeType = sanitizeServerString(req.body?.prizeType || '', 16).toLowerCase();
+      const prizeType: 'points' | 'badge' | 'both' =
+        rawPrizeType === 'points' || rawPrizeType === 'badge' || rawPrizeType === 'both'
+          ? (rawPrizeType as 'points' | 'badge' | 'both')
+          : prizePoints > 0 && badgeId
+          ? 'both'
+          : prizePoints > 0
+          ? 'points'
+          : 'badge';
+      const customPrizeLabel = sanitizeServerString(req.body?.prizeLabel || '', 140);
+      const prizeLabel =
+        customPrizeLabel ||
+        (prizePoints > 0 && badgeId
+          ? `${prizePoints.toLocaleString()} WavePoints + Winner Badge`
+          : prizePoints > 0
+          ? `${prizePoints.toLocaleString()} WavePoints`
+          : 'Challenge Champion Badge');
+
+      const notifyFollowers = Boolean(req.body?.notifyFollowers);
 
       const rawMaxEntries = req.body?.maxEntriesPerUser;
       const maxEntriesPerUser =
         rawMaxEntries === null || rawMaxEntries === undefined || rawMaxEntries === ''
-          ? null
-          : Math.max(1, Math.min(20, Math.floor(Number(rawMaxEntries) || 3)));
+          ? 1
+          : Math.max(1, Math.min(20, Math.floor(Number(rawMaxEntries) || 1)));
 
-      if (rawTitle.length < 2 || description.length < 4 || hashtag.length < 2) {
+      if (rawTitle.length < 2 || description.length < 4) {
         return res.status(400).json({
           success: false,
-          error: 'Please enter a challenge title, theme hashtag, and description.',
+          error: 'Please enter a challenge title and short rules.',
         });
       }
 
       if (coverImageUrl && !isSafeHttpsOrRelativeUrl(coverImageUrl)) {
         return res.status(400).json({
           success: false,
-          error: 'Cover image must be a valid HTTPS image URL (not an inline data URI).',
+          error: 'Cover image must be a valid HTTPS image link (never a data or blob link).',
         });
       }
 
       // Layer 1 + 2 safety check on challenge copy
       const modCheck = await runServerTextModeration(
-        `${rawTitle} ${hashtag} ${description} ${rules}`,
+        `${rawTitle} ${hashtag} ${description} ${rules} ${prizeLabel}`,
         caller.uid,
         'challenge',
         false
@@ -8804,10 +9344,11 @@ Return JSON matching the schema:
       const nowMs = Date.now();
       const startParsed = req.body?.startDate ? new Date(String(req.body.startDate)) : new Date(nowMs);
       const startMs = Number.isNaN(startParsed.getTime()) ? nowMs : startParsed.getTime();
-      const defaultEndMs = startMs + 7 * 24 * 60 * 60 * 1000; // Default 1 week
-      const endParsed = req.body?.endDate || req.body?.deadline
-        ? new Date(String(req.body.endDate || req.body.deadline))
-        : new Date(defaultEndMs);
+      const defaultEndMs = startMs + 7 * 24 * 60 * 60 * 1000;
+      const endParsed =
+        req.body?.endDate || req.body?.deadline
+          ? new Date(String(req.body.endDate || req.body.deadline))
+          : new Date(defaultEndMs);
       const endMs = Number.isNaN(endParsed.getTime()) ? defaultEndMs : endParsed.getTime();
 
       if (endMs <= startMs) {
@@ -8817,6 +9358,13 @@ Return JSON matching the schema:
         });
       }
 
+      const rawStatus = sanitizeServerString(req.body?.status || '', 24).toLowerCase();
+      let status: 'upcoming' | 'open' | 'voting' | 'ended' | 'cancelled' | 'active' | 'completed' =
+        normalizeChallengeStatus(rawStatus || 'open', startMs, endMs, nowMs);
+      if (rawStatus === 'voting') status = 'voting';
+      if (rawStatus === 'ended' || rawStatus === 'completed') status = 'ended';
+      if (rawStatus === 'cancelled') status = 'cancelled';
+
       const startIso = new Date(startMs).toISOString();
       const endIso = new Date(endMs).toISOString();
       const nowIso = new Date(nowMs).toISOString();
@@ -8825,6 +9373,7 @@ Return JSON matching the schema:
       const docRef = adminDb.collection('challenges').doc(challengeId);
       const prevSnap = existingId ? await docRef.get() : null;
       const prevData = prevSnap?.exists ? (prevSnap.data() as Record<string, any>) : null;
+      const actorName = caller.email ? caller.email.split('@')[0] : 'WaveLink Host';
 
       const payload: Record<string, any> = {
         id: challengeId,
@@ -8838,41 +9387,345 @@ Return JSON matching the schema:
         type,
         coverImageUrl: coverImageUrl || '',
         startDate: startIso,
+        startDateMs: startMs,
         endDate: endIso,
         endDateMs: endMs,
         deadline: endIso,
+        maxEntriesPerUser,
+        whoCanJoin,
+        winnerSelectionMode,
+        prizeType,
+        prizePoints,
+        prizeLabel,
         badgeId,
+        notifyFollowers,
         status,
         participantsCount: Number(prevData?.participantsCount || 0),
         entriesCount: Number(prevData?.entriesCount || 0),
+        votesCount: Number(prevData?.votesCount || 0),
+        joinsByDay: prevData?.joinsByDay && typeof prevData.joinsByDay === 'object' ? prevData.joinsByDay : {},
+        redrawUsed: Boolean(prevData?.redrawUsed),
+        reminder24hSent: Boolean(prevData?.reminder24hSent),
         winners: Array.isArray(prevData?.winners) ? prevData.winners : [],
         createdBy: prevData?.createdBy || caller.uid,
-        createdByName: prevData?.createdByName || (caller.email ? caller.email.split('@')[0] : 'WaveLink Admin'),
+        createdByName: prevData?.createdByName || actorName,
         createdAt: prevData?.createdAt || nowIso,
         updatedAt: nowIso,
       };
-      if (maxEntriesPerUser !== null) {
-        payload.maxEntriesPerUser = maxEntriesPerUser;
-      }
 
       await docRef.set(payload, { merge: true });
+
+      await recordChallengeHostLog(adminDb, challengeId, {
+        actorId: caller.uid,
+        actorName,
+        action: existingId ? 'challenge_updated' : 'challenge_created',
+        details: `${existingId ? 'Updated' : 'Created'} challenge "${rawTitle}" (${hashtag}) • Prize: ${prizeLabel} • Winner mode: ${winnerSelectionMode}`,
+      });
 
       await adminDb.collection('adminAuditLogs').add({
         actorId: caller.uid,
         actorEmail: caller.email || '',
-        actorName: caller.email ? caller.email.split('@')[0] : 'Admin',
+        actorName,
         actorRole: caller.isSuperAdmin ? 'admin' : 'subadmin',
-        action: 'challenge_created',
+        action: existingId ? 'challenge_updated' : 'challenge_created',
         targetType: 'challenge',
         targetId: challengeId,
         details: `${existingId ? 'Updated' : 'Created'} challenge "${rawTitle}" (${hashtag})`,
         createdAt: nowIso,
       }).catch(() => {});
 
+      // Notify followers on new challenge creation if toggled on (bounded read limit(30))
+      if (!existingId && notifyFollowers) {
+        try {
+          const followersSnap = await adminDb
+            .collection('follows')
+            .where('followingId', '==', caller.uid)
+            .limit(30)
+            .get();
+          for (const fDoc of followersSnap.docs) {
+            const followerId = String(fDoc.data()?.followerId || '');
+            if (followerId && followerId !== caller.uid && (await canSendChallengeNotification(adminDb, followerId))) {
+              await adminDb.collection('notifications').add({
+                recipientId: followerId,
+                actorId: caller.uid,
+                actorName,
+                type: 'challenge_new',
+                title: `New Challenge: ${rawTitle}`,
+                body: `Join ${hashtag} to win ${prizeLabel}!`,
+                entityId: challengeId,
+                read: false,
+                createdAt: nowIso,
+              });
+            }
+          }
+        } catch {
+          // non-blocking follower notification
+        }
+      }
+
       return res.json({ success: true, challenge: payload });
     } catch (err: any) {
       console.error('[WaveLink Challenge Save Error]:', err?.message || err);
       return res.status(500).json({ success: false, error: 'Failed to save challenge.' });
+    }
+  });
+
+  // User: Join a challenge before or while posting an entry ("Join" -> "Post your entry" -> "You entered")
+  app.post('/api/challenges/:challengeId/join', rateLimitAuth, async (req, res) => {
+    try {
+      const authUser = await verifyStrictFirebaseIdToken(req);
+      if (!authUser.valid || !authUser.uid) {
+        return res.status(401).json({ success: false, error: 'Please sign in to join this challenge.' });
+      }
+
+      const adminDb = getServerFirestore();
+      if (!adminDb) {
+        return res.status(503).json({ success: false, error: 'Database is temporarily unavailable.' });
+      }
+
+      const challengeId = sanitizeServerString(req.params.challengeId || '', 160);
+      if (!challengeId) {
+        return res.status(400).json({ success: false, error: 'Challenge ID is required.' });
+      }
+
+      const challengeRef = adminDb.collection('challenges').doc(challengeId);
+      const challengeSnap = await challengeRef.get();
+      if (!challengeSnap.exists) {
+        return res.status(404).json({ success: false, error: 'Challenge not found.' });
+      }
+
+      const challengeData = await syncChallengeLifecycleIfNeeded(
+        adminDb,
+        challengeRef,
+        challengeSnap.data() as Record<string, any>
+      );
+
+      const status = String(challengeData.status || 'open').toLowerCase();
+      const endMs = Number(
+        challengeData.endDateMs ||
+          new Date(challengeData.endDate || challengeData.deadline || 0).getTime()
+      );
+      if (status === 'ended' || status === 'completed' || status === 'cancelled' || (endMs > 0 && Date.now() > endMs)) {
+        return res.status(400).json({
+          success: false,
+          error: 'This challenge is closed for new joins.',
+        });
+      }
+      if (status === 'upcoming') {
+        return res.status(400).json({
+          success: false,
+          error: 'This challenge has not opened yet. Check the countdown!',
+        });
+      }
+
+      // Check whoCanJoin eligibility: everyone | followers | pro
+      const whoCanJoin = String(challengeData.whoCanJoin || 'everyone').toLowerCase();
+      const userSnap = await adminDb.collection('users').doc(authUser.uid).get();
+      const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : {};
+
+      if (whoCanJoin === 'pro') {
+        const isPro =
+          Boolean(userData?.isPro) ||
+          Boolean(userData?.isVerified) ||
+          String(userData?.subscriptionTier || '').toLowerCase() === 'pro' ||
+          String(userData?.role || '').toLowerCase() === 'admin';
+        if (!isPro) {
+          return res.status(403).json({
+            success: false,
+            error: 'This challenge is open to WaveLink Pro creators only.',
+          });
+        }
+      } else if (whoCanJoin === 'followers' && challengeData.createdBy && challengeData.createdBy !== authUser.uid) {
+        const followSnap = await adminDb
+          .collection('follows')
+          .where('followerId', '==', authUser.uid)
+          .where('followingId', '==', challengeData.createdBy)
+          .limit(1)
+          .get();
+        if (followSnap.empty) {
+          return res.status(403).json({
+            success: false,
+            error: `Follow ${challengeData.createdByName || 'the host'} first to join this challenge.`,
+          });
+        }
+      }
+
+      const participantRef = challengeRef.collection('participants').doc(authUser.uid);
+      const participantSnap = await participantRef.get();
+      const nowIso = new Date().toISOString();
+      const todayKey = nowIso.slice(0, 10);
+
+      if (participantSnap.exists) {
+        return res.json({
+          success: true,
+          alreadyJoined: true,
+          participant: participantSnap.data(),
+        });
+      }
+
+      const displayName = sanitizeServerString(
+        req.body?.displayName ||
+          userData?.displayName ||
+          (authUser.email ? authUser.email.split('@')[0] : 'Creator'),
+        100
+      );
+      const username = sanitizeServerString(req.body?.username || userData?.username || '', 60);
+      const rawPhoto = sanitizeServerString(req.body?.photoURL || userData?.photoURL || '', 2048);
+      const photoURL = isSafeHttpsOrRelativeUrl(rawPhoto) ? rawPhoto : '';
+
+      const participantDoc = {
+        uid: authUser.uid,
+        challengeId,
+        displayName,
+        username,
+        photoURL,
+        postCount: 0,
+        likesTotal: 0,
+        votesTotal: 0,
+        joinedAt: nowIso,
+        lastPostAt: nowIso,
+        disqualified: false,
+        suspiciousSpike: false,
+        spikeReasons: [],
+        updatedAt: nowIso,
+      };
+
+      const prevJoinsByDay =
+        challengeData.joinsByDay && typeof challengeData.joinsByDay === 'object'
+          ? { ...challengeData.joinsByDay }
+          : {};
+      prevJoinsByDay[todayKey] = Number(prevJoinsByDay[todayKey] || 0) + 1;
+
+      const batch = adminDb.batch();
+      batch.set(participantRef, participantDoc, { merge: true });
+      batch.set(
+        challengeRef,
+        {
+          participantsCount: Number(challengeData.participantsCount || 0) + 1,
+          joinsByDay: prevJoinsByDay,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+      await batch.commit();
+
+      // Send "You joined" confirmation notification (respecting user notification settings)
+      if (await canSendChallengeNotification(adminDb, authUser.uid)) {
+        const challengeTitle = String(challengeData.title || challengeData.theme || 'Challenge');
+        await adminDb.collection('notifications').add({
+          recipientId: authUser.uid,
+          actorId: challengeData.createdBy || authUser.uid,
+          actorName: 'WaveLink Challenges',
+          type: 'challenge_joined',
+          title: `You joined ${challengeTitle}!`,
+          body: `Post your entry with ${challengeData.hashtag || '#WaveChallenge'} before the deadline to compete for ${challengeData.prizeLabel || 'the prize'}.`,
+          entityId: challengeId,
+          read: false,
+          createdAt: nowIso,
+        }).catch(() => {});
+      }
+
+      return res.json({
+        success: true,
+        alreadyJoined: false,
+        participant: participantDoc,
+      });
+    } catch (err: any) {
+      console.error('[WaveLink Challenge Join Error]:', err?.message || err);
+      return res.status(500).json({ success: false, error: 'Could not join challenge. Please try again.' });
+    }
+  });
+
+  // Public / Signed-in: Get paginated entries for a challenge + viewer's join/vote state (low reads with limit(12))
+  app.get('/api/challenges/:challengeId/entries', async (req, res) => {
+    try {
+      const adminDb = getServerFirestore();
+      if (!adminDb) {
+        return res.status(503).json({ success: false, error: 'Database is temporarily unavailable.' });
+      }
+
+      const challengeId = sanitizeServerString(req.params.challengeId || '', 160);
+      const pageSize = Math.max(1, Math.min(24, Number(req.query.limit) || 12));
+      const offset = Math.max(0, Math.floor(Number(req.query.offset) || 0));
+      const sortBy = req.query.sortBy === 'newest' ? 'createdAt' : 'votesCount';
+
+      const challengeRef = adminDb.collection('challenges').doc(challengeId);
+      const challengeSnap = await challengeRef.get();
+      if (!challengeSnap.exists) {
+        return res.status(404).json({ success: false, error: 'Challenge not found.' });
+      }
+
+      const syncedChallenge = await syncChallengeLifecycleIfNeeded(
+        adminDb,
+        challengeRef,
+        challengeSnap.data() as Record<string, any>
+      );
+
+      const entriesCol = challengeRef.collection('entries');
+      const snap = await entriesCol
+        .orderBy(sortBy, 'desc')
+        .offset(offset)
+        .limit(pageSize + 1)
+        .get()
+        .catch(() => entriesCol.limit(pageSize + 1).get());
+
+      const allDocs: Record<string, any>[] = [];
+      snap.forEach((d) => {
+        const data = d.data();
+        if (!data.disqualified) {
+          allDocs.push({
+            id: d.id,
+            ...data,
+            votesCount: Number(data.votesCount ?? data.likesCount ?? 0),
+          });
+        }
+      });
+
+      if (sortBy === 'votesCount') {
+        allDocs.sort((a, b) => Number(b.votesCount || 0) - Number(a.votesCount || 0));
+      } else {
+        allDocs.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      }
+
+      const hasMore = allDocs.length > pageSize;
+      const entries = hasMore ? allDocs.slice(0, pageSize) : allDocs;
+
+      // Optional: if user is signed in, check their participant doc and which of these entries they voted on
+      let myParticipant: Record<string, any> | null = null;
+      const myVotedEntryIds: string[] = [];
+      const authHeader = String(req.headers.authorization || '');
+      if (authHeader.startsWith('Bearer ')) {
+        const authUser = await verifyStrictFirebaseIdToken(req);
+        if (authUser.valid && authUser.uid) {
+          const [pSnap, ...voteSnaps] = await Promise.all([
+            challengeRef.collection('participants').doc(authUser.uid).get(),
+            ...entries.map((e) =>
+              entriesCol.doc(String(e.id || e.postId)).collection('votes').doc(authUser.uid).get()
+            ),
+          ]);
+          if (pSnap.exists) {
+            myParticipant = pSnap.data() as Record<string, any>;
+          }
+          voteSnaps.forEach((vSnap, idx) => {
+            if (vSnap.exists && entries[idx]) {
+              myVotedEntryIds.push(String(entries[idx].id || entries[idx].postId));
+            }
+          });
+        }
+      }
+
+      return res.json({
+        success: true,
+        challenge: syncedChallenge,
+        entries,
+        hasMore,
+        nextOffset: offset + entries.length,
+        myParticipant,
+        myVotedEntryIds,
+      });
+    } catch (err: any) {
+      console.error('[WaveLink Challenge Entries Fetch Error]:', err?.message || err);
+      return res.status(500).json({ success: false, error: 'Failed to load challenge entries.' });
     }
   });
 
@@ -8925,17 +9778,25 @@ Return JSON matching the schema:
       if (!challengeSnap.exists) {
         return res.status(404).json({ success: false, error: 'Challenge not found.' });
       }
-      const challengeData = challengeSnap.data() as Record<string, any>;
+      const challengeData = await syncChallengeLifecycleIfNeeded(
+        adminDb,
+        challengeRef,
+        challengeSnap.data() as Record<string, any>
+      );
 
-      // Enforce active status and endDate deadline
+      // Enforce open/active status and endDate deadline
       const endMs = Number(
         challengeData.endDateMs ||
-        new Date(challengeData.endDate || challengeData.deadline || 0).getTime()
+          new Date(challengeData.endDate || challengeData.deadline || 0).getTime()
       );
-      if (challengeData.status !== 'active' || (endMs > 0 && Date.now() > endMs)) {
+      const normStatus = String(challengeData.status || 'open').toLowerCase();
+      if (
+        (normStatus !== 'active' && normStatus !== 'open') ||
+        (endMs > 0 && Date.now() > endMs)
+      ) {
         return res.status(400).json({
           success: false,
-          error: 'This challenge has already ended. Entries are now closed.',
+          error: 'This challenge is closed for new entries.',
         });
       }
 
@@ -8944,19 +9805,19 @@ Return JSON matching the schema:
       if (reqType === 'photo' && mediaType !== 'image') {
         return res.status(400).json({
           success: false,
-          error: 'This challenge requires a photo post.',
+          error: 'This challenge requires a photo entry.',
         });
       }
       if (reqType === 'video' && mediaType !== 'video') {
         return res.status(400).json({
           success: false,
-          error: 'This challenge requires a video post.',
+          error: 'This challenge requires a video entry.',
         });
       }
       if (reqType === 'text' && mediaType !== 'none') {
         return res.status(400).json({
           success: false,
-          error: 'This challenge accepts text-only posts.',
+          error: 'This challenge accepts text-only entries.',
         });
       }
 
@@ -8995,16 +9856,28 @@ Return JSON matching the schema:
       const prevParticipant = participantSnap.exists
         ? (participantSnap.data() as Record<string, any>)
         : null;
+      if (prevParticipant?.disqualified) {
+        return res.status(403).json({
+          success: false,
+          error: 'You have been disqualified from this challenge.',
+        });
+      }
+
       const prevPostCount = Number(prevParticipant?.postCount || 0);
-      const maxEntries = Number(challengeData.maxEntriesPerUser || 0);
+      const maxEntries = Number(challengeData.maxEntriesPerUser || 1);
       if (maxEntries > 0 && prevPostCount >= maxEntries) {
         return res.status(400).json({
           success: false,
-          error: `Entry limit reached: you can submit up to ${maxEntries} ${maxEntries === 1 ? 'post' : 'posts'} to this challenge.`,
+          error: `Entry limit reached: you can submit up to ${maxEntries} ${maxEntries === 1 ? 'entry' : 'entries'} in this challenge.`,
         });
       }
 
       const nowIso = new Date().toISOString();
+      const todayKey = nowIso.slice(0, 10);
+      const safeThumb = isSafeHttpsOrRelativeUrl(thumbnailUrl) ? thumbnailUrl : '';
+      const safeImage = isSafeHttpsOrRelativeUrl(imageUrl) ? imageUrl : '';
+      const safeAvatar = isSafeHttpsOrRelativeUrl(authorPhotoURL) ? authorPhotoURL : '';
+
       const entryDoc = {
         id: postId,
         postId,
@@ -9012,13 +9885,16 @@ Return JSON matching the schema:
         uid: authUser.uid,
         authorName,
         authorUsername,
-        authorPhotoURL: isSafeHttpsOrRelativeUrl(authorPhotoURL) ? authorPhotoURL : '',
+        authorPhotoURL: safeAvatar,
         mediaType,
-        thumbnailUrl: isSafeHttpsOrRelativeUrl(thumbnailUrl) ? thumbnailUrl : '',
-        imageUrl: isSafeHttpsOrRelativeUrl(imageUrl) ? imageUrl : '',
+        thumbnailUrl: safeThumb,
+        imageUrl: safeImage,
         excerpt: content.slice(0, 240),
         likesCount: 0,
+        votesCount: 0,
         countedLikerIds: [],
+        disqualified: false,
+        reportsCount: 0,
         moderationChecked: true,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -9030,14 +9906,28 @@ Return JSON matching the schema:
         challengeId,
         displayName: authorName,
         username: authorUsername,
-        photoURL: isSafeHttpsOrRelativeUrl(authorPhotoURL) ? authorPhotoURL : '',
+        photoURL: safeAvatar,
         postCount: prevPostCount + 1,
         likesTotal: Number(prevParticipant?.likesTotal || 0),
+        votesTotal: Number(prevParticipant?.votesTotal || 0),
+        joinedAt: prevParticipant?.joinedAt || nowIso,
         lastPostAt: nowIso,
+        latestEntryId: postId,
+        latestEntryThumb: safeThumb || safeImage || '',
+        latestEntryExcerpt: content.slice(0, 140),
+        disqualified: false,
         suspiciousSpike: Boolean(prevParticipant?.suspiciousSpike),
         spikeReasons: Array.isArray(prevParticipant?.spikeReasons) ? prevParticipant.spikeReasons : [],
         updatedAt: nowIso,
       };
+
+      const prevJoinsByDay =
+        challengeData.joinsByDay && typeof challengeData.joinsByDay === 'object'
+          ? { ...challengeData.joinsByDay }
+          : {};
+      if (isNewParticipant) {
+        prevJoinsByDay[todayKey] = Number(prevJoinsByDay[todayKey] || 0) + 1;
+      }
 
       const batch = adminDb.batch();
       batch.set(entryRef, entryDoc);
@@ -9047,6 +9937,7 @@ Return JSON matching the schema:
         {
           entriesCount: Number(challengeData.entriesCount || 0) + 1,
           participantsCount: Number(challengeData.participantsCount || 0) + (isNewParticipant ? 1 : 0),
+          joinsByDay: prevJoinsByDay,
           updatedAt: nowIso,
         },
         { merge: true }
@@ -9062,6 +9953,21 @@ Return JSON matching the schema:
         );
       }
       await batch.commit();
+
+      if (isNewParticipant && (await canSendChallengeNotification(adminDb, authUser.uid))) {
+        const challengeTitle = String(challengeData.title || challengeData.theme || 'Challenge');
+        await adminDb.collection('notifications').add({
+          recipientId: authUser.uid,
+          actorId: challengeData.createdBy || authUser.uid,
+          actorName: 'WaveLink Challenges',
+          type: 'challenge_joined',
+          title: `You entered ${challengeTitle}!`,
+          body: `Your entry is live in ${challengeData.hashtag || challengeTitle}. Share it to collect votes!`,
+          entityId: challengeId,
+          read: false,
+          createdAt: nowIso,
+        }).catch(() => {});
+      }
 
       // Update user's aggregate challengeStats on /users/{uid} (non-blocking)
       try {
@@ -9107,6 +10013,550 @@ Return JSON matching the schema:
     } catch (err: any) {
       console.error('[WaveLink Challenge Enter Error]:', err?.message || err);
       return res.status(500).json({ success: false, error: 'Failed to submit challenge entry.' });
+    }
+  });
+
+  // Server-Authoritative Vote on a Challenge Entry:
+  // - 1 vote per person per entry
+  // - No voting for your own entry
+  // - Only signed-in users with an account older than 24 hours can vote
+  // - Votes counted on the server inside a Firestore transaction (never trusting client totals)
+  app.post('/api/challenges/:challengeId/vote', rateLimitAuth, async (req, res) => {
+    try {
+      const authUser = await verifyStrictFirebaseIdToken(req);
+      if (!authUser.valid || !authUser.uid) {
+        return res.status(401).json({
+          success: false,
+          error: 'Please sign in to vote on challenge entries.',
+        });
+      }
+
+      const adminDb = getServerFirestore();
+      if (!adminDb) {
+        return res.status(503).json({ success: false, error: 'Database is temporarily unavailable.' });
+      }
+
+      const challengeId = sanitizeServerString(req.params.challengeId || '', 160);
+      const entryId = sanitizeServerString(req.body?.entryId || req.body?.postId || '', 160);
+      if (!challengeId || !entryId) {
+        return res.status(400).json({ success: false, error: 'Challenge ID and Entry ID are required.' });
+      }
+
+      // Fairness Rule: Account must be at least 24 hours old to vote
+      const ageCheck = await verifyVoterAccountAge24h(adminDb, authUser.uid);
+      if (!ageCheck.allowed) {
+        return res.status(403).json({
+          success: false,
+          error: 'To keep voting fair, your WaveLink account must be at least 24 hours old before you can vote.',
+        });
+      }
+
+      const challengeRef = adminDb.collection('challenges').doc(challengeId);
+      const entryRef = challengeRef.collection('entries').doc(entryId);
+      const voteRef = entryRef.collection('votes').doc(authUser.uid);
+
+      const nowIso = new Date().toISOString();
+      let entryOwnerUid = '';
+      let entryAuthorName = '';
+      let challengeTitle = 'Challenge';
+      let nextEntryVotes = 0;
+
+      try {
+        await adminDb.runTransaction(async (tx) => {
+          const [cSnap, eSnap, vSnap] = await Promise.all([
+            tx.get(challengeRef),
+            tx.get(entryRef),
+            tx.get(voteRef),
+          ]);
+
+          if (!cSnap.exists) {
+            throw new Error('CHALLENGE_NOT_FOUND');
+          }
+          if (!eSnap.exists) {
+            throw new Error('ENTRY_NOT_FOUND');
+          }
+
+          const cData = cSnap.data() as Record<string, any>;
+          const eData = eSnap.data() as Record<string, any>;
+          challengeTitle = String(cData.title || cData.theme || 'Challenge');
+
+          const cStatus = String(cData.status || 'open').toLowerCase();
+          if (cStatus === 'ended' || cStatus === 'completed' || cStatus === 'cancelled' || cStatus === 'upcoming') {
+            throw new Error('VOTING_CLOSED');
+          }
+
+          if (eData.disqualified) {
+            throw new Error('ENTRY_DISQUALIFIED');
+          }
+
+          entryOwnerUid = String(eData.uid || '');
+          entryAuthorName = String(eData.authorName || 'Creator');
+
+          // Fairness Rule: No voting for your own entry
+          if (!entryOwnerUid || entryOwnerUid === authUser.uid) {
+            throw new Error('SELF_VOTE_FORBIDDEN');
+          }
+
+          // Fairness Rule: One vote per person per entry
+          if (vSnap.exists) {
+            throw new Error('ALREADY_VOTED');
+          }
+
+          const participantRef = challengeRef.collection('participants').doc(entryOwnerUid);
+          const pSnap = await tx.get(participantRef);
+          const pData = pSnap.exists ? (pSnap.data() as Record<string, any>) : {};
+
+          const currentEntryVotes = Number(eData.votesCount ?? eData.likesCount ?? 0);
+          nextEntryVotes = currentEntryVotes + 1;
+          const nextParticipantVotes = Number(pData.votesTotal ?? pData.likesTotal ?? 0) + 1;
+          const nextChallengeVotes = Number(cData.votesCount || 0) + 1;
+
+          tx.set(voteRef, {
+            voterUid: authUser.uid,
+            entryId,
+            challengeId,
+            entryOwnerUid,
+            createdAt: nowIso,
+          });
+
+          tx.set(
+            entryRef,
+            {
+              votesCount: nextEntryVotes,
+              likesCount: Math.max(Number(eData.likesCount || 0), nextEntryVotes),
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+
+          tx.set(
+            participantRef,
+            {
+              uid: entryOwnerUid,
+              challengeId,
+              votesTotal: nextParticipantVotes,
+              likesTotal: Math.max(Number(pData.likesTotal || 0), nextParticipantVotes),
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+
+          tx.set(
+            challengeRef,
+            {
+              votesCount: nextChallengeVotes,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+        });
+      } catch (txErr: any) {
+        const code = String(txErr?.message || '');
+        if (code === 'SELF_VOTE_FORBIDDEN') {
+          return res.status(400).json({
+            success: false,
+            error: 'You cannot vote for your own entry.',
+          });
+        }
+        if (code === 'ALREADY_VOTED') {
+          return res.status(400).json({
+            success: false,
+            error: 'You have already voted for this entry (1 vote per person).',
+          });
+        }
+        if (code === 'VOTING_CLOSED') {
+          return res.status(400).json({
+            success: false,
+            error: 'Voting is closed for this challenge.',
+          });
+        }
+        if (code === 'ENTRY_DISQUALIFIED') {
+          return res.status(400).json({
+            success: false,
+            error: 'This entry is no longer eligible for voting.',
+          });
+        }
+        throw txErr;
+      }
+
+      // Grouped "Someone voted on your entry" notification (updates existing unread notification for this entry so it never spams)
+      if (entryOwnerUid && entryOwnerUid !== authUser.uid && (await canSendChallengeNotification(adminDb, entryOwnerUid))) {
+        try {
+          const groupedNotifId = `chvote_${challengeId}_${entryId}`;
+          const notifRef = adminDb.collection('notifications').doc(groupedNotifId);
+          await notifRef.set(
+            {
+              recipientId: entryOwnerUid,
+              actorId: authUser.uid,
+              actorName: authUser.email ? authUser.email.split('@')[0] : 'Someone',
+              type: 'challenge_vote',
+              title: nextEntryVotes > 1
+                ? `Your entry in ${challengeTitle} now has ${nextEntryVotes} votes!`
+                : `Someone voted on your entry in ${challengeTitle}!`,
+              body: `Keep sharing your entry with friends to climb the leaderboard.`,
+              entityId: challengeId,
+              entryId,
+              votesCount: nextEntryVotes,
+              read: false,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+        } catch {
+          // non-blocking notification
+        }
+      }
+
+      return res.json({
+        success: true,
+        entryId,
+        votesCount: nextEntryVotes,
+        authorName: entryAuthorName,
+      });
+    } catch (err: any) {
+      console.error('[WaveLink Challenge Vote Error]:', err?.message || err);
+      return res.status(500).json({ success: false, error: 'Could not record your vote. Please try again.' });
+    }
+  });
+
+  // User: Report a challenge entry (anti-cheating / rule violation)
+  app.post('/api/challenges/:challengeId/entries/:entryId/report', rateLimitAuth, async (req, res) => {
+    try {
+      const authUser = await verifyStrictFirebaseIdToken(req);
+      if (!authUser.valid || !authUser.uid) {
+        return res.status(401).json({ success: false, error: 'Please sign in to report an entry.' });
+      }
+      const adminDb = getServerFirestore();
+      if (!adminDb) {
+        return res.status(503).json({ success: false, error: 'Database is temporarily unavailable.' });
+      }
+
+      const challengeId = sanitizeServerString(req.params.challengeId || '', 160);
+      const entryId = sanitizeServerString(req.params.entryId || '', 160);
+      const reason = sanitizeServerString(req.body?.reason || 'Rule violation', 300);
+
+      if (!challengeId || !entryId || reason.length < 3) {
+        return res.status(400).json({ success: false, error: 'Please select or enter a reason for the report.' });
+      }
+
+      const challengeRef = adminDb.collection('challenges').doc(challengeId);
+      const entryRef = challengeRef.collection('entries').doc(entryId);
+      const reportRef = entryRef.collection('reports').doc(authUser.uid);
+
+      const [eSnap, rSnap] = await Promise.all([entryRef.get(), reportRef.get()]);
+      if (!eSnap.exists) {
+        return res.status(404).json({ success: false, error: 'Entry not found.' });
+      }
+      if (rSnap.exists) {
+        return res.json({ success: true, alreadyReported: true });
+      }
+
+      const nowIso = new Date().toISOString();
+      const eData = eSnap.data() as Record<string, any>;
+      const nextReports = Number(eData.reportsCount || 0) + 1;
+
+      const batch = adminDb.batch();
+      batch.set(reportRef, {
+        reporterUid: authUser.uid,
+        challengeId,
+        entryId,
+        entryOwnerUid: eData.uid || '',
+        reason,
+        createdAt: nowIso,
+      });
+      batch.set(entryRef, { reportsCount: nextReports, updatedAt: nowIso }, { merge: true });
+      await batch.commit();
+
+      return res.json({ success: true, reportsCount: nextReports });
+    } catch (err: any) {
+      console.error('[WaveLink Challenge Report Entry Error]:', err?.message || err);
+      return res.status(500).json({ success: false, error: 'Could not submit report.' });
+    }
+  });
+
+  // Host / Admin ONLY: Disqualify (or restore) an entry or participant, with a reason and immutable host log
+  app.post('/api/challenges/:challengeId/disqualify', rateLimitAuth, async (req, res) => {
+    try {
+      const caller = await resolveServerUserPrivileges(req);
+      if (!caller.valid || !caller.isAdmin) {
+        return res.status(403).json({
+          success: false,
+          error: 'Only the challenge host or an admin can disqualify entries.',
+        });
+      }
+      const adminDb = getServerFirestore();
+      if (!adminDb) {
+        return res.status(503).json({ success: false, error: 'Database is temporarily unavailable.' });
+      }
+
+      const challengeId = sanitizeServerString(req.params.challengeId || '', 160);
+      const targetUid = sanitizeServerString(req.body?.targetUid || '', 128);
+      const entryId = sanitizeServerString(req.body?.entryId || '', 160);
+      const reason = sanitizeServerString(req.body?.reason || '', 300);
+      const restore = Boolean(req.body?.restore);
+
+      if (!challengeId || (!targetUid && !entryId)) {
+        return res.status(400).json({ success: false, error: 'Target participant or entry is required.' });
+      }
+      if (!restore && reason.length < 3) {
+        return res.status(400).json({
+          success: false,
+          error: 'Please enter a short reason for disqualifying this entry.',
+        });
+      }
+
+      const challengeRef = adminDb.collection('challenges').doc(challengeId);
+      const nowIso = new Date().toISOString();
+      const actorName = caller.email ? caller.email.split('@')[0] : 'Host';
+      let targetName = targetUid;
+
+      if (targetUid) {
+        const partRef = challengeRef.collection('participants').doc(targetUid);
+        const partSnap = await partRef.get();
+        if (partSnap.exists) {
+          targetName = String(partSnap.data()?.displayName || targetUid);
+          await partRef.set(
+            {
+              disqualified: !restore,
+              disqualifiedReason: restore ? '' : reason,
+              disqualifiedBy: restore ? '' : caller.uid,
+              disqualifiedAt: restore ? '' : nowIso,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+        }
+        const entriesSnap = await challengeRef
+          .collection('entries')
+          .where('uid', '==', targetUid)
+          .limit(20)
+          .get();
+        const batch = adminDb.batch();
+        entriesSnap.forEach((docSnap) => {
+          batch.set(
+            docSnap.ref,
+            {
+              disqualified: !restore,
+              disqualifiedReason: restore ? '' : reason,
+              disqualifiedBy: restore ? '' : caller.uid,
+              disqualifiedAt: restore ? '' : nowIso,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+        });
+        await batch.commit();
+      } else if (entryId) {
+        const entryRef = challengeRef.collection('entries').doc(entryId);
+        const entrySnap = await entryRef.get();
+        if (entrySnap.exists) {
+          const eData = entrySnap.data() as Record<string, any>;
+          targetName = String(eData.authorName || eData.uid || entryId);
+          await entryRef.set(
+            {
+              disqualified: !restore,
+              disqualifiedReason: restore ? '' : reason,
+              disqualifiedBy: restore ? '' : caller.uid,
+              disqualifiedAt: restore ? '' : nowIso,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+        }
+      }
+
+      await recordChallengeHostLog(adminDb, challengeId, {
+        actorId: caller.uid,
+        actorName,
+        action: restore ? 'entry_restored' : 'entry_disqualified',
+        targetUid,
+        targetName,
+        entryId,
+        reason,
+        details: restore
+          ? `Restored ${targetName} in challenge`
+          : `Disqualified ${targetName} — Reason: "${reason}"`,
+      });
+
+      return res.json({ success: true, disqualified: !restore, targetUid, entryId, reason });
+    } catch (err: any) {
+      console.error('[WaveLink Challenge Disqualify Error]:', err?.message || err);
+      return res.status(500).json({ success: false, error: 'Failed to update disqualification state.' });
+    }
+  });
+
+  // Host / Admin ONLY: Quick lifecycle controls (Extend deadline, Start voting, End now, Cancel challenge, Mark redraw used)
+  app.post('/api/challenges/:challengeId/lifecycle', rateLimitAuth, async (req, res) => {
+    try {
+      const caller = await resolveServerUserPrivileges(req);
+      if (!caller.valid || !caller.isAdmin) {
+        return res.status(403).json({
+          success: false,
+          error: 'Only the challenge host or an admin can manage challenge status.',
+        });
+      }
+      const adminDb = getServerFirestore();
+      if (!adminDb) {
+        return res.status(503).json({ success: false, error: 'Database is temporarily unavailable.' });
+      }
+
+      const challengeId = sanitizeServerString(req.params.challengeId || '', 160);
+      const action = sanitizeServerString(req.body?.action || '', 40).toLowerCase();
+      const challengeRef = adminDb.collection('challenges').doc(challengeId);
+      const snap = await challengeRef.get();
+      if (!snap.exists) {
+        return res.status(404).json({ success: false, error: 'Challenge not found.' });
+      }
+
+      const data = snap.data() as Record<string, any>;
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const actorName = caller.email ? caller.email.split('@')[0] : 'Host';
+      const updates: Record<string, any> = { updatedAt: nowIso };
+      let logDetails = '';
+
+      if (action === 'extend') {
+        const hoursToAdd = Math.max(1, Math.min(24 * 30, Number(req.body?.hours) || 24));
+        const currentEndMs = Math.max(
+          nowMs,
+          Number(data.endDateMs || new Date(data.endDate || data.deadline || nowMs).getTime())
+        );
+        const nextEndMs = req.body?.newEndDate
+          ? new Date(String(req.body.newEndDate)).getTime()
+          : currentEndMs + hoursToAdd * 60 * 60 * 1000;
+        const nextEndIso = new Date(nextEndMs).toISOString();
+        updates.endDate = nextEndIso;
+        updates.endDateMs = nextEndMs;
+        updates.deadline = nextEndIso;
+        if (data.status === 'ended' || data.status === 'completed' || data.status === 'voting') {
+          updates.status = 'open';
+        }
+        logDetails = `Extended deadline to ${new Date(nextEndMs).toLocaleString()}`;
+      } else if (action === 'start_voting') {
+        updates.status = 'voting';
+        logDetails = 'Moved challenge to Voting phase';
+      } else if (action === 'end_now') {
+        updates.status = 'ended';
+        updates.endDate = nowIso;
+        updates.endDateMs = nowMs;
+        updates.deadline = nowIso;
+        logDetails = 'Ended challenge immediately';
+      } else if (action === 'cancel') {
+        updates.status = 'cancelled';
+        logDetails = `Cancelled challenge${req.body?.reason ? ` (${sanitizeServerString(req.body.reason, 200)})` : ''}`;
+      } else if (action === 'reopen') {
+        const nextEndMs = nowMs + 48 * 60 * 60 * 1000;
+        const nextEndIso = new Date(nextEndMs).toISOString();
+        updates.status = 'open';
+        updates.endDate = nextEndIso;
+        updates.endDateMs = nextEndMs;
+        updates.deadline = nextEndIso;
+        logDetails = 'Re-opened challenge for 48 hours';
+      } else if (action === 'mark_redraw_used') {
+        updates.redrawUsed = true;
+        logDetails = 'Used the one-time Random Draw re-draw';
+      } else {
+        return res.status(400).json({ success: false, error: 'Unsupported lifecycle action.' });
+      }
+
+      await challengeRef.set(updates, { merge: true });
+      await recordChallengeHostLog(adminDb, challengeId, {
+        actorId: caller.uid,
+        actorName,
+        action: `lifecycle_${action}`,
+        details: logDetails,
+      });
+
+      return res.json({
+        success: true,
+        challenge: { ...data, ...updates },
+      });
+    } catch (err: any) {
+      console.error('[WaveLink Challenge Lifecycle Error]:', err?.message || err);
+      return res.status(500).json({ success: false, error: 'Failed to update challenge status.' });
+    }
+  });
+
+  // Host / Admin ONLY: Fetch immutable Host Action Logs for a challenge
+  app.get('/api/challenges/:challengeId/host-logs', async (req, res) => {
+    try {
+      const caller = await resolveServerUserPrivileges(req);
+      if (!caller.valid || !caller.isAdmin) {
+        return res.status(403).json({
+          success: false,
+          error: 'Only the challenge host or an admin can view host action logs.',
+        });
+      }
+      const adminDb = getServerFirestore();
+      if (!adminDb) {
+        return res.status(503).json({ success: false, error: 'Database is temporarily unavailable.' });
+      }
+
+      const challengeId = sanitizeServerString(req.params.challengeId || '', 160);
+      const snap = await adminDb
+        .collection('challenges')
+        .doc(challengeId)
+        .collection('hostLogs')
+        .orderBy('createdAt', 'desc')
+        .limit(30)
+        .get()
+        .catch(() =>
+          adminDb.collection('challenges').doc(challengeId).collection('hostLogs').limit(30).get()
+        );
+
+      const logs: Record<string, any>[] = [];
+      snap.forEach((d) => logs.push({ id: d.id, ...d.data() }));
+      logs.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+      return res.json({ success: true, logs });
+    } catch (err: any) {
+      console.error('[WaveLink Challenge Host Logs Error]:', err?.message || err);
+      return res.status(500).json({ success: false, error: 'Failed to load host action logs.' });
+    }
+  });
+
+  // Host / Admin ONLY: "Pick from people in the app" — bounded search (limit(10)) to manually pick a user for special prizes
+  app.get('/api/challenges/:challengeId/search-users', async (req, res) => {
+    try {
+      const caller = await resolveServerUserPrivileges(req);
+      if (!caller.valid || !caller.isAdmin) {
+        return res.status(403).json({
+          success: false,
+          error: 'Only the challenge host or an admin can search users for manual prizes.',
+        });
+      }
+      const adminDb = getServerFirestore();
+      if (!adminDb) {
+        return res.status(503).json({ success: false, error: 'Database is temporarily unavailable.' });
+      }
+
+      const q = sanitizeServerString(String(req.query.q || ''), 60).toLowerCase().replace(/^@/, '');
+      if (q.length < 2) {
+        return res.json({ success: true, users: [] });
+      }
+
+      const snap = await adminDb.collection('users').limit(60).get();
+      const matched: Record<string, any>[] = [];
+      snap.forEach((d) => {
+        if (matched.length >= 10) return;
+        const data = d.data();
+        const name = String(data.displayName || '').toLowerCase();
+        const uname = String(data.username || '').toLowerCase();
+        if (name.includes(q) || uname.includes(q) || d.id.toLowerCase().includes(q)) {
+          matched.push({
+            uid: d.id,
+            displayName: String(data.displayName || 'WaveLink Creator'),
+            username: String(data.username || ''),
+            photoURL: String(data.photoURL || ''),
+          });
+        }
+      });
+
+      return res.json({ success: true, users: matched });
+    } catch (err: any) {
+      console.error('[WaveLink Challenge Search Users Error]:', err?.message || err);
+      return res.status(500).json({ success: false, error: 'Failed to search users.' });
     }
   });
 
@@ -9243,7 +10693,7 @@ Return JSON matching the schema:
     }
   });
 
-  // Admin / Sub-Admin ONLY: Paginated Participants list for a challenge (20 at a time — NEVER lists all users of the app)
+  // Admin / Sub-Admin ONLY: Paginated Participants list for a challenge (20 at a time — sortable by Newest, Most votes, or Name)
   app.get('/api/challenges/:challengeId/participants', async (req, res) => {
     try {
       const caller = await resolveServerUserPrivileges(req);
@@ -9260,53 +10710,51 @@ Return JSON matching the schema:
       }
 
       const challengeId = sanitizeServerString(req.params.challengeId || '', 160);
-      const sortBy = req.query.sortBy === 'entries' ? 'postCount' : 'likesTotal';
+      const rawSort = String(req.query.sortBy || 'votes').toLowerCase();
       const pageSize = Math.max(1, Math.min(20, Number(req.query.limit) || 20));
       const offset = Math.max(0, Math.floor(Number(req.query.offset) || 0));
       const search = sanitizeServerString(String(req.query.search || ''), 60).toLowerCase();
 
       const colRef = adminDb.collection('challenges').doc(challengeId).collection('participants');
+      const snap = await colRef.limit(120).get();
+      const allMatched: Record<string, any>[] = [];
+      snap.forEach((d) => {
+        const data = d.data();
+        const name = String(data.displayName || '').toLowerCase();
+        const uname = String(data.username || '').toLowerCase();
+        if (!search || name.includes(search) || uname.includes(search)) {
+          allMatched.push({
+            uid: d.id,
+            ...data,
+            votesTotal: Number(data.votesTotal ?? data.likesTotal ?? 0),
+          });
+        }
+      });
 
-      if (search) {
-        // Bounded search strictly within THIS challenge's participants only (never /users)
-        const snap = await colRef.orderBy(sortBy, 'desc').limit(100).get().catch(() => colRef.limit(100).get());
-        const allMatched: Record<string, any>[] = [];
-        snap.forEach((d) => {
-          const data = d.data();
-          const name = String(data.displayName || '').toLowerCase();
-          const uname = String(data.username || '').toLowerCase();
-          if (name.includes(search) || uname.includes(search)) {
-            allMatched.push({ uid: d.id, ...data });
-          }
-        });
-        allMatched.sort((a, b) => Number(b[sortBy] || 0) - Number(a[sortBy] || 0));
-        const page = allMatched.slice(offset, offset + pageSize);
-        return res.json({
-          success: true,
-          participants: page,
-          hasMore: offset + pageSize < allMatched.length,
-          nextOffset: offset + page.length,
-        });
+      if (rawSort === 'name') {
+        allMatched.sort((a, b) =>
+          String(a.displayName || '').localeCompare(String(b.displayName || ''))
+        );
+      } else if (rawSort === 'newest') {
+        allMatched.sort((a, b) =>
+          String(b.lastPostAt || b.joinedAt || '').localeCompare(String(a.lastPostAt || a.joinedAt || ''))
+        );
+      } else if (rawSort === 'entries') {
+        allMatched.sort((a, b) => Number(b.postCount || 0) - Number(a.postCount || 0));
+      } else {
+        // Default: Most votes (votesTotal / likesTotal)
+        allMatched.sort(
+          (a, b) =>
+            Number(b.votesTotal ?? b.likesTotal ?? 0) - Number(a.votesTotal ?? a.likesTotal ?? 0)
+        );
       }
 
-      // Single-field orderBy (no composite index required) + fetch pageSize + 1 to detect hasMore
-      const snap = await colRef
-        .orderBy(sortBy, 'desc')
-        .offset(offset)
-        .limit(pageSize + 1)
-        .get()
-        .catch(() => colRef.limit(pageSize + 1).get());
-
-      const docs: Record<string, any>[] = [];
-      snap.forEach((d) => docs.push({ uid: d.id, ...d.data() }));
-      const hasMore = docs.length > pageSize;
-      const participants = hasMore ? docs.slice(0, pageSize) : docs;
-
+      const page = allMatched.slice(offset, offset + pageSize);
       return res.json({
         success: true,
-        participants,
-        hasMore,
-        nextOffset: offset + participants.length,
+        participants: page,
+        hasMore: offset + pageSize < allMatched.length,
+        nextOffset: offset + page.length,
       });
     } catch (err: any) {
       console.error('[WaveLink Challenge Participants Error]:', err?.message || err);
@@ -9350,7 +10798,7 @@ Return JSON matching the schema:
     }
   });
 
-  // Admin / Sub-Admin ONLY: Choose 1 or more winners -> auto-posts Admin Update + notifies winners + awards badge + triggers Winner Celebration
+  // Admin / Sub-Admin ONLY: Choose 1 or more winners -> awards Winner badge + WavePoints prize ONLY on server + notifies winners + logs host action
   app.post('/api/challenges/:challengeId/choose-winners', rateLimitAuth, async (req, res) => {
     try {
       const caller = await resolveServerUserPrivileges(req);
@@ -9371,6 +10819,7 @@ Return JSON matching the schema:
       const globalBadgeId = sanitizeServerString(req.body?.badgeId || '', 80) || null;
       const customNote = sanitizeServerString(req.body?.announcementNote || '', 400);
       const markCompleted = req.body?.markCompleted !== false;
+      const selectionMethod = sanitizeServerString(req.body?.selectionMethod || 'host_pick', 40);
 
       if (rawWinners.length === 0 || rawWinners.length > 10) {
         return res.status(400).json({
@@ -9388,6 +10837,7 @@ Return JSON matching the schema:
       const challengeTitle = String(challengeData.title || challengeData.theme || 'Weekly Challenge');
       const challengeHashtag = String(challengeData.hashtag || '');
       const defaultBadgeId = globalBadgeId || challengeData.badgeId || 'weekly_winner';
+      const basePrizePoints = Math.max(0, Number(challengeData.prizePoints || 0));
 
       // Resolve custom badge name if a custom badge doc exists
       let resolvedBadgeName = 'Challenge Winner';
@@ -9416,14 +10866,31 @@ Return JSON matching the schema:
         seenUids.add(uid);
 
         const placement = Math.max(1, Math.min(10, Number(w?.placement || i + 1)));
+        const isManualPick = Boolean(w?.isManualPick);
         const participantSnap = await challengeRef.collection('participants').doc(uid).get();
-        if (!participantSnap.exists) {
+
+        let pData: Record<string, any> = {};
+        if (participantSnap.exists) {
+          pData = participantSnap.data() as Record<string, any>;
+        } else if (isManualPick) {
+          // Allowed via "Pick from people in the app" manual winner picker (marked as Manual pick)
+          const uSnap = await adminDb.collection('users').doc(uid).get();
+          const uData = uSnap.exists ? (uSnap.data() as Record<string, any>) : {};
+          pData = {
+            uid,
+            displayName: sanitizeServerString(w?.displayName || uData.displayName || 'WaveLink Creator', 100),
+            username: sanitizeServerString(w?.username || uData.username || '', 60),
+            photoURL: sanitizeServerString(w?.photoURL || uData.photoURL || '', 2048),
+            likesTotal: 0,
+            votesTotal: 0,
+            postCount: 0,
+          };
+        } else {
           return res.status(400).json({
             success: false,
             error: `Selected user (${uid}) is not a participant in this challenge.`,
           });
         }
-        const pData = participantSnap.data() as Record<string, any>;
 
         let postId = sanitizeServerString(w?.postId || '', 160);
         let postThumbnailUrl = '';
@@ -9436,7 +10903,7 @@ Return JSON matching the schema:
             postThumbnailUrl = String(eData.thumbnailUrl || eData.imageUrl || '');
             postExcerpt = String(eData.excerpt || '');
           }
-        } else {
+        } else if (!isManualPick) {
           const topEntries = await challengeRef
             .collection('entries')
             .where('uid', '==', uid)
@@ -9445,7 +10912,9 @@ Return JSON matching the schema:
           let bestEntry: Record<string, any> | null = null;
           topEntries.forEach((docSnap) => {
             const d = docSnap.data();
-            if (!bestEntry || Number(d.likesCount || 0) > Number(bestEntry.likesCount || 0)) {
+            const dScore = Number(d.votesCount ?? d.likesCount ?? 0);
+            const bestScore = bestEntry ? Number(bestEntry.votesCount ?? bestEntry.likesCount ?? -1) : -1;
+            if (!bestEntry || dScore > bestScore) {
               bestEntry = { id: docSnap.id, ...d };
             }
           });
@@ -9456,21 +10925,37 @@ Return JSON matching the schema:
           }
         }
 
+        // Compute WavePoints prize for placement (1st gets 100% of prizePoints, 2nd gets 50%, 3rd gets 25% unless explicitly specified)
+        const pointsForPlacement =
+          typeof w?.prizePointsAwarded === 'number'
+            ? Math.max(0, Math.floor(w.prizePointsAwarded))
+            : basePrizePoints > 0
+            ? placement === 1
+              ? basePrizePoints
+              : placement === 2
+              ? Math.round(basePrizePoints * 0.5)
+              : Math.round(basePrizePoints * 0.25)
+            : 0;
+
         const awardedBadgeId = sanitizeServerString(w?.badgeId || '', 80) || defaultBadgeId;
-        enrichedWinners.push({
+        const winnerEntry: Record<string, any> = {
           uid,
           displayName: String(pData.displayName || 'WaveLink Creator'),
           username: String(pData.username || ''),
           photoURL: String(pData.photoURL || ''),
           placement,
-          postId: postId || undefined,
-          postThumbnailUrl: postThumbnailUrl || undefined,
-          postExcerpt: postExcerpt || undefined,
           likesTotal: Number(pData.likesTotal || 0),
+          votesTotal: Number(pData.votesTotal ?? pData.likesTotal ?? 0),
           postCount: Number(pData.postCount || 0),
           badgeId: awardedBadgeId,
+          prizePointsAwarded: pointsForPlacement,
+          isManualPick,
           awardedAt: nowIso,
-        });
+        };
+        if (postId) winnerEntry.postId = postId;
+        if (postThumbnailUrl) winnerEntry.postThumbnailUrl = postThumbnailUrl;
+        if (postExcerpt) winnerEntry.postExcerpt = postExcerpt;
+        enrichedWinners.push(winnerEntry);
       }
 
       if (enrichedWinners.length === 0) {
@@ -9484,7 +10969,7 @@ Return JSON matching the schema:
       const challengeUpdate = {
         winners: enrichedWinners,
         badgeId: defaultBadgeId,
-        status: markCompleted ? 'completed' : challengeData.status || 'active',
+        status: markCompleted ? 'ended' : challengeData.status || 'open',
         winnerUserId: firstWinner.uid,
         winnerName: firstWinner.displayName,
         winnerUsername: firstWinner.username || '',
@@ -9495,8 +10980,10 @@ Return JSON matching the schema:
       };
       await challengeRef.set(challengeUpdate, { merge: true });
 
-      // 2. Award badges + trigger celebration + send notifications to every winner
-      const placeLabel = (p: number) => (p === 1 ? '1st Place' : p === 2 ? '2nd Place' : p === 3 ? '3rd Place' : `#${p} Winner`);
+      // 2. SERVER-ONLY: Award Winner badges + WavePoints prize + trigger celebration + send notifications
+      const placeLabel = (p: number) =>
+        p === 1 ? '1st Place' : p === 2 ? '2nd Place' : p === 3 ? '3rd Place' : `#${p} Winner`;
+
       for (const w of enrichedWinners) {
         const userRef = adminDb.collection('users').doc(w.uid);
         const userSnap = await userRef.get();
@@ -9506,11 +10993,17 @@ Return JSON matching the schema:
             ? uData.badges
             : [];
           const hasBadgeAlready = prevBadges.some((b) => b?.id === w.badgeId);
-          const nextBadges = w.badgeId && !hasBadgeAlready
-            ? [...prevBadges, { id: w.badgeId, awardedAt: nowIso }]
-            : prevBadges;
+          const nextBadges =
+            w.badgeId && !hasBadgeAlready
+              ? [...prevBadges, { id: w.badgeId, awardedAt: nowIso }]
+              : prevBadges;
 
-          const prevStats = uData.challengeStats || { joined: 1, wins: 0, bestPlace: null, entries: w.postCount || 1 };
+          const prevStats = uData.challengeStats || {
+            joined: 1,
+            wins: 0,
+            bestPlace: null,
+            entries: w.postCount || 1,
+          };
           const prevBest = typeof prevStats.bestPlace === 'number' ? prevStats.bestPlace : null;
           const nextBest = prevBest === null ? w.placement : Math.min(prevBest, w.placement);
 
@@ -9526,68 +11019,103 @@ Return JSON matching the schema:
               participated: true,
               thumbnailUrl: w.postThumbnailUrl || challengeData.coverImageUrl || '',
               badgeWonId: w.badgeId || undefined,
-              likesCount: w.likesTotal || 0,
+              likesCount: w.votesTotal || w.likesTotal || 0,
             },
             ...filteredRecent,
           ].slice(0, 20);
 
-          await userRef.set(
-            {
-              badges: nextBadges,
-              weeklyWinnerUntil: winnerUntilIso,
-              challengeStats: {
-                joined: Math.max(1, Number(prevStats.joined || 0)),
-                wins: Number(prevStats.wins || 0) + 1,
-                bestPlace: nextBest,
-                entries: Math.max(Number(w.postCount || 1), Number(prevStats.entries || 0)),
-              },
-              recentChallenges: nextRecent,
-              pendingWinnerCelebration: {
-                challengeId,
-                challengeTitle,
-                hashtag: challengeHashtag,
-                placement: w.placement,
-                badgeId: w.badgeId || null,
-                badgeName: resolvedBadgeName,
-                awardedAt: nowIso,
-              },
+          const pointsAward = Number(w.prizePointsAwarded || 0);
+          const nextPoints = Number(uData.points || uData.wavePoints || 0) + pointsAward;
+
+          const userUpdates: Record<string, any> = {
+            badges: nextBadges,
+            weeklyWinnerUntil: winnerUntilIso,
+            challengeStats: {
+              joined: Math.max(1, Number(prevStats.joined || 0)),
+              wins: Number(prevStats.wins || 0) + 1,
+              bestPlace: nextBest,
+              entries: Math.max(Number(w.postCount || 1), Number(prevStats.entries || 0)),
             },
-            { merge: true }
-          );
+            recentChallenges: nextRecent,
+            pendingWinnerCelebration: {
+              challengeId,
+              challengeTitle,
+              hashtag: challengeHashtag,
+              placement: w.placement,
+              badgeId: w.badgeId || null,
+              badgeName: resolvedBadgeName,
+              prizePoints: pointsAward,
+              prizeLabel:
+                pointsAward > 0
+                  ? `${pointsAward.toLocaleString()} WavePoints + ${resolvedBadgeName}`
+                  : resolvedBadgeName,
+              awardedAt: nowIso,
+            },
+          };
+
+          if (pointsAward > 0) {
+            userUpdates.points = nextPoints;
+            userUpdates.wavePoints = nextPoints;
+            await adminDb.collection('pointTransactions').add({
+              userId: w.uid,
+              amount: pointsAward,
+              type: 'challenge_win',
+              description: `Won ${placeLabel(w.placement)} in "${challengeTitle}" (${challengeHashtag})`,
+              challengeId,
+              createdAt: nowIso,
+            }).catch(() => {});
+          }
+
+          await userRef.set(userUpdates, { merge: true });
         }
 
-        // Send in-app notification to winner
-        await adminDb.collection('notifications').add({
-          recipientId: w.uid,
-          actorId: caller.uid,
-          actorName: 'WaveLink Challenges',
-          type: 'challenge_won',
-          title: `You won ${placeLabel(w.placement)} in ${challengeTitle}!`,
-          body: `Congratulations! You earned the "${resolvedBadgeName}" badge for ${challengeHashtag || challengeTitle}.`,
-          entityId: challengeId,
-          read: false,
-          createdAt: nowIso,
-        });
+        // Send in-app "You won!" notification to winner (respecting user notification settings)
+        if (await canSendChallengeNotification(adminDb, w.uid)) {
+          const prizeText =
+            w.prizePointsAwarded > 0
+              ? `${w.prizePointsAwarded.toLocaleString()} WavePoints and the "${resolvedBadgeName}" badge`
+              : `the "${resolvedBadgeName}" badge`;
+          await adminDb.collection('notifications').add({
+            recipientId: w.uid,
+            actorId: caller.uid,
+            actorName: 'WaveLink Challenges',
+            type: 'challenge_won',
+            title: `You won ${placeLabel(w.placement)} in ${challengeTitle}!`,
+            body: `Congratulations! You earned ${prizeText} for ${challengeHashtag || challengeTitle}.`,
+            entityId: challengeId,
+            read: false,
+            createdAt: nowIso,
+          });
+        }
       }
 
-      // 3. Auto-post "Winner" announcement using Admin Updates (appears inside WaveLink Assistant!)
+      // 3. Auto-post "Winner" announcement using Admin Updates
       const winnerSummaryLines = enrichedWinners
-        .map((w) => `${placeLabel(w.placement)}: ${w.displayName}${w.username ? ` (@${w.username})` : ''}`)
+        .map(
+          (w) =>
+            `${placeLabel(w.placement)}: ${w.displayName}${w.username ? ` (@${w.username})` : ''}${
+              w.isManualPick ? ' [Manual pick]' : ''
+            }${w.prizePointsAwarded > 0 ? ` (+${w.prizePointsAwarded} WavePoints)` : ''}`
+        )
         .join(' • ');
       const announcementTitle = `Winner: ${challengeTitle}`.slice(0, 60);
       const announcementMessage = [
-        `Congratulations to our ${challengeTitle} (${challengeHashtag}) ${enrichedWinners.length > 1 ? 'winners' : 'winner'}!`,
+        `Congratulations to our ${challengeTitle} (${challengeHashtag}) ${
+          enrichedWinners.length > 1 ? 'winners' : 'winner'
+        }!`,
         winnerSummaryLines,
         `Awarded badge: ${resolvedBadgeName}.`,
-        customNote || 'Visit the Winners Wall in Challenges to view their winning entries.',
+        customNote || 'Visit the Winners tab in Challenges to celebrate with them.',
       ]
         .filter(Boolean)
         .join('\n\n')
         .slice(0, 3000);
       const announcementMessageSw = [
-        `Hongera kwa ${enrichedWinners.length > 1 ? 'washindi' : 'mshindi'} wetu wa shindano la ${challengeTitle} (${challengeHashtag})!`,
+        `Hongera kwa ${
+          enrichedWinners.length > 1 ? 'washindi' : 'mshindi'
+        } wetu wa shindano la ${challengeTitle} (${challengeHashtag})!`,
         winnerSummaryLines,
-        `Beji iliyotolewa: ${resolvedBadgeName}. Tembelea Ukuta wa Washindi kuona machapisho yao.`,
+        `Beji iliyotolewa: ${resolvedBadgeName}.`,
       ]
         .join('\n\n')
         .slice(0, 3000);
@@ -9608,11 +11136,19 @@ Return JSON matching the schema:
         alsoSendPush: false,
       });
 
-      // 4. Audit log
+      // 4. Immutable Host Action Log & Admin Audit Log
+      const actorName = caller.email ? caller.email.split('@')[0] : 'Host';
+      await recordChallengeHostLog(adminDb, challengeId, {
+        actorId: caller.uid,
+        actorName,
+        action: 'winners_announced',
+        details: `Announced winner(s) via ${selectionMethod}: ${winnerSummaryLines}`,
+      });
+
       await adminDb.collection('adminAuditLogs').add({
         actorId: caller.uid,
         actorEmail: caller.email || '',
-        actorName: caller.email ? caller.email.split('@')[0] : 'Admin',
+        actorName,
         actorRole: caller.isSuperAdmin ? 'admin' : 'subadmin',
         action: 'challenge_winners_chosen',
         targetType: 'challenge',

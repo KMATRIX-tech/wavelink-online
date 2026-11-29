@@ -56,7 +56,7 @@ import {
   type DocumentData
 } from 'firebase/firestore';
 import { Post, PostComment, Announcement, ReactionType, UserProfile } from '../types';
-import { savePostDocument } from '../services/postService';
+import { savePostDocument, normalizePostDocument, ensureHttpsMediaUrl } from '../services/postService';
 import {
   enterPostIntoChallenge,
   formatCountdownParts,
@@ -390,7 +390,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
         // Fetch the post directly if not yet in the loaded window
         const snap = await getDoc(doc(db, 'posts', initialFocusPostId));
         if (active && snap.exists()) {
-          const loaded = { id: snap.id, ...snap.data() } as Post;
+          const loaded = normalizePostDocument(snap.id, snap.data() as Record<string, any>);
           setPosts((prev) => (prev.some((p) => p.id === loaded.id) ? prev : [loaded, ...prev]));
           setTimeout(() => {
             const target = document.querySelector(`[data-post-id="${CSS.escape(initialFocusPostId)}"]`);
@@ -477,6 +477,17 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [isSubmittingPost, setIsSubmittingPost] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [postNotice, setPostNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [cachedInlineUploadedUrl, setCachedInlineUploadedUrl] = useState<string>('');
+  const [optimisticPostingCard, setOptimisticPostingCard] = useState<{
+    id: string;
+    caption: string;
+    previewUrl: string | null;
+    mediaType: 'image' | 'text';
+    status: 'posting' | 'failed';
+    progress: number;
+    error?: string;
+  } | null>(null);
+  const inlineUploadCancelRef = useRef<(() => void) | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const [isFeelingPickerOpen, setIsFeelingPickerOpen] = useState(false);
@@ -808,7 +819,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       const snapshot = await getDocs(postsQuery);
       const docs: Post[] = [];
       snapshot.forEach((docSnap) => {
-        docs.push({ id: docSnap.id, ...docSnap.data() } as Post);
+        docs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
       });
       setPosts(docs);
       setLastVisibleDoc(snapshot.docs[snapshot.docs.length - 1] || null);
@@ -839,7 +850,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       if (!snapshot.empty) {
         const newDocs: Post[] = [];
         snapshot.forEach((docSnap) => {
-          newDocs.push({ id: docSnap.id, ...docSnap.data() } as Post);
+          newDocs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
         });
         setPosts((prev) => {
           const existingIds = new Set(prev.map((p) => p.id));
@@ -873,7 +884,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
         getDoc(doc(db, 'posts', sharedPostId))
           .then((snap) => {
             if (snap.exists()) {
-              const sharedPost = { id: snap.id, ...snap.data() } as Post;
+              const sharedPost = normalizePostDocument(snap.id, snap.data() as Record<string, any>);
               setPosts((prev) => [sharedPost, ...prev.filter((p) => p.id !== sharedPost.id)]);
               setFocusedPost(sharedPost);
             }
@@ -1505,46 +1516,81 @@ export const FeedView: React.FC<FeedViewProps> = ({
       return;
     }
 
+    const postId =
+      optimisticPostingCard?.id ||
+      `post_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+    const hasImageAttachment = Boolean(
+      inlineMediaType === 'image' && (inlineMediaFile || inlineMediaPreview || cachedInlineUploadedUrl)
+    );
+    const cleanedInlineCaption = cleanCaption(
+      sanitizeUserText(`${challengeHashPrefix}${inlineContent.trim()}`, 2000)
+    );
+
     setIsSubmittingPost(true);
-    setUploadProgress(5);
+    setUploadProgress(8);
     setPostNotice(null);
+    setOptimisticPostingCard({
+      id: postId,
+      caption: cleanedInlineCaption,
+      previewUrl: cachedInlineUploadedUrl || inlineMediaPreview || null,
+      mediaType: hasImageAttachment ? 'image' : 'text',
+      status: 'posting',
+      progress: 8,
+    });
 
     try {
-      const postId = `post_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-
       let finalImageUrl: string | undefined = undefined;
       let finalThumbnailUrl: string | undefined = undefined;
       let finalWidth: number | undefined = undefined;
       let finalHeight: number | undefined = undefined;
-      let finalMediaType: 'image' | 'video' | undefined = undefined;
-      let finalMediaSafety: 'safe' | 'borderline' | undefined = undefined;
+      let finalMediaType: 'image' | 'text' = 'text';
+      let finalMediaSafety: 'safe' | 'borderline' = 'safe';
 
-      if (inlineMediaType === 'image' && (inlineMediaFile || inlineMediaPreview)) {
-        if (inlineMediaFile) {
-          const uploaded = await uploadImageToCloudinary(inlineMediaFile, (pct) => {
-            setUploadProgress(Math.max(8, Math.min(92, pct)));
-          });
-          if (!uploaded.secureUrl || !uploaded.secureUrl.startsWith('http')) {
-            throw new Error('Cloudflare photo upload did not return a valid HTTPS URL.');
+      if (hasImageAttachment) {
+        if (cachedInlineUploadedUrl && cachedInlineUploadedUrl.startsWith('https://')) {
+          // Reuse already-uploaded https:// photo link on "Try again"!
+          finalImageUrl = cachedInlineUploadedUrl;
+          finalThumbnailUrl = cachedInlineUploadedUrl;
+        } else if (inlineMediaFile) {
+          const uploaded = await uploadImageToCloudinary(
+            inlineMediaFile,
+            (pct) => {
+              const clamped = Math.max(10, Math.min(92, pct));
+              setUploadProgress(clamped);
+              setOptimisticPostingCard((prev) =>
+                prev ? { ...prev, progress: clamped } : null
+              );
+            },
+            {
+              onCancelReady: (cancelFn) => {
+                inlineUploadCancelRef.current = cancelFn;
+              },
+            }
+          );
+          const safeHttpsUrl = ensureHttpsMediaUrl(uploaded.secureUrl);
+          if (!safeHttpsUrl || !safeHttpsUrl.startsWith('https://')) {
+            throw new Error('Media server did not return a valid https:// photo link.');
           }
-          finalImageUrl = uploaded.secureUrl;
-          finalThumbnailUrl = uploaded.thumbnailUrl || uploaded.secureUrl;
+          finalImageUrl = safeHttpsUrl;
+          finalThumbnailUrl = ensureHttpsMediaUrl(uploaded.thumbnailUrl) || safeHttpsUrl;
           finalWidth = uploaded.width;
           finalHeight = uploaded.height;
           if (uploaded.mediaSafety === 'borderline' || uploaded.mediaSafety === 'safe') {
             finalMediaSafety = uploaded.mediaSafety;
           }
+          setCachedInlineUploadedUrl(safeHttpsUrl);
         } else if (
           inlineMediaPreview &&
           (inlineMediaPreview.startsWith('https://') || inlineMediaPreview.startsWith('http://'))
         ) {
-          finalImageUrl = inlineMediaPreview;
-          finalThumbnailUrl = inlineMediaPreview;
+          finalImageUrl = ensureHttpsMediaUrl(inlineMediaPreview);
+          finalThumbnailUrl = finalImageUrl;
         } else {
-          throw new Error('Please select a valid photo file to upload via Cloudflare.');
+          throw new Error('Please choose a valid photo file to upload.');
         }
         finalMediaType = 'image';
-        setUploadProgress(94);
+        setUploadProgress(95);
+        setOptimisticPostingCard((prev) => (prev ? { ...prev, progress: 95 } : null));
       }
 
       const feelingTag = selectedFeeling
@@ -1560,27 +1606,40 @@ export const FeedView: React.FC<FeedViewProps> = ({
             : 'followers'
           : postAudience;
 
+      const finalText = cleanCaption(
+        sanitizeUserText(`${challengeHashPrefix}${inlineContent.trim()}${feelingTag}`, 2000)
+      );
+      const safeAuthorPhotoHttps = ensureHttpsMediaUrl(safeAuthorPhotoURL);
+
       const newPost: Post = {
         id: postId,
         authorId: currentUser.uid,
         authorEmail: currentUser.email || '',
         authorName: userProfile?.displayName || currentUser.displayName || 'Waver',
         authorUsername: userProfile?.username || `@${emailPrefix}`,
-        authorPhotoURL: safeAuthorPhotoURL,
+        authorPhoto: safeAuthorPhotoHttps,
+        authorPhotoURL: safeAuthorPhotoHttps,
         authorHighlightedBadgeId: userProfile?.highlightedBadgeId || null,
         challengeId: joiningChallenge?.id || undefined,
         challengeHashtag: joiningChallenge?.hashtag || undefined,
-        content: cleanCaption(sanitizeUserText(`${challengeHashPrefix}${inlineContent.trim()}${feelingTag}`, 2000)),
+        kind: 'post',
+        type: finalMediaType,
+        mediaType: finalMediaType,
+        text: finalText,
+        content: finalText,
+        mediaUrl: finalImageUrl || '',
+        thumbUrl: finalThumbnailUrl || '',
         imageUrl: finalImageUrl,
         thumbnailUrl: finalThumbnailUrl,
-        mediaType: finalMediaType,
+        duration: 0,
+        commentsOn: true,
+        allowComments: true,
         mediaSafety: finalMediaSafety || 'safe',
         moderationChecked: true,
         moderationCheckedAt: postModCheckedAt,
         videoWidth: finalWidth,
         videoHeight: finalHeight,
         countryCode: activeCountryCode,
-        // Teen Safety: location sharing is strictly disabled for teen accounts
         locationTag: teenPostGuard.canShareLocation
           ? `${activeCountryMeta.flag} ${activeCountryMeta.nameEn}`
           : undefined,
@@ -1593,23 +1652,21 @@ export const FeedView: React.FC<FeedViewProps> = ({
         createdAt: new Date().toISOString()
       };
 
-      // Validate < 900 KB & zero base64/data URLs, and create the Firestore document with timeout and server fallback
-      await savePostDocument(newPost);
+      const savedPost = await savePostDocument(newPost);
 
-      // Register entry & atomic participant counter if joining a Weekly Challenge
       let challengeEntryErr: string | null = null;
       if (joiningChallenge) {
         try {
           await enterPostIntoChallenge({
             challengeId: joiningChallenge.id,
             postId,
-            content: newPost.content,
+            content: savedPost.content,
             mediaType: finalMediaType === 'image' ? 'image' : 'none',
             thumbnailUrl: finalThumbnailUrl,
             imageUrl: finalImageUrl,
-            authorName: newPost.authorName,
-            authorUsername: newPost.authorUsername,
-            authorPhotoURL: newPost.authorPhotoURL,
+            authorName: savedPost.authorName,
+            authorUsername: savedPost.authorUsername,
+            authorPhotoURL: savedPost.authorPhotoURL,
           });
           onClearJoiningChallenge?.();
         } catch (chErr: any) {
@@ -1618,15 +1675,13 @@ export const FeedView: React.FC<FeedViewProps> = ({
       }
 
       setUploadProgress(100);
-
-      // Trigger first-time celebration animation for new post
+      setOptimisticPostingCard(null);
+      setCachedInlineUploadedUrl('');
       triggerCelebration('post');
 
-      // Show the newly created post at the top of the unified feed after upload + Firestore creation succeed
-      setPosts((prev) => [newPost, ...prev.filter((p) => p.id !== postId)]);
+      setPosts((prev) => [savedPost, ...prev.filter((p) => p.id !== postId)]);
 
-      // Server-verified XP & badge progression (enforced daily caps, 0 extra client Firestore reads)
-      const lowerPostText = (newPost.content || '').toLowerCase();
+      const lowerPostText = (savedPost.content || '').toLowerCase();
       awardProgressionAction('post_created').catch(() => {});
       const matchedChallengeTag = lowerPostText.match(/#(wavehustle\w*|challenge\w*|shindano\w*)/i);
       if (joiningChallenge || matchedChallengeTag) {
@@ -1634,11 +1689,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
           challengeId: joiningChallenge?.id || `weekly_${matchedChallengeTag?.[0].toLowerCase()}`,
           challengeTitle: joiningChallenge?.title || joiningChallenge?.theme || `Weekly Challenge (${matchedChallengeTag?.[0]})`,
           challengeHashtag: joiningChallenge?.hashtag || matchedChallengeTag?.[0] || '',
-          thumbnailUrl: newPost.thumbnailUrl || newPost.imageUrl
+          thumbnailUrl: savedPost.thumbnailUrl || savedPost.imageUrl
         }).catch(() => {});
       }
 
-      // Reset form
       setInlineContent('');
       setInlineMediaFile(null);
       setInlineMediaPreview(null);
@@ -1651,19 +1705,33 @@ export const FeedView: React.FC<FeedViewProps> = ({
           (joiningChallenge
             ? `Your post entered ${joiningChallenge.title || joiningChallenge.theme}!`
             : finalMediaType === 'image'
-            ? (language === 'sw' ? 'Picha yako imechapishwa kupitia Cloudflare!' : 'Your photo wave is live on the feed via Cloudflare!')
-            : (language === 'sw' ? 'Ujumbe wako umechapishwa!' : 'Your wave is live on the community feed!'))
+            ? (language === 'sw' ? 'Picha yako imechapishwa!' : 'Your photo is live on the feed!')
+            : (language === 'sw' ? 'Ujumbe wako umechapishwa!' : 'Your post is live on the feed!'))
       });
       setTimeout(() => setPostNotice(null), 5000);
     } catch (err: any) {
-      console.error('Post creation error:', err);
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      if (rawMsg === 'UPLOAD_CANCELLED') {
+        setOptimisticPostingCard(null);
+        setIsSubmittingPost(false);
+        setUploadProgress(0);
+        return;
+      }
+      const plainErr = formatVideoUploadError(err, {
+        fileSize: inlineMediaFile?.size,
+      });
+      setOptimisticPostingCard((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'failed',
+              error: plainErr,
+            }
+          : null
+      );
       setPostNotice({
         type: 'error',
-        text:
-          err?.message ||
-          (language === 'sw'
-            ? 'Kuna hitilafu imetokea, hebu jaribu tena.'
-            : "Something went wrong, let's try again.")
+        text: plainErr,
       });
     } finally {
       setIsSubmittingPost(false);
@@ -3168,6 +3236,85 @@ export const FeedView: React.FC<FeedViewProps> = ({
             </div>
 
             <VideoUploadingFeedPostList />
+
+            {/* Optimistic "Posting..." Placeholder Card for Inline Photo & Text Posts */}
+            {optimisticPostingCard && (
+              <div className="w-full rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-4 shadow-md space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    {optimisticPostingCard.status === 'posting' ? (
+                      <div className="w-4 h-4 rounded-full border-2 border-[var(--accent-primary)] border-t-transparent animate-spin" />
+                    ) : (
+                      <span className="text-rose-500 font-extrabold text-sm">!</span>
+                    )}
+                    <span className="text-xs font-extrabold text-[var(--text-primary)]">
+                      {optimisticPostingCard.status === 'posting'
+                        ? `Posting... (${optimisticPostingCard.progress}%)`
+                        : 'Could not post'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {optimisticPostingCard.status === 'failed' && (
+                      <button
+                        type="button"
+                        onClick={handleCreatePost}
+                        className="px-3 py-1.5 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw size={12} />
+                        <span>Try again</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (inlineUploadCancelRef.current) {
+                          inlineUploadCancelRef.current();
+                          inlineUploadCancelRef.current = null;
+                        }
+                        setOptimisticPostingCard(null);
+                        setIsSubmittingPost(false);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] text-xs font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+
+                {optimisticPostingCard.previewUrl && (
+                  <div className="w-full max-h-56 rounded-2xl overflow-hidden bg-slate-900 flex items-center justify-center">
+                    <img
+                      src={optimisticPostingCard.previewUrl}
+                      alt="Posting preview"
+                      className="w-full h-full max-h-56 object-cover opacity-80"
+                    />
+                  </div>
+                )}
+
+                {optimisticPostingCard.caption && (
+                  <p className="text-xs font-semibold text-[var(--text-primary)] line-clamp-3">
+                    {optimisticPostingCard.caption}
+                  </p>
+                )}
+
+                <div className="w-full h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-200 rounded-full ${
+                      optimisticPostingCard.status === 'failed'
+                        ? 'bg-rose-500'
+                        : 'bg-gradient-to-r from-[var(--accent-primary)] to-[var(--accent-secondary)]'
+                    }`}
+                    style={{ width: `${Math.max(6, optimisticPostingCard.progress)}%` }}
+                  />
+                </div>
+
+                {optimisticPostingCard.status === 'failed' && optimisticPostingCard.error && (
+                  <p className="text-xs font-bold text-rose-500">
+                    {optimisticPostingCard.error}
+                  </p>
+                )}
+              </div>
+            )}
 
             {isLoading && unifiedFeedPosts.length === 0 ? (
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">

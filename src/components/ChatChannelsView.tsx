@@ -771,15 +771,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   });
 
   const handleToggleOnlineFirstSort = () => {
-    setOnlineFirstSort((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('wavelink_chat_online_first', String(next));
-      } catch {
-        // ignore storage error
-      }
-      return next;
-    });
+    const next = !onlineFirstSort;
+    setOnlineFirstSort(next);
+    try {
+      localStorage.setItem('wavelink_chat_online_first', String(next));
+    } catch {
+      // ignore storage error
+    }
   };
 
   // Media upload & voice note recording in chat
@@ -1033,20 +1031,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
   const toggleMuteChannel = (channelId: string) => {
     if (!channelId) return;
-    setMutedChannelIds((prev) => {
-      const isMutedNow = prev.includes(channelId);
-      const next = isMutedNow
-        ? prev.filter((id) => id !== channelId)
-        : [...prev, channelId].slice(0, 200);
-      try {
-        localStorage.setItem('wavelink_muted_channels', JSON.stringify(next));
-      } catch {
-        // ignore storage errors
-      }
-      updateUserProfile({ mutedChannelIds: next }).catch(() => {});
-      showGlobalToast(isMutedNow ? 'Notifications unmuted for this chat.' : 'Chat notifications muted.');
-      return next;
-    });
+    const isMutedNow = mutedChannelIds.includes(channelId);
+    const next = isMutedNow
+      ? mutedChannelIds.filter((id) => id !== channelId)
+      : [...mutedChannelIds, channelId].slice(0, 200);
+    setMutedChannelIds(next);
+    try {
+      localStorage.setItem('wavelink_muted_channels', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+    updateUserProfile({ mutedChannelIds: next }).catch(() => {});
+    showGlobalToast(isMutedNow ? 'Notifications unmuted for this chat.' : 'Chat notifications muted.');
   };
 
   // Per-channel pin preference persisted locally & synced to users/{uid}.pinnedChannelIds
@@ -1077,20 +1073,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
   const togglePinChannel = (channelId: string) => {
     if (!channelId) return;
-    setPinnedChannelIds((prev) => {
-      const isPinnedNow = prev.includes(channelId);
-      const next = isPinnedNow
-        ? prev.filter((id) => id !== channelId)
-        : [channelId, ...prev].slice(0, 100);
-      try {
-        localStorage.setItem('wavelink_pinned_channels', JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      updateUserProfile({ pinnedChannelIds: next }).catch(() => {});
-      showGlobalToast(isPinnedNow ? 'Conversation unpinned.' : 'Conversation pinned to top.');
-      return next;
-    });
+    const isPinnedNow = pinnedChannelIds.includes(channelId);
+    const next = isPinnedNow
+      ? pinnedChannelIds.filter((id) => id !== channelId)
+      : [channelId, ...pinnedChannelIds].slice(0, 100);
+    setPinnedChannelIds(next);
+    try {
+      localStorage.setItem('wavelink_pinned_channels', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    updateUserProfile({ pinnedChannelIds: next }).catch(() => {});
+    showGlobalToast(isPinnedNow ? 'Conversation unpinned.' : 'Conversation pinned to top.');
   };
 
   // Per-channel archive preference persisted locally & synced to users/{uid}.archivedChannelIds
@@ -1121,20 +1115,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
   const toggleArchiveChannel = (channelId: string) => {
     if (!channelId) return;
-    setArchivedChannelIds((prev) => {
-      const isArchivedNow = prev.includes(channelId);
-      const next = isArchivedNow
-        ? prev.filter((id) => id !== channelId)
-        : [...prev, channelId].slice(0, 200);
-      try {
-        localStorage.setItem('wavelink_archived_channels', JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      updateUserProfile({ archivedChannelIds: next }).catch(() => {});
-      showGlobalToast(isArchivedNow ? 'Moved back to Inbox.' : 'Conversation archived.');
-      return next;
-    });
+    const isArchivedNow = archivedChannelIds.includes(channelId);
+    const next = isArchivedNow
+      ? archivedChannelIds.filter((id) => id !== channelId)
+      : [...archivedChannelIds, channelId].slice(0, 200);
+    setArchivedChannelIds(next);
+    try {
+      localStorage.setItem('wavelink_archived_channels', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    updateUserProfile({ archivedChannelIds: next }).catch(() => {});
+    showGlobalToast(isArchivedNow ? 'Moved back to Inbox.' : 'Conversation archived.');
   };
 
   // Per-channel delete-for-me & clear-for-me timestamps
@@ -1169,16 +1161,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   });
 
   const handleToggleUnreadFirstSort = () => {
-    setUnreadFirstSort((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('wavelink_chat_unread_first', String(next));
-      } catch {
-        // ignore
-      }
-      updateUserProfile({ chatUnreadFirst: next }).catch(() => {});
-      return next;
-    });
+    const next = !unreadFirstSort;
+    setUnreadFirstSort(next);
+    try {
+      localStorage.setItem('wavelink_chat_unread_first', String(next));
+    } catch {
+      // ignore
+    }
+    updateUserProfile({ chatUnreadFirst: next }).catch(() => {});
   };
 
   // New Chat Search Sheet state (debounced prefix search >= 2 chars, limit 10)

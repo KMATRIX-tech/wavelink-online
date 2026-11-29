@@ -1,12 +1,10 @@
 import { useState, useEffect } from 'react';
-import { doc, setDoc } from 'firebase/firestore';
 import {
-  db,
-  cleanFirestoreData,
   formatVideoUploadError,
   sanitizeAvatarUrlForFirestore
 } from '../firebase';
-import { OnlineSong } from '../types';
+import { saveSparkDocument, ensureHttpsMediaUrl } from './postService';
+import { OnlineSong, Spark, MediaSafetyLevel } from '../types';
 import {
   uploadSparkImageToStorage,
   uploadSparkVideoToStorage,
@@ -16,13 +14,25 @@ import {
 export interface SparkUploadQueueSlide {
   id: string;
   mediaDataUrl: string;
-  mediaType: 'image' | 'video';
+  mediaType: 'image' | 'video' | 'text';
   file?: File | null;
   hasVideoChunks?: boolean;
   videoMeta?: SparkVideoMetadata | null;
   caption: string;
+  textBgColor?: string;
   legendaryTag: string;
   sourcePostId?: string;
+  /** Cached after upload succeeds so "Try again" retries ONLY the Firestore save */
+  uploadedMediaUrl?: string;
+  uploadedThumbUrl?: string;
+  uploadedStoragePath?: string;
+  uploadedDuration?: number;
+  uploadedWidth?: number;
+  uploadedHeight?: number;
+  uploadedFileSize?: number;
+  uploadedMimeType?: string;
+  uploadedMediaSafety?: MediaSafetyLevel;
+  savedToFirestore?: boolean;
 }
 
 export interface SparkUploadJobInput {
@@ -32,15 +42,19 @@ export interface SparkUploadJobInput {
   authorUsername: string;
   authorPhotoURL: string;
   isProTier: boolean;
+  audience?: 'public' | 'followers' | 'close_friends';
+  commentsOn?: boolean;
   attachedSong?: OnlineSong | null;
   slides: SparkUploadQueueSlide[];
-  onComplete?: () => void;
+  onComplete?: (createdSparks?: Spark[]) => void;
+  onError?: (errorMessage: string, jobId: string) => void;
 }
 
 export type SparkUploadJobStatus = 'queued' | 'uploading' | 'completed' | 'failed';
 
 export interface SparkUploadJob {
   id: string;
+  batchId: string;
   authorId: string;
   authorName: string;
   authorPhotoURL: string;
@@ -91,17 +105,20 @@ class SparkUploadQueueManager {
   }
 
   public enqueue(input: SparkUploadJobInput): string {
-    // Clear any old failed jobs before queuing a new Spark upload
     this.jobs = this.jobs.filter((j) => j.status !== 'failed');
 
     const now = Date.now();
     const jobId = `sparkjob_${now}_${Math.random().toString(36).substring(2, 7)}`;
+    const batchId = `batch_${now}_${Math.random().toString(36).substring(2, 6)}`;
     const firstSlide = input.slides[0];
     const totalCount = input.slides.length;
-    const safeAuthorAvatar = sanitizeAvatarUrlForFirestore(input.authorPhotoURL, input.authorId);
+    const safeAuthorAvatar = ensureHttpsMediaUrl(
+      sanitizeAvatarUrlForFirestore(input.authorPhotoURL, input.authorId)
+    );
 
     const newJob: SparkUploadJob = {
       id: jobId,
+      batchId,
       authorId: input.authorId,
       authorName: input.authorName,
       authorPhotoURL: safeAuthorAvatar,
@@ -112,12 +129,13 @@ class SparkUploadQueueManager {
       status: 'queued',
       statusText:
         totalCount > 1
-          ? `Queued ${totalCount} Sparks for Cloudinary upload...`
-          : 'Queued Spark for Cloudinary upload...',
+          ? `Posting ${totalCount} Spark slides...`
+          : 'Posting Spark...',
       createdAt: now,
       input: {
         ...input,
         authorPhotoURL: safeAuthorAvatar,
+        slides: input.slides.map((s) => ({ ...s })),
       },
     };
 
@@ -128,16 +146,26 @@ class SparkUploadQueueManager {
     return jobId;
   }
 
+  /**
+   * Retries a failed Spark job.
+   * Slides whose media already uploaded (`uploadedMediaUrl` starts with 'https://') or text slides
+   * will NOT re-upload their media; only the remaining uploads or Firestore saves are retried.
+   */
   public retryJob(jobId: string): void {
     const target = this.jobs.find((j) => j.id === jobId);
     if (!target || target.status !== 'failed') return;
 
+    const alreadyUploadedAllMedia = target.input.slides.every(
+      (s) => s.mediaType === 'text' || (s.uploadedMediaUrl && s.uploadedMediaUrl.startsWith('https://'))
+    );
+
     this.updateJob(jobId, {
       status: 'queued',
-      progress: 5,
-      completedCount: 0,
+      progress: alreadyUploadedAllMedia ? 90 : 8,
       error: undefined,
-      statusText: 'Re-uploading Spark file from browser to Cloudinary...',
+      statusText: alreadyUploadedAllMedia
+        ? 'Saving your Spark (media already uploaded)...'
+        : 'Retrying Spark upload...',
     });
 
     void this.processQueue();
@@ -164,7 +192,7 @@ class SparkUploadQueueManager {
   }
 
   private async executeJob(job: SparkUploadJob): Promise<void> {
-    const { id: jobId, input } = job;
+    const { id: jobId, batchId, input } = job;
     const slides = input.slides;
     const total = slides.length;
 
@@ -178,25 +206,25 @@ class SparkUploadQueueManager {
       progress: 10,
       statusText:
         total > 1
-          ? `Uploading ${total} Sparks in background...`
-          : 'Uploading Spark in background...',
+          ? `Uploading ${total} Spark slides...`
+          : 'Uploading Spark...',
     });
 
-    const baseTimeMs = Date.now();
-    const batchId = `batch_${baseTimeMs}`;
+    const baseTimeMs = job.createdAt || Date.now();
     const slideProgress = new Array<number>(total).fill(10);
-    let completedSlides = 0;
+    let completedSlides = slides.filter((s) => s.savedToFirestore).length;
+    const createdSparks: Spark[] = [];
 
     const updateOverallProgress = (slideIdx: number, pct: number, label?: string) => {
       slideProgress[slideIdx] = Math.max(slideProgress[slideIdx], Math.min(100, pct));
       const avg = Math.round(slideProgress.reduce((a, b) => a + b, 0) / total);
       const nextStatusText = label
         ? total > 1
-          ? `Spark ${slideIdx + 1}/${total}: ${label}`
+          ? `Slide ${slideIdx + 1}/${total}: ${label}`
           : label
         : total > 1
-        ? `Uploading Spark ${Math.min(completedSlides + 1, total)} of ${total}...`
-        : 'Uploading Spark in background...';
+        ? `Uploading slide ${Math.min(completedSlides + 1, total)} of ${total}...`
+        : 'Uploading Spark...';
 
       this.updateJob(jobId, {
         progress: Math.max(12, Math.min(99, avg)),
@@ -208,12 +236,92 @@ class SparkUploadQueueManager {
     try {
       await Promise.all(
         slides.map(async (slide, i) => {
-          const sparkId = `spark_${baseTimeMs + i}_${Math.random().toString(36).substring(2, 7)}`;
-          // Offset createdAt by +i seconds so multi-post Sparks strictly preserve slide order
+          if (slide.savedToFirestore) {
+            slideProgress[i] = 100;
+            return;
+          }
+
+          const sparkId = slide.id && slide.id.startsWith('spark_')
+            ? slide.id
+            : `spark_${baseTimeMs + i}_${Math.random().toString(36).substring(2, 7)}`;
+          slide.id = sparkId;
+
+          // Offset createdAt by +i seconds so multi-slide Sparks strictly preserve slide order
           const createdAtIso = new Date(baseTimeMs + i * 1000).toISOString();
           const expiresAtIso = new Date(baseTimeMs + 24 * 60 * 60 * 1000).toISOString();
 
-          const sparkPayload: Record<string, any> = {
+          const hasUploadedMedia = Boolean(
+            slide.uploadedMediaUrl && slide.uploadedMediaUrl.startsWith('https://')
+          );
+
+          if (!hasUploadedMedia) {
+            if (slide.mediaType === 'image') {
+              const imgUpload = await uploadSparkImageToStorage({
+                sparkId,
+                userId: input.authorId,
+                file: slide.file,
+                dataUrl: slide.mediaDataUrl,
+                onProgress: (pct) => {
+                  updateOverallProgress(i, pct, `Uploading photo (${pct}%)...`);
+                },
+              });
+              const safeUrl = ensureHttpsMediaUrl(imgUpload.downloadUrl);
+              if (!safeUrl || !safeUrl.startsWith('https://')) {
+                throw new Error('Media server did not return a valid https:// photo link.');
+              }
+              slide.uploadedMediaUrl = safeUrl;
+              slide.uploadedThumbUrl = safeUrl;
+              slide.uploadedStoragePath = imgUpload.storagePath;
+              slide.uploadedWidth = imgUpload.width;
+              slide.uploadedHeight = imgUpload.height;
+              slide.uploadedMediaSafety = imgUpload.mediaSafety || 'safe';
+            } else if (slide.mediaType === 'video') {
+              if (!slide.file) {
+                throw new Error('Video file is missing for Spark upload. Please select the video again.');
+              }
+              const videoRes = await uploadSparkVideoToStorage({
+                sparkId,
+                userId: input.authorId,
+                file: slide.file,
+                isProUser: input.isProTier,
+                metadata: slide.videoMeta || undefined,
+                onProgress: (pct, statusLabel) => {
+                  updateOverallProgress(i, pct, statusLabel);
+                },
+              });
+
+              const safeVideoUrl = ensureHttpsMediaUrl(videoRes.downloadUrl);
+              if (!safeVideoUrl || !safeVideoUrl.startsWith('https://')) {
+                throw new Error('Media server did not return a valid https:// video link.');
+              }
+
+              const candidateThumb =
+                ensureHttpsMediaUrl(videoRes.thumbnailUrl) ||
+                (safeVideoUrl.includes('res.cloudinary.com')
+                  ? safeVideoUrl.replace(/\.[a-zA-Z0-9]+(\?.*)?$/, '.jpg')
+                  : '');
+              const safeThumbUrl = candidateThumb.startsWith('https://') ? candidateThumb : '';
+
+              slide.uploadedMediaUrl = safeVideoUrl;
+              slide.uploadedThumbUrl = safeThumbUrl;
+              slide.uploadedStoragePath = videoRes.storagePath;
+              slide.uploadedDuration = videoRes.durationSeconds;
+              slide.uploadedWidth = videoRes.width;
+              slide.uploadedHeight = videoRes.height;
+              slide.uploadedFileSize = videoRes.fileSize;
+              slide.uploadedMimeType = videoRes.mimeType;
+              slide.uploadedMediaSafety = 'safe';
+            }
+          }
+
+          updateOverallProgress(i, 95, 'Saving Spark...');
+
+          const resolvedText = (slide.caption || '').trim();
+          const safeAuthorPhoto = ensureHttpsMediaUrl(
+            sanitizeAvatarUrlForFirestore(input.authorPhotoURL, input.authorId)
+          );
+
+          const sparkPayload: Partial<Spark> & { id: string; authorId: string } = {
             id: sparkId,
             batchId,
             slideIndex: i,
@@ -222,14 +330,44 @@ class SparkUploadQueueManager {
             authorEmail: input.authorEmail,
             authorName: input.authorName,
             authorUsername: input.authorUsername,
-            authorPhotoURL: input.authorPhotoURL,
-            legendaryTag: slide.legendaryTag || '🏆 Legendary Win',
-            caption: (slide.caption || '').trim(),
+            authorPhoto: safeAuthorPhoto,
+            authorPhotoURL: safeAuthorPhoto,
+            kind: 'spark',
+            type: slide.mediaType,
             mediaType: slide.mediaType,
-            mediaSafety: 'safe',
+            text: resolvedText,
+            caption: resolvedText,
+            textBgColor:
+              slide.mediaType === 'text'
+                ? slide.textBgColor || 'linear-gradient(135deg, #2563EB 0%, #7C3AED 100%)'
+                : undefined,
+            legendaryTag: slide.legendaryTag || '✨ Spark',
+            mediaUrl: slide.uploadedMediaUrl || '',
+            thumbUrl: slide.uploadedThumbUrl || '',
+            thumbnailUrl: slide.uploadedThumbUrl || undefined,
+            storagePath: slide.uploadedStoragePath || undefined,
+            duration: slide.uploadedDuration || 0,
+            videoDurationSeconds: slide.uploadedDuration || undefined,
+            videoWidth: slide.uploadedWidth,
+            videoHeight: slide.uploadedHeight,
+            videoFileSize: slide.uploadedFileSize,
+            videoMimeType: slide.uploadedMimeType,
+            videoFileName: slide.file?.name,
+            audience: input.audience || 'public',
+            commentsOn: input.commentsOn !== undefined ? input.commentsOn : true,
+            mediaSafety: slide.uploadedMediaSafety || 'safe',
             moderationChecked: true,
             moderationCheckedAt: createdAtIso,
             hasVideoChunks: false,
+            sourcePostId: slide.sourcePostId || undefined,
+            songTitle: input.attachedSong?.trackName,
+            songArtist: input.attachedSong?.artistName,
+            songAlbumArt: input.attachedSong?.artworkUrl100?.startsWith('http')
+              ? ensureHttpsMediaUrl(input.attachedSong.artworkUrl100)
+              : undefined,
+            songPreviewUrl: input.attachedSong?.previewUrl?.startsWith('http')
+              ? ensureHttpsMediaUrl(input.attachedSong.previewUrl)
+              : undefined,
             likes: [],
             likesCount: 0,
             likedUsers: [],
@@ -240,88 +378,11 @@ class SparkUploadQueueManager {
             expiresAt: expiresAtIso,
           };
 
-          if (slide.sourcePostId) {
-            sparkPayload.sourcePostId = slide.sourcePostId;
-          }
-
-          if (input.attachedSong) {
-            sparkPayload.songTitle = input.attachedSong.trackName;
-            sparkPayload.songArtist = input.attachedSong.artistName;
-            if (input.attachedSong.artworkUrl100?.startsWith('http')) {
-              sparkPayload.songAlbumArt = input.attachedSong.artworkUrl100;
-            }
-            if (input.attachedSong.previewUrl?.startsWith('http')) {
-              sparkPayload.songPreviewUrl = input.attachedSong.previewUrl;
-            }
-          }
-
-          if (slide.mediaType === 'image') {
-            const imgUpload = await uploadSparkImageToStorage({
-              sparkId,
-              userId: input.authorId,
-              file: slide.file,
-              dataUrl: slide.mediaDataUrl,
-              onProgress: (pct) => {
-                updateOverallProgress(i, pct, `Uploading photo (${pct}%)...`);
-              },
-            });
-            if (!imgUpload.downloadUrl || !imgUpload.downloadUrl.startsWith('http')) {
-              throw new Error('Cloudinary photo upload did not return a valid secure_url.');
-            }
-            sparkPayload.mediaUrl = imgUpload.downloadUrl;
-            if (imgUpload.mediaSafety) {
-              sparkPayload.mediaSafety = imgUpload.mediaSafety;
-            }
-            if (imgUpload.storagePath) {
-              sparkPayload.storagePath = imgUpload.storagePath;
-            }
-            if (imgUpload.width) sparkPayload.videoWidth = imgUpload.width;
-            if (imgUpload.height) sparkPayload.videoHeight = imgUpload.height;
-          } else if (slide.mediaType === 'video') {
-            if (!slide.file) {
-              throw new Error('Video file is missing for Spark upload. Please select the video again.');
-            }
-            const videoRes = await uploadSparkVideoToStorage({
-              sparkId,
-              userId: input.authorId,
-              file: slide.file,
-              isProUser: input.isProTier,
-              metadata: slide.videoMeta || undefined,
-              onProgress: (pct, statusLabel) => {
-                updateOverallProgress(i, pct, statusLabel);
-              },
-            });
-
-            if (
-              !videoRes.downloadUrl ||
-              videoRes.downloadUrl.startsWith('data:video/') ||
-              !videoRes.downloadUrl.startsWith('http')
-            ) {
-              throw new Error(
-                'Cloudinary upload did not return a valid secure_url for Spark video.'
-              );
-            }
-
-            const cloudThumbUrl =
-              videoRes.thumbnailUrl && videoRes.thumbnailUrl.startsWith('http')
-                ? videoRes.thumbnailUrl
-                : videoRes.downloadUrl.replace(/\.[a-zA-Z0-9]+(\?.*)?$/, '.jpg');
-
-            sparkPayload.mediaUrl = videoRes.downloadUrl;
-            sparkPayload.storagePath = videoRes.storagePath;
-            sparkPayload.thumbnailUrl = cloudThumbUrl;
-            sparkPayload.videoFileName = slide.file.name;
-            sparkPayload.videoDurationSeconds = videoRes.durationSeconds;
-            sparkPayload.videoWidth = videoRes.width;
-            sparkPayload.videoHeight = videoRes.height;
-            sparkPayload.videoFileSize = videoRes.fileSize;
-            sparkPayload.videoMimeType = videoRes.mimeType;
-            sparkPayload.hasVideoChunks = false;
-          }
-
-          await setDoc(doc(db, 'sparks', sparkId), cleanFirestoreData(sparkPayload));
+          const savedSpark = await saveSparkDocument(sparkPayload);
+          slide.savedToFirestore = true;
+          createdSparks.push(savedSpark);
           completedSlides += 1;
-          updateOverallProgress(i, 100, 'Saved to Spark!');
+          updateOverallProgress(i, 100, 'Saved!');
         })
       );
 
@@ -331,33 +392,37 @@ class SparkUploadQueueManager {
         completedCount: total,
         statusText:
           total > 1
-            ? `Published ${total} Sparks to your 24h story! 🔥`
-            : 'Spark published to your 24h story! 🔥',
+            ? `Posted ${total} slides to your 24h Spark!`
+            : 'Spark posted to your 24h story!',
       });
 
       if (input.onComplete) {
         try {
-          input.onComplete();
+          input.onComplete(createdSparks);
         } catch {
           // ignore callback error
         }
       }
 
-      // Automatically dismiss completed notification after 4.5s
       setTimeout(() => {
         this.dismissJob(jobId);
-      }, 4500);
+      }, 4000);
     } catch (error: any) {
       const formattedError = formatVideoUploadError(error, {
         isProUser: input.isProTier,
-        maxAllowedSeconds: input.isProTier ? 90 : 60,
+        maxAllowedSeconds: 30,
         storagePath: `wavelink/${input.authorId}/spark`
       });
       this.updateJob(jobId, {
         status: 'failed',
-        error: formattedError || 'Spark upload encountered an issue. Tap Retry to try again.',
-        statusText: 'Spark upload failed — tap Retry',
+        error: formattedError || 'Could not post Spark. Tap Try again.',
+        statusText: 'Spark failed — tap Try again',
       });
+      if (input.onError) {
+        try {
+          input.onError(formattedError, jobId);
+        } catch {}
+      }
     }
   }
 }

@@ -98,9 +98,11 @@ import {
   Trophy,
   Info,
   ShieldAlert,
-  VolumeX
+  VolumeX,
+  Terminal
 } from 'lucide-react';
 import { NotificationSettingsPanel } from './NotificationSettingsPanel';
+import { DeveloperDiagnosticsPanel } from './DeveloperDiagnosticsPanel';
 import { UnifiedPostCard } from './UnifiedPostCard';
 import { TeenParentalSettingsPanel } from './TeenParentalSettingsPanel';
 import { ParentDashboardView } from './ParentDashboardView';
@@ -206,7 +208,8 @@ type SettingsSection =
   | 'upgrades'
   | 'admin_updates'
   | 'admin_challenges'
-  | 'moderation_queue';
+  | 'moderation_queue'
+  | 'developer';
 
 type ProfileContentTab = 'posts' | 'reels' | 'saved' | 'tagged';
 type ProfileMainTab = 'posts' | 'achievements' | 'challenges' | 'about';
@@ -1707,6 +1710,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               iconBg: 'bg-amber-500/15 border-amber-500/25',
               label: language === 'sw' ? 'Foleni ya Usalama' : 'Moderation Queue',
               onClick: () => setActiveSettingsSection('moderation_queue')
+            },
+            {
+              id: 'developer',
+              icon: <Terminal size={18} className="text-emerald-500" />,
+              iconBg: 'bg-emerald-500/15 border-emerald-500/25',
+              label: 'Developer',
+              onClick: () => setActiveSettingsSection('developer')
             }
           ]
         : []),
@@ -2469,6 +2479,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {
                         id: 'moderation_queue' as SettingsSection,
                         label: language === 'sw' ? 'Foleni ya Usalama' : 'Moderation Queue'
+                      },
+                      {
+                        id: 'developer' as SettingsSection,
+                        label: 'Developer'
                       }
                     ]
                   : []),
@@ -2650,6 +2664,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {activeSettingsSection === 'moderation_queue' && isAdmin && (
         <ModerationQueuePanel isAdmin={isAdmin} onToast={triggerModToast} />
       )}
+
+      {/* =====================================================================
+          SECTION: DEVELOPER DIAGNOSTICS (Strictly Admin Only)
+      ===================================================================== */}
+      {activeSettingsSection === 'developer' && isAdmin && <DeveloperDiagnosticsPanel />}
 
       {/* =====================================================================
           SECTION: AI UPGRADES & FEEDBACK INBOX
@@ -4499,6 +4518,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </span>
                         <span className="text-[11px] text-[#78716C] block">
                           Create weekly challenges, choose winners &amp; custom badges
+                        </span>
+                      </div>
+                    </div>
+                    <ChevronRight size={16} className="text-[#78716C]" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSettingsSection('developer')}
+                    className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] hover:bg-emerald-50/60 border border-[var(--border-hairline)] flex items-center justify-between gap-3 transition text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center shrink-0">
+                        <Terminal size={16} />
+                      </div>
+                      <div>
+                        <span className="text-xs font-extrabold text-[#1C1917] block">
+                          Developer
+                        </span>
+                        <span className="text-[11px] text-[#78716C] block">
+                          Run post self-test &amp; clear failed upload queue
                         </span>
                       </div>
                     </div>

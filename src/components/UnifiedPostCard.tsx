@@ -1,14 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Heart, Layers, Pin, Play, Sparkles } from 'lucide-react';
+import { Heart, Layers, Pin, Play } from 'lucide-react';
 import type { Post } from '../types';
-import { Avatar } from './Avatar';
-import { BadgeIconGlyph } from './BadgeIconGlyph';
 import { getCachedUserProfile } from '../firebase';
-import { resolveUnifiedBadge } from '../services/challengesService';
 import { cleanCaption } from '../utils/cleanCaption';
 import { useAuth } from '../context/AuthContext';
 import { SensitiveMediaGate } from './SensitiveMediaGate';
 import { getMediaSafetyVisibility } from '../utils/contentModeration';
+import { resolveMediaDisplayUrl } from '../utils/mediaUrl';
 
 export interface UnifiedPostCardProps {
   post: Post;
@@ -27,19 +25,87 @@ export interface UnifiedPostCardProps {
   onLongPressQuickActions?: (post: Post) => void;
 }
 
-function canDesktopHoverPreview(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return false;
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+const TEXT_CARD_PALETTE = [
+  'linear-gradient(135deg, #2563EB 0%, #0D9488 100%)',
+  'linear-gradient(135deg, #7C3AED 0%, #EC4899 100%)',
+  'linear-gradient(135deg, #EA580C 0%, #F59E0B 100%)',
+  'linear-gradient(135deg, #0F172A 0%, #1E293B 100%)',
+  'linear-gradient(135deg, #059669 0%, #10B981 100%)',
+  'linear-gradient(135deg, #E11D48 0%, #FB7185 100%)',
+];
+
+function getDeterministicTextBg(post: Post): string {
+  if (post.textBgColor && typeof post.textBgColor === 'string') {
+    return post.textBgColor;
+  }
+  const seed = String(post.id || post.authorId || 'wave');
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return TEXT_CARD_PALETTE[hash % TEXT_CARD_PALETTE.length];
+}
+
+function isDataSaverOrLowEffectsActive(): boolean {
+  if (typeof window === 'undefined') return true;
   const htmlEl = document.documentElement;
   if (
     htmlEl.getAttribute('data-lite-mode') === 'true' ||
     htmlEl.getAttribute('data-low-effects') === 'true' ||
-    htmlEl.getAttribute('data-battery-saver') === 'true'
+    htmlEl.getAttribute('data-battery-saver') === 'true' ||
+    htmlEl.getAttribute('data-data-saver') === 'true'
   ) {
+    return true;
+  }
+  try {
+    if (
+      localStorage.getItem('wavelink_data_saver') === 'true' ||
+      localStorage.getItem('wavelink_low_effects') === 'true'
+    ) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  const conn = (navigator as any)?.connection;
+  if (conn) {
+    if (conn.saveData === true) return true;
+    const eff = String(conn.effectiveType || '').toLowerCase();
+    if (eff === 'slow-2g' || eff === '2g') return true;
+  }
+  return false;
+}
+
+function canDesktopHoverPreview(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  if (!window.matchMedia('(min-width: 1024px) and (hover: hover) and (pointer: fine)').matches) {
     return false;
   }
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+  if (isDataSaverOrLowEffectsActive()) return false;
   return true;
+}
+
+function canMobileCenteredPreview(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  if (!window.matchMedia('(max-width: 767px)').matches) return false;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+  if (isDataSaverOrLowEffectsActive()) return false;
+  return true;
+}
+
+// Singleton coordinator so only ONE video card plays at a time across desktop hover or mobile centered preview
+let activeGlobalPreviewPostId: string | null = null;
+const globalPreviewListeners = new Set<(activeId: string | null) => void>();
+
+function setGlobalActivePreviewPostId(postId: string | null): void {
+  if (activeGlobalPreviewPostId === postId) return;
+  activeGlobalPreviewPostId = postId;
+  globalPreviewListeners.forEach((fn) => {
+    try {
+      fn(activeGlobalPreviewPostId);
+    } catch {}
+  });
 }
 
 export function formatShortDurationBadge(seconds?: number): string {
@@ -47,6 +113,16 @@ export function formatShortDurationBadge(seconds?: number): string {
   const mins = Math.floor(s / 60);
   const secs = s % 60;
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+function resolveCreatorHandle(post: Post): string {
+  const rawUsername =
+    post.authorUsername ||
+    getCachedUserProfile(post.authorId)?.username ||
+    post.authorName ||
+    'creator';
+  const cleaned = String(rawUsername).trim().replace(/^@+/, '').replace(/\s+/g, '_').toLowerCase();
+  return `@${cleaned || 'creator'}`;
 }
 
 function resolveCardAspectRatioClass(
@@ -74,19 +150,27 @@ function resolveCardAspectRatioClass(
     return 'wavelink-explore-ratio--9-16';
   }
 
-  const isVideo = Boolean(post.videoUrl || post.hasVideoChunks || post.mediaType === 'video');
+  const isVideo = Boolean(
+    post.videoUrl ||
+      post.hasVideoChunks ||
+      post.type === 'video' ||
+      post.mediaType === 'video'
+  );
   return isVideo ? 'wavelink-explore-ratio--9-16' : 'wavelink-explore-ratio--4-5';
 }
 
 export function deriveVideoPosterUrl(post: Post): string | undefined {
-  if (post.thumbnailUrl && post.thumbnailUrl.startsWith('http')) {
-    return post.thumbnailUrl;
+  const thumb = resolveMediaDisplayUrl(post.thumbUrl || post.thumbnailUrl);
+  if (thumb) {
+    return thumb;
   }
-  if (post.imageUrl && post.imageUrl.startsWith('http')) {
-    return post.imageUrl;
+  const img = resolveMediaDisplayUrl(post.imageUrl);
+  if (img) {
+    return img;
   }
-  if (post.videoUrl && post.videoUrl.includes('res.cloudinary.com')) {
-    return post.videoUrl
+  const vidUrl = resolveMediaDisplayUrl(post.mediaUrl || post.videoUrl || '');
+  if (vidUrl && vidUrl.includes('res.cloudinary.com')) {
+    return vidUrl
       .replace('/video/upload/', '/video/upload/so_1.0,w_640,c_limit,q_auto:good/')
       .replace(/\.[a-zA-Z0-9]+(\?.*)?$/, '.jpg');
   }
@@ -94,14 +178,17 @@ export function deriveVideoPosterUrl(post: Post): string | undefined {
 }
 
 /**
- * Single canonical post card component used across WaveLink:
- * Home feed (Following, Local, Trending & every pagination batch), Explore (first & later pages),
- * Search results, Profile grids, Hashtag views, Saved posts, and Challenge entries.
+ * Single shared post card component used everywhere across WaveLink:
+ * Home feed, Explore, Following, Local, Search results, Profile grids,
+ * Hashtag views, Saved posts, Challenge entries, and Reels grids.
  *
- * Variants:
- *  - Video: clean visual video frame ONLY (play + duration badge, subtle/hover heart button, desktop 200ms hover preview). Tap opens full-screen Reels.
- *  - Photo: clean visual photo frame ONLY (multi-photo stack icon if carousel, subtle/hover heart button). Tap opens Post Detail.
- *  - Text-only: clean glass card with cleanCaption() excerpt (max 4 lines) and author's small avatar + presence dot. Tap opens Post Detail.
+ * Part 3 Clean Feed Card Rules:
+ * - Never shows a filename or auto-generated caption ("Shared a new video reel: lvtemp_...mp4").
+ * - Media cards show ONLY the media, a small duration badge for videos, a small heart,
+ *   and the creator's @handle in a tiny label over a soft gradient at the bottom.
+ * - Text-only posts are shown as colorful rounded text cards, clamped to 4 lines.
+ * - Desktop: 150ms hover delay before playing muted looping preview (`preload="none"` until hovered; only one plays at a time).
+ * - Mobile: plays muted preview only when centered on screen, connection is not slow, and Data Saver / Low-effects mode is off.
  */
 export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
   ({
@@ -118,29 +205,101 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
     onOpenPostDetail,
     onToggleLike,
     onDoubleTapLike,
-    onLongPressQuickActions
+    onLongPressQuickActions,
   }) => {
-    const isVideo = Boolean(post.videoUrl || post.hasVideoChunks || post.mediaType === 'video');
-    const photoList =
+    const resolvedVideoUrl =
+      post.type === 'video' || post.mediaType === 'video' || post.videoUrl
+        ? resolveMediaDisplayUrl(post.mediaUrl || post.videoUrl || '')
+        : '';
+    const isVideo = Boolean(
+      resolvedVideoUrl || post.hasVideoChunks || post.type === 'video' || post.mediaType === 'video'
+    );
+    const photoList = (
       post.imageUrls && post.imageUrls.length > 0
         ? post.imageUrls
         : post.imageUrl
         ? [post.imageUrl]
-        : [];
+        : !isVideo && post.mediaUrl
+        ? [post.mediaUrl]
+        : []
+    )
+      .map((u) => resolveMediaDisplayUrl(u))
+      .filter(Boolean);
     const isPhoto = !isVideo && photoList.length > 0;
     const isTextOnly = !isVideo && !isPhoto;
 
+    const cardRef = useRef<HTMLDivElement | null>(null);
     const hoverTimerRef = useRef<number | null>(null);
     const longPressTimerRef = useRef<number | null>(null);
     const lastTapRef = useRef<number>(0);
     const longPressTriggeredRef = useRef<boolean>(false);
     const videoRef = useRef<HTMLVideoElement | null>(null);
-    const [isVideoReadyOnHover, setIsVideoReadyOnHover] = useState(false);
+    const [isVideoReady, setIsVideoReady] = useState(false);
+    const [globalPreviewId, setGlobalPreviewId] = useState<string | null>(
+      () => activeGlobalPreviewPostId
+    );
 
     const { userProfile } = useAuth();
     const mediaVisibility = getMediaSafetyVisibility(post.mediaSafety, userProfile);
-    const isHoverPlaying = Boolean(
-      isVideo && activeHoverPostId && activeHoverPostId === post.id && mediaVisibility === 'show'
+    const creatorHandle = resolveCreatorHandle(post);
+
+    // Subscribe to global single-active-preview coordinator
+    useEffect(() => {
+      if (!isVideo) return;
+      const listener = (activeId: string | null) => {
+        setGlobalPreviewId(activeId);
+      };
+      globalPreviewListeners.add(listener);
+      return () => {
+        globalPreviewListeners.delete(listener);
+        if (activeGlobalPreviewPostId === post.id) {
+          setGlobalActivePreviewPostId(null);
+        }
+      };
+    }, [isVideo, post.id]);
+
+    // Mobile centered preview IntersectionObserver (only when card is centered on screen & not in Data Saver / Low-effects)
+    useEffect(() => {
+      if (!isVideo || !resolvedVideoUrl || mediaVisibility !== 'show') return;
+      const el = cardRef.current;
+      if (!el || typeof IntersectionObserver === 'undefined') return;
+
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          if (!canMobileCenteredPreview()) {
+            if (activeGlobalPreviewPostId === post.id) {
+              setGlobalActivePreviewPostId(null);
+            }
+            return;
+          }
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.55) {
+            setGlobalActivePreviewPostId(post.id);
+            if (onRequestHoverPlay) onRequestHoverPlay(post.id);
+          } else if (activeGlobalPreviewPostId === post.id) {
+            setGlobalActivePreviewPostId(null);
+            if (onRequestHoverPlay) onRequestHoverPlay(null);
+          }
+        },
+        {
+          // Center band of viewport
+          rootMargin: '-28% 0px -28% 0px',
+          threshold: [0, 0.55, 0.85],
+        }
+      );
+
+      observer.observe(el);
+      return () => {
+        observer.disconnect();
+      };
+    }, [isVideo, resolvedVideoUrl, mediaVisibility, post.id, onRequestHoverPlay]);
+
+    const isPreviewActive = Boolean(
+      isVideo &&
+        resolvedVideoUrl &&
+        mediaVisibility === 'show' &&
+        (globalPreviewId === post.id || (activeHoverPostId && activeHoverPostId === post.id))
     );
 
     useEffect(() => {
@@ -156,8 +315,8 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
 
     useEffect(() => {
       const videoEl = videoRef.current;
-      if (!isHoverPlaying) {
-        setIsVideoReadyOnHover(false);
+      if (!isPreviewActive) {
+        setIsVideoReady(false);
         if (videoEl) {
           try {
             videoEl.pause();
@@ -168,38 +327,45 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
         return;
       }
 
-      if (videoEl && post.videoUrl) {
+      if (videoEl && resolvedVideoUrl) {
         try {
-          if (videoEl.getAttribute('src') !== post.videoUrl) {
-            videoEl.setAttribute('src', post.videoUrl);
+          if (videoEl.getAttribute('src') !== resolvedVideoUrl) {
+            videoEl.setAttribute('src', resolvedVideoUrl);
           }
           videoEl.muted = true;
           const playPromise = videoEl.play();
           if (playPromise && typeof playPromise.catch === 'function') {
             playPromise.catch(() => {
-              setIsVideoReadyOnHover(false);
+              setIsVideoReady(false);
             });
           }
         } catch {
-          setIsVideoReadyOnHover(false);
+          setIsVideoReady(false);
         }
       }
-    }, [isHoverPlaying, post.videoUrl]);
+    }, [isPreviewActive, resolvedVideoUrl]);
 
+    // Desktop hover preview: wait 150ms before starting so quickly moving the mouse doesn't start many videos
     const handleMouseEnter = () => {
-      if (!isVideo || !post.videoUrl || !onRequestHoverPlay || !canDesktopHoverPreview()) return;
+      if (!isVideo || !resolvedVideoUrl || !canDesktopHoverPreview()) return;
       if (hoverTimerRef.current) {
         window.clearTimeout(hoverTimerRef.current);
       }
       hoverTimerRef.current = window.setTimeout(() => {
-        onRequestHoverPlay(post.id);
-      }, 200);
+        setGlobalActivePreviewPostId(post.id);
+        if (onRequestHoverPlay) {
+          onRequestHoverPlay(post.id);
+        }
+      }, 150);
     };
 
     const handleMouseLeave = () => {
       if (hoverTimerRef.current) {
         window.clearTimeout(hoverTimerRef.current);
         hoverTimerRef.current = null;
+      }
+      if (activeGlobalPreviewPostId === post.id) {
+        setGlobalActivePreviewPostId(null);
       }
       if (onRequestHoverPlay && activeHoverPostId === post.id) {
         onRequestHoverPlay(null);
@@ -260,12 +426,18 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
       }
     };
 
-    // 1. TEXT-ONLY VARIANT: Clean glass card with short sanitized excerpt (max 4 lines) + author avatar
+    // 1. TEXT-ONLY VARIANT: Colorful rounded text card, clamped to 4 lines, with tiny @handle & small heart
     if (isTextOnly) {
-      const cleanExcerpt = cleanCaption(post.content);
-      const squareClass = aspectOverride === 'square' ? 'aspect-square flex flex-col justify-between' : '';
+      const cleanExcerpt = cleanCaption(post.text || post.content || post.caption);
+      const bgStyle = getDeterministicTextBg(post);
+      const squareClass =
+        aspectOverride === 'square'
+          ? 'aspect-square'
+          : 'min-h-[168px] sm:min-h-[190px]';
+
       return (
         <div
+          ref={cardRef}
           role="button"
           tabIndex={0}
           data-wave-feed-item="true"
@@ -282,99 +454,74 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
               onLongPressQuickActions(post);
             }
           }}
-          className={`wavelink-explore-card wavelink-glass-post-card ${
-            compact ? 'p-3' : 'p-4'
-          } ${squareClass} cursor-pointer select-none group`}
+          style={{ background: bgStyle }}
+          className={`wavelink-explore-card relative rounded-3xl overflow-hidden ${
+            compact ? 'p-3.5' : 'p-5'
+          } ${squareClass} flex flex-col justify-between cursor-pointer select-none group shadow-md`}
         >
-          {(isPinned || badgeLabel) && (
-            <div className="mb-2 flex items-center gap-1.5">
+          {/* Top row: optional Pinned badge + small heart */}
+          <div className="flex items-center justify-between gap-2 z-10">
+            <div className="flex items-center gap-1.5">
               {isPinned && (
                 <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[9px] font-extrabold inline-flex items-center gap-1 shadow-xs">
                   <Pin size={9} />
-                  <span>Pinned</span>
-                </span>
-              )}
-              {badgeLabel && (
-                <span className="px-2 py-0.5 rounded-full bg-black/25 text-[var(--text-primary)] text-[9px] font-extrabold">
-                  {badgeLabel}
                 </span>
               )}
             </div>
-          )}
+            {onToggleLike && (
+              <button
+                type="button"
+                data-liked={isLiked ? 'true' : 'false'}
+                aria-label={isLiked ? 'Unlike post' : 'Like post'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleLike(post);
+                }}
+                className={`w-7 h-7 rounded-full flex items-center justify-center transition cursor-pointer ${
+                  isLiked
+                    ? 'bg-rose-500 text-white shadow-xs'
+                    : 'bg-black/30 text-white/90 hover:bg-black/50'
+                }`}
+              >
+                <Heart size={12} className={isLiked ? 'fill-current' : ''} />
+              </button>
+            )}
+          </div>
 
-          {cleanExcerpt ? (
-            <p
-              className={`${
-                compact ? 'text-xs' : 'text-[13px] sm:text-sm'
-              } font-semibold text-[var(--text-primary)] line-clamp-4 leading-relaxed break-words`}
-            >
-              {cleanExcerpt}
-            </p>
-          ) : (
-            <div className="min-h-[36px]" />
-          )}
+          {/* Center text clamped to 4 lines */}
+          <div className="my-auto py-3 z-10">
+            {cleanExcerpt ? (
+              <p
+                className={`${
+                  compact ? 'text-xs' : 'text-sm sm:text-base'
+                } font-extrabold text-white text-center line-clamp-4 leading-snug break-words drop-shadow-xs`}
+              >
+                {cleanExcerpt}
+              </p>
+            ) : null}
+          </div>
 
-          <div className="mt-3 pt-2.5 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Avatar
-                uid={post.authorId}
-                src={post.authorPhotoURL}
-                fallbackName={post.authorName}
-                size={compact ? 22 : 24}
-                showStatus={true}
-                className="rounded-full shrink-0"
-              />
-              {(() => {
-                const bid =
-                  post.authorHighlightedBadgeId !== undefined
-                    ? post.authorHighlightedBadgeId
-                    : getCachedUserProfile(post.authorId)?.highlightedBadgeId || null;
-                const badge = bid ? resolveUnifiedBadge(bid) : null;
-                return badge ? <BadgeIconGlyph badge={badge} size="xs" title={badge.name} /> : null;
-              })()}
-            </div>
-            <div className="flex items-center gap-1.5">
-              {post.aiGenerated && (
-                <span
-                  title="AI-generated content"
-                  className="px-1.5 py-0.5 rounded-md bg-black/25 text-[var(--text-secondary)] text-[9px] font-bold tracking-wider uppercase flex items-center gap-0.5"
-                >
-                  <Sparkles size={9} />
-                  <span>AI</span>
-                </span>
-              )}
-              {onToggleLike && (
-                <button
-                  type="button"
-                  data-liked={isLiked ? 'true' : 'false'}
-                  aria-label={isLiked ? 'Unlike post' : 'Like post'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleLike(post);
-                  }}
-                  className={`wavelink-explore-heart-btn w-7 h-7 rounded-full flex items-center justify-center transition cursor-pointer ${
-                    isLiked
-                      ? 'bg-rose-500 text-white'
-                      : 'bg-black/15 dark:bg-white/10 text-[var(--text-secondary)] hover:text-rose-500'
-                  }`}
-                >
-                  <Heart size={12} className={isLiked ? 'fill-current' : ''} />
-                </button>
-              )}
-            </div>
+          {/* Bottom soft gradient + tiny creator @handle */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/55 via-black/20 to-transparent" />
+          <div className="relative z-10 flex items-center justify-between">
+            <span className="text-[11px] font-bold text-white/95 truncate drop-shadow-xs">
+              {creatorHandle}
+            </span>
           </div>
         </div>
       );
     }
 
-    // 2. VIDEO OR PHOTO VARIANT (including Featured Card):
-    // Clean visual media ONLY — NO caption text, NO filename, NO "Trending creator", NO @username, NO like count text, NO hint text
+    // 2. VIDEO OR PHOTO VARIANT:
+    // Shows ONLY the media, a small duration badge for videos, a small heart,
+    // and the creator's @handle in a tiny label over a soft gradient at the bottom.
     const ratioClass = resolveCardAspectRatioClass(post, isFeatured, aspectOverride);
     const posterUrl = isVideo ? deriveVideoPosterUrl(post) : photoList[0];
-    const durationText = formatShortDurationBadge(post.videoDurationSeconds || post.duration);
+    const durationText = formatShortDurationBadge(post.duration || post.videoDurationSeconds);
 
     return (
       <div
+        ref={cardRef}
         role="button"
         tabIndex={0}
         data-wave-feed-item="true"
@@ -394,7 +541,6 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
         }}
         className={`wavelink-explore-card ${ratioClass} cursor-pointer select-none group bg-slate-900`}
       >
-        {/* Thumbnail / Poster Image (gated by Layer 3 SensitiveMediaGate for borderline media) */}
         <SensitiveMediaGate
           mediaSafety={post.mediaSafety}
           userProfile={userProfile}
@@ -408,12 +554,12 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
               loading="lazy"
               decoding="async"
               className={`absolute inset-0 w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02] ${
-                isHoverPlaying && isVideoReadyOnHover ? 'opacity-0' : 'opacity-100'
+                isPreviewActive && isVideoReady ? 'opacity-0' : 'opacity-100'
               }`}
             />
-          ) : isVideo && post.videoUrl ? (
+          ) : isVideo && resolvedVideoUrl ? (
             <video
-              src={`${post.videoUrl}#t=0.5`}
+              src={`${resolvedVideoUrl}#t=0.5`}
               muted
               playsInline
               preload="metadata"
@@ -422,25 +568,27 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
           ) : (
             <div
               className="absolute inset-0 w-full h-full"
-              style={{ background: 'var(--accent-gradient)' }}
+              style={{ background: 'linear-gradient(135deg, #2563EB 0%, #0D9488 100%)' }}
             />
           )}
 
-          {/* Desktop 200ms Hover Preview Video (preload="none", src attached ONLY on hover) */}
-          {isVideo && isHoverPlaying && (
+          {/* Muted Looping Preview Video (preload="none" until hovered on desktop or centered on mobile) */}
+          {isVideo && (
             <video
               ref={videoRef}
               muted
               loop
               playsInline
               preload="none"
-              onPlaying={() => setIsVideoReadyOnHover(true)}
-              className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+              onPlaying={() => setIsVideoReady(true)}
+              className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-200 ${
+                isPreviewActive && isVideoReady ? 'opacity-100' : 'opacity-0'
+              }`}
             />
           )}
         </SensitiveMediaGate>
 
-        {/* Top-left tiny icon details ONLY */}
+        {/* Top-left small duration badge for videos (or multi-photo icon) */}
         <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5 pointer-events-none">
           {isPinned && (
             <span
@@ -448,11 +596,6 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
               className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[9px] font-extrabold flex items-center gap-0.5 shadow-xs"
             >
               <Pin size={9} />
-            </span>
-          )}
-          {badgeLabel && (
-            <span className="px-2 py-0.5 rounded-full bg-black/60 text-white text-[10px] font-extrabold shadow-xs">
-              {badgeLabel}
             </span>
           )}
           {isVideo && (
@@ -466,18 +609,9 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
               <Layers size={11} />
             </span>
           )}
-          {post.aiGenerated && (
-            <span
-              title="AI-generated"
-              className="px-1.5 py-0.5 rounded-full bg-black/55 text-white/90 text-[9px] font-bold tracking-wider uppercase flex items-center gap-0.5 shadow-xs"
-            >
-              <Sparkles size={8} />
-              <span>AI</span>
-            </span>
-          )}
         </div>
 
-        {/* Top-right tiny heart button: subtle on mobile, appears on hover on desktop */}
+        {/* Top-right small heart button */}
         {onToggleLike && (
           <button
             type="button"
@@ -498,6 +632,13 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
             <Heart size={compact ? 11 : 13} className={isLiked ? 'fill-current' : ''} />
           </button>
         )}
+
+        {/* Bottom soft gradient + creator's @handle in a tiny label */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/65 via-black/25 to-transparent z-10 flex items-end px-3 pb-2">
+          <span className="text-[11px] font-bold text-white/95 truncate drop-shadow-xs">
+            {creatorHandle}
+          </span>
+        </div>
       </div>
     );
   }

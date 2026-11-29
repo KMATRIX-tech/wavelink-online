@@ -48,6 +48,8 @@ import {
   resolveVideoUrl,
   MAX_VIDEO_RAW_MB
 } from '../utils/mediaStorage';
+import { normalizePostDocument } from '../services/postService';
+import { resolveMediaDisplayUrl } from '../utils/mediaUrl';
 import { enqueueVideoUploadJob, useVideoUploadQueue } from '../services/videoUploadQueue';
 import {
   Heart,
@@ -210,14 +212,16 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     return null;
   });
 
+  const initialResolvedVideo = resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl || '');
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
     if (
-      post.videoUrl &&
-      (post.videoUrl.startsWith('https://') ||
-        post.videoUrl.startsWith('http://') ||
-        post.videoUrl.startsWith('blob:'))
+      initialResolvedVideo &&
+      (initialResolvedVideo.startsWith('https://') ||
+        initialResolvedVideo.startsWith('http://') ||
+        initialResolvedVideo.startsWith('/api/') ||
+        initialResolvedVideo.startsWith('blob:'))
     ) {
-      return post.videoUrl;
+      return initialResolvedVideo;
     }
     return null;
   });
@@ -230,28 +234,30 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
 
   useEffect(() => {
     if (!shouldMountVideo) return;
+    const directVideo = resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl || '');
     if (
-      post.videoUrl &&
-      (post.videoUrl.startsWith('https://') ||
-        post.videoUrl.startsWith('http://') ||
-        post.videoUrl.startsWith('blob:'))
+      directVideo &&
+      (directVideo.startsWith('https://') ||
+        directVideo.startsWith('http://') ||
+        directVideo.startsWith('/api/') ||
+        directVideo.startsWith('blob:'))
     ) {
-      setResolvedSrc(post.videoUrl);
+      setResolvedSrc(directVideo);
       return;
     }
 
     let mounted = true;
-    resolveVideoUrl(post.id, post.videoUrl, post.hasVideoChunks)
+    resolveVideoUrl(post.id, directVideo || post.videoUrl, post.hasVideoChunks)
       .then((url) => {
         if (mounted && url) {
-          setResolvedSrc(url);
+          setResolvedSrc(resolveMediaDisplayUrl(url));
         }
       })
       .catch(() => {});
     return () => {
       mounted = false;
     };
-  }, [shouldMountVideo, post.id, post.videoUrl, post.hasVideoChunks]);
+  }, [shouldMountVideo, post.id, post.videoUrl, post.mediaUrl, post.hasVideoChunks]);
 
   useEffect(() => {
     if (mainVideoRef.current) {
@@ -820,7 +826,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       const snapshot = await getDocs(q);
       const list: Post[] = [];
       snapshot.forEach((d) => {
-        list.push({ ...(d.data() as Post), id: d.id });
+        list.push(normalizePostDocument(d.id, d.data() as Record<string, any>));
       });
       exploreSessionCache.posts = list;
       const lastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
@@ -858,7 +864,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       const snapshot = await getDocs(q);
       const list: Post[] = [];
       snapshot.forEach((d) => {
-        list.push({ ...(d.data() as Post), id: d.id });
+        list.push(normalizePostDocument(d.id, d.data() as Record<string, any>));
       });
       if (list.length > 0) {
         mergePostsIntoSessionCache(list);
@@ -902,7 +908,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         );
         const snap = await getDocs(q);
         const found: Post[] = [];
-        snap.forEach((d) => found.push({ ...(d.data() as Post), id: d.id }));
+        snap.forEach((d) => found.push(normalizePostDocument(d.id, d.data() as Record<string, any>)));
         if (found.length > 0) {
           mergePostsIntoSessionCache(found);
         }
@@ -935,7 +941,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         );
         const snap = await getDocs(q);
         const found: Post[] = [];
-        snap.forEach((d) => found.push({ ...(d.data() as Post), id: d.id }));
+        snap.forEach((d) => found.push(normalizePostDocument(d.id, d.data() as Record<string, any>)));
         if (found.length > 0) {
           mergePostsIntoSessionCache(found);
         }
@@ -1317,7 +1323,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         const snap = await getDocs(q);
         batchReads = snap.docs.length;
         const fetched: Post[] = [];
-        snap.forEach((d) => fetched.push({ ...(d.data() as Post), id: d.id }));
+        snap.forEach((d) => fetched.push(normalizePostDocument(d.id, d.data() as Record<string, any>)));
         mergePostsIntoSessionCache(fetched);
         candidates = fetched.filter(
           (p) =>

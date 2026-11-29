@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Post } from '../types';
 import { resolveVideoUrl } from '../utils/mediaStorage';
+import { resolveMediaDisplayUrl } from '../utils/mediaUrl';
 import {
   useDataSaver,
   getOptimizedVideoUrl,
@@ -65,12 +66,15 @@ export const ReelSlideMedia: React.FC<ReelSlideMediaProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const hasVideo = Boolean(post.videoUrl || post.hasVideoChunks || post.mediaType === 'video');
-  const imageSlides =
+  const imageSlides = (
     post.imageUrls && post.imageUrls.length > 0
       ? post.imageUrls
       : post.imageUrl
       ? [post.imageUrl]
-      : [];
+      : []
+  )
+    .map((u) => resolveMediaDisplayUrl(u))
+    .filter(Boolean);
   const hasImages = !hasVideo && imageSlides.length > 0;
 
   const [resolvedSrc, setResolvedSrc] = useState<string>('');
@@ -102,7 +106,8 @@ export const ReelSlideMedia: React.FC<ReelSlideMediaProps> = ({
   const pointerDownPosRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const posterUrl = post.thumbnailUrl || post.imageUrl || imageSlides[0] || '';
+  const posterUrl =
+    resolveMediaDisplayUrl(post.thumbnailUrl || post.thumbUrl || post.imageUrl) || imageSlides[0] || '';
   const optimizedPoster = posterUrl
     ? getOptimizedImagePreviewUrl(posterUrl, isDataSaverOn) || posterUrl
     : '';
@@ -115,7 +120,7 @@ export const ReelSlideMedia: React.FC<ReelSlideMediaProps> = ({
     }
 
     let cancelled = false;
-    const rawUrl = post.videoUrl || '';
+    const rawUrl = resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl || '');
     if (rawUrl && !post.hasVideoChunks) {
       setResolvedSrc(getOptimizedVideoUrl(rawUrl, isDataSaverOn) || rawUrl);
       return;

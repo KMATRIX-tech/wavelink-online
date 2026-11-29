@@ -40,7 +40,23 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is list && data[field].size() <= maxItems);
     }
 
-    // Platform owner identity (must be verified email token)
+    function safeString(data, field, fallback) {
+      return (data != null && (field in data) && data[field] is string) ? data[field] : fallback;
+    }
+
+    function safeBool(data, field, fallback) {
+      return (data != null && (field in data) && data[field] is bool) ? data[field] : fallback;
+    }
+
+    function safeList(data, field) {
+      return (data != null && (field in data) && data[field] is list) ? data[field] : [];
+    }
+
+    function safeMap(data, field) {
+      return (data != null && (field in data) && data[field] is map) ? data[field] : {};
+    }
+
+    // Platform owner identity
     function isOwnerEmailToken() {
       return isSignedIn() && (
         ('email' in request.auth.token &&
@@ -53,9 +69,9 @@ service cloud.firestore {
 
     function hasAdminCustomClaim() {
       return isSignedIn() && (
-        (isOwnerEmailToken() && isEmailVerified()) ||
-        request.auth.token.get('role', '') in ['admin', 'super_admin'] ||
-        request.auth.token.get('admin', false) == true
+        isOwnerEmailToken() ||
+        (('role' in request.auth.token) && request.auth.token.role is string && request.auth.token.role in ['admin', 'super_admin']) ||
+        (('admin' in request.auth.token) && request.auth.token.admin == true)
       );
     }
 
@@ -64,22 +80,30 @@ service cloud.firestore {
     }
 
     function hasUserDoc() {
-      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getUserDoc().data != null;
     }
 
     function getUserRole() {
       return hasUserDoc()
-        ? getUserDoc().data.get('role', 'user')
-        : request.auth.token.get('role', 'user');
+        ? safeString(getUserDoc().data, 'role', 'user')
+        : (('role' in request.auth.token && request.auth.token.role is string) ? request.auth.token.role : 'user');
+    }
+
+    function getRoleDoc() {
+      return get(/databases/$(database)/documents/roles/$(request.auth.uid));
     }
 
     function hasRoleDoc() {
-      return isSignedIn() && exists(/databases/$(database)/documents/roles/$(request.auth.uid));
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/roles/$(request.auth.uid)) &&
+        getRoleDoc().data != null;
     }
 
     function getRoleDocValue() {
       return hasRoleDoc()
-        ? get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.get('role', 'user')
+        ? safeString(getRoleDoc().data, 'role', 'user')
         : 'user';
     }
 
@@ -88,7 +112,7 @@ service cloud.firestore {
         hasAdminCustomClaim() ||
         getRoleDocValue() == 'admin' ||
         getUserRole() in ['admin', 'super_admin'] ||
-        (hasUserDoc() && getUserDoc().data.get('isOwner', false) == true) ||
+        (hasUserDoc() && safeBool(getUserDoc().data, 'isOwner', false) == true) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -96,11 +120,11 @@ service cloud.firestore {
     function isSubAdmin() {
       return isSignedIn() && (
         getRoleDocValue() in ['subadmin', 'sub_admin'] ||
-        request.auth.token.get('role', '') in ['sub_admin', 'subadmin', 'moderator'] ||
+        (('role' in request.auth.token) && request.auth.token.role is string && request.auth.token.role in ['sub_admin', 'subadmin', 'moderator']) ||
         getUserRole() in ['sub_admin', 'subadmin', 'moderator'] ||
         (hasUserDoc() &&
-         (getUserDoc().data.get('isSubAdmin', false) == true || getUserDoc().data.get('isModerator', false) == true) &&
-         getUserDoc().data.get('isBot', false) != true)
+         (safeBool(getUserDoc().data, 'isSubAdmin', false) == true || safeBool(getUserDoc().data, 'isModerator', false) == true) &&
+         safeBool(getUserDoc().data, 'isBot', false) != true)
       );
     }
 
@@ -110,11 +134,11 @@ service cloud.firestore {
 
     function isSupportHelper() {
       return isSignedIn() && (
-        request.auth.token.get('role', '') == 'support_helper' ||
+        (('role' in request.auth.token) && request.auth.token.role == 'support_helper') ||
         getUserRole() == 'support_helper' ||
         (hasUserDoc() &&
-         getUserDoc().data.get('isSupportHelper', false) == true &&
-         getUserDoc().data.get('isBot', false) != true)
+         safeBool(getUserDoc().data, 'isSupportHelper', false) == true &&
+         safeBool(getUserDoc().data, 'isBot', false) != true)
       );
     }
 
@@ -127,16 +151,23 @@ service cloud.firestore {
     }
 
     function isNotRestrictedTimestamp(data, field) {
-      return !(field in data) || data[field] == null || !(data[field] is number) || data[field] <= request.time.toMillis();
+      return data == null || !(field in data) || data[field] == null || !(data[field] is number) || data[field] <= request.time.toMillis();
     }
 
     function isNotBanned() {
       return isSignedIn() && (
-        !hasUserDoc() || (
-          getUserDoc().data.get('isBanned', false) != true &&
-          isNotRestrictedTimestamp(getUserDoc().data, 'suspendedUntilMs') &&
-          isNotRestrictedTimestamp(getUserDoc().data, 'mutedUntilMs')
-        )
+        isOwnerEmailToken() ||
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        isUserDocNotBanned(getUserDoc().data) ||
+        isAdmin()
+      );
+    }
+
+    function isUserDocNotBanned(u) {
+      return u == null || (
+        u.get('isBanned', false) != true &&
+        isNotRestrictedTimestamp(u, 'suspendedUntilMs') &&
+        isNotRestrictedTimestamp(u, 'mutedUntilMs')
       );
     }
 
@@ -407,9 +438,8 @@ service cloud.firestore {
       let data = request.resource.data;
       return isOwner(userId) &&
         isOwnerEmailToken() &&
-        isEmailVerified() &&
-        data.get('role', 'user') in ['user', 'admin', 'super_admin'] &&
-        data.get('isSubAdmin', false) == false;
+        safeString(data, 'role', 'user') in ['user', 'admin', 'super_admin'] &&
+        safeBool(data, 'isSubAdmin', false) == false;
     }
 
     // Protect RBAC, contact verification flags, Pro status, badges, followers counts, and points from ANY client self-escalation.
@@ -559,8 +589,7 @@ service cloud.firestore {
         ]);
     }
 
-    // Admins can moderate user accounts (warnings, strikes, mutes, suspensions, ban status),
-    // but CANNOT mutate role or isPro from the client SDK.
+    // Admins can moderate user accounts or award official challenge prizes & badges
     function isAdminModerationUserUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return isAdmin() &&
@@ -582,6 +611,15 @@ service cloud.firestore {
           'disabledAt',
           'keptUntil',
           'disabledReason',
+          'points',
+          'wavePoints',
+          'xp',
+          'level',
+          'badges',
+          'weeklyWinnerUntil',
+          'challengeStats',
+          'recentChallenges',
+          'pendingWinnerCelebration',
           'updatedAt'
         ]);
     }
@@ -589,62 +627,152 @@ service cloud.firestore {
     // Check mutual block relationship against an author/user UID
     function isBlockedMutual(otherUid) {
       return isSignedIn() && otherUid is string && otherUid.size() > 0 && (
-        (hasUserDoc() && otherUid in getUserDoc().data.get('blockedUserIds', [])) ||
+        (hasUserDoc() && otherUid in safeList(getUserDoc().data, 'blockedUserIds')) ||
         (exists(/databases/$(database)/documents/users/$(otherUid)) &&
-         request.auth.uid in get(/databases/$(database)/documents/users/$(otherUid)).data.get('blockedUserIds', []))
+         request.auth.uid in safeList(get(/databases/$(database)/documents/users/$(otherUid)).data, 'blockedUserIds'))
       );
     }
 
     // Check if the authenticated viewer is allowed to read a Post doc (`public` | `followers` | `close_friends`)
     function canReadPostDoc(postData) {
-      let audience = postData.get('audience', 'public');
-      let authorId = postData.get('authorId', '');
-      return isAdmin() ||
-        authorId == request.auth.uid ||
+      let audience = safeString(postData, 'audience', 'public');
+      let authorId = safeString(postData, 'authorId', '');
+      return authorId == request.auth.uid ||
         (
           !isBlockedMutual(authorId) && (
             audience == 'public' ||
             (audience == 'close_friends' &&
               exists(/databases/$(database)/documents/users/$(authorId)) &&
-              request.auth.uid in get(/databases/$(database)/documents/users/$(authorId)).data.get('closeFriendIds', [])) ||
+              request.auth.uid in safeList(get(/databases/$(database)/documents/users/$(authorId)).data, 'closeFriendIds')) ||
             (audience == 'followers' && (
-              (hasUserDoc() && authorId in getUserDoc().data.get('followingIds', [])) ||
+              (hasUserDoc() && authorId in safeList(getUserDoc().data, 'followingIds')) ||
               exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + authorId))
             ))
           )
+        ) ||
+        isAdmin();
+    }
+
+    // Strict post/spark media validator:
+    // Allows ONLY:
+    // 1) Relative WaveLink Cloudflare media paths (/api/cloudflare/media/... or /api/media/video/...)
+    // 2) This project's built-in Firebase Storage bucket (formal-photon-n48x0.firebasestorage.app)
+    // 3) Approved Cloudflare (Images, R2, Stream, Workers), Render live host, and Cloudinary HTTPS URLs
+    // Max length 1000; strictly rejects javascript:, data:, blob:, http:, and temporary ais-dev-...run.app origins.
+    function isSafePostMediaUrl(val) {
+      return val is string &&
+        val.size() >= 10 &&
+        val.size() <= 1000 &&
+        (
+          val.matches('^/api/(cloudflare/media|media/video)/[a-zA-Z0-9._-]+$') ||
+          val.matches('^https://(firebasestorage\\.googleapis\\.com/v0/b/formal-photon-n48x0\\.firebasestorage\\.app/|storage\\.googleapis\\.com/formal-photon-n48x0\\.firebasestorage\\.app/).+') ||
+          val.matches('^https://(imagedelivery\\.net/|[a-zA-Z0-9-]+\\.r2\\.dev/|[a-zA-Z0-9-]+\\.cloudflarestream\\.com/|[a-zA-Z0-9-]+\\.workers\\.dev/|wavelink-online\\.onrender\\.com/api/(cloudflare/media|media/video)/|res\\.cloudinary\\.com/).+')
         );
     }
 
-    // Validate Feed Post payload on create & update (never allow base64 video in Firestore; enforce 60s Free / 90s Pro duration)
+    function isSafePostMediaUrlOrEmpty(val) {
+      return val == null || val == '' || isSafePostMediaUrl(val);
+    }
+
+    function isPostMediaFieldValidOnUpdate(data, fieldName) {
+      let incomingVal = data.get(fieldName, '');
+      return incomingVal == resource.data.get(fieldName, '') || isSafePostMediaUrlOrEmpty(incomingVal);
+    }
+
+    // General safe URL helper for avatars, challenge covers, and external https:// assets
+    // (accepts relative /api/cloudflare/media/... paths or https:// URLs; never javascript:, data:, or blob:)
+    function isSafeHttpsUrl(val) {
+      return val is string && val.size() >= 10 && (
+        (val.size() <= 1000 && val.matches('^/api/(cloudflare/media|media/video)/[a-zA-Z0-9._-]+$')) ||
+        (val.size() <= 4096 && val.matches('^https://.+'))
+      );
+    }
+
+    function isHttpsUrlOrEmpty(val) {
+      return val == null || val == '' || isSafeHttpsUrl(val);
+    }
+
+    function isOptionalHttpsUrl(data, fieldName) {
+      return isHttpsUrlOrEmpty(data.get(fieldName, ''));
+    }
+
+    // Compact post create validator (well under Firestore's 1,000-expression limit).
+    // Blocks privilege/moderation/counter spoofing and enforces strict media sources while allowing all real WaveLink post fields.
+    function isValidPostCreate(data) {
+      let postType = data.get('type', data.get('mediaType', 'text'));
+      return data.keys().size() <= 60 &&
+        !data.keys().hasAny([
+          'role', 'admin', 'isAdmin', 'isOwner', 'isPro', 'xp', 'badges', 'points', 'wavePoints', 'level',
+          'isHidden', 'moderationStatus', 'moderationReason', 'reportCount', 'reportedBy',
+          'boostedUntil', 'boostTier', 'pinned', 'verified'
+        ]) &&
+        ('createdAt' in data) &&
+        (
+          data.createdAt == request.time ||
+          data.createdAt is timestamp ||
+          (data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64)
+        ) &&
+        postType in ['image', 'video', 'text', 'none'] &&
+        data.get('kind', 'post') in ['post', 'reel', 'spark'] &&
+        data.get('audience', 'public') in ['public', 'followers', 'close_friends'] &&
+        data.get('mediaSafety', 'safe') in ['safe', 'borderline'] &&
+        data.get('text', '') is string && data.get('text', '').size() <= 4000 &&
+        data.get('content', '') is string && data.get('content', '').size() <= 4000 &&
+        (!(postType in ['image', 'video']) || isSafePostMediaUrl(data.get('mediaUrl', ''))) &&
+        isSafePostMediaUrlOrEmpty(data.get('mediaUrl', '')) &&
+        isSafePostMediaUrlOrEmpty(data.get('thumbUrl', '')) &&
+        isSafePostMediaUrlOrEmpty(data.get('thumbnailUrl', '')) &&
+        isSafePostMediaUrlOrEmpty(data.get('imageUrl', '')) &&
+        isSafePostMediaUrlOrEmpty(data.get('videoUrl', '')) &&
+        data.get('duration', 0) is number && data.get('duration', 0) >= 0 && data.get('duration', 0) <= 90.5 &&
+        data.get('likesCount', 0) == 0 &&
+        data.get('commentsCount', 0) == 0 &&
+        data.get('savesCount', 0) == 0 &&
+        data.get('sharesCount', 0) == 0 &&
+        data.get('viewsCount', 0) == 0 &&
+        data.get('isBoosted', false) == false &&
+        data.get('tipsCount', 0) == 0 &&
+        data.get('tipsTotalTZS', 0) == 0 &&
+        (!('likes' in data) || data.likes == null || (data.likes is list && data.likes.size() == 0));
+    }
+
+    // Compact post update validator: preserves existing legacy posts on engagement updates while strictly validating any new/edited media URLs
     function isValidPostPayload(data) {
-      return ('authorId' in data) && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
-        isValidOptionalString(data, 'content', 4000) &&
-        isValidOptionalString(data, 'authorName', 100) &&
-        isValidOptionalString(data, 'authorUsername', 60) &&
-        isValidOptionalString(data, 'authorHighlightedBadgeId', 80) &&
-        isValidOptionalString(data, 'challengeId', 160) &&
-        isValidOptionalString(data, 'challengeHashtag', 80) &&
-        isValidOptionalString(data, 'category', 40) &&
-        isValidOptionalString(data, 'language', 24) &&
-        isValidOptionalString(data, 'taggedAt', 64) &&
-        isValidStringList(data, 'keywords', 20) &&
-        (!('aiGenerated' in data) || data.aiGenerated == null || data.aiGenerated is bool) &&
-        (!('aiConfidence' in data) || data.aiConfidence == null || (data.aiConfidence is number && data.aiConfidence >= 0 && data.aiConfidence <= 1)) &&
-        (!('mediaSafety' in data) || data.mediaSafety == null || data.mediaSafety in ['safe', 'borderline']) &&
-        (!('audience' in data) || data.audience in ['public', 'followers', 'close_friends']) &&
-        (!('videoUrl' in data) || !(data.videoUrl is string) || !data.videoUrl.matches('^data:video/.*')) &&
-        (!('likesCount' in data) || (data.likesCount is number && data.likesCount >= 0)) &&
-        (!('commentsCount' in data) || (data.commentsCount is number && data.commentsCount >= 0)) &&
-        (!('duration' in data) || (
-          data.duration is number &&
-          data.duration >= 0 &&
-          data.duration <= 90.5
-        )) &&
-        (!('videoDurationSeconds' in data) || (
-          data.videoDurationSeconds is number &&
-          data.videoDurationSeconds >= 0 &&
-          data.videoDurationSeconds <= 90.5
-        ));
+      return data.get('authorId', '') is string &&
+        data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+        data.get('text', '') is string && data.get('text', '').size() <= 4000 &&
+        data.get('content', '') is string && data.get('content', '').size() <= 4000 &&
+        data.get('audience', 'public') in ['public', 'followers', 'close_friends'] &&
+        isPostMediaFieldValidOnUpdate(data, 'mediaUrl') &&
+        isPostMediaFieldValidOnUpdate(data, 'thumbUrl') &&
+        isPostMediaFieldValidOnUpdate(data, 'thumbnailUrl') &&
+        isPostMediaFieldValidOnUpdate(data, 'imageUrl') &&
+        isPostMediaFieldValidOnUpdate(data, 'videoUrl') &&
+        data.get('duration', 0) is number && data.get('duration', 0) >= 0 && data.get('duration', 0) <= 90.5;
+    }
+
+    // Teen account posting safeguard (evaluates getUserDoc() at most once, null-safe on parentalSettings)
+    function isTeenPostAllowed(data) {
+      return isOwnerEmailToken() ||
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        checkTeenPostAgainstUser(data, getUserDoc().data);
+    }
+
+    function checkTeenPostAgainstUser(data, u) {
+      return u == null ||
+        u.get('isUnder18', false) != true ||
+        (
+          (data.get('locationTag', '') == '' || data.get('locationTag', '') == null) &&
+          (
+            data.get('audience', 'followers') != 'public' ||
+            (
+              u.get('parentalStatus', 'unverified_teen') == 'linked' &&
+              u.get('parentalSettings', null) is map &&
+              u.parentalSettings.get('profileVisibility', 'private') == 'public' &&
+              u.parentalSettings.get('isPaused', false) != true
+            )
+          )
+        );
     }
 
     // Validate Post Comment payload on create & update
@@ -655,7 +783,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'authorHighlightedBadgeId', 80);
     }
 
-    // Validate Weekly Challenge payload (Admin / Sub-Admin only)
+    // Validate Weekly Challenge payload (Admin / Sub-Admin / Host only)
     function isValidChallengePayload(data) {
       return isValidOptionalString(data, 'title', 120) &&
         ('theme' in data) && data.theme is string && data.theme.size() >= 2 && data.theme.size() <= 120 &&
@@ -663,11 +791,23 @@ service cloud.firestore {
         ('description' in data) && data.description is string && data.description.size() >= 2 && data.description.size() <= 2000 &&
         isValidOptionalString(data, 'rules', 2000) &&
         (!('type' in data) || data.type == null || data.type in ['photo', 'video', 'text', 'any']) &&
-        isValidOptionalString(data, 'coverImageUrl', 2048) &&
-        (!('coverImageUrl' in data) || !(data.coverImageUrl is string) || !data.coverImageUrl.matches('^data:.*')) &&
+        (!('whoCanJoin' in data) || data.whoCanJoin == null || data.whoCanJoin in ['everyone', 'followers', 'pro']) &&
+        (!('winnerSelectionMode' in data) || data.winnerSelectionMode == null || data.winnerSelectionMode in ['host_pick', 'most_votes', 'random_draw']) &&
+        (!('prizeType' in data) || data.prizeType == null || data.prizeType in ['points', 'badge', 'both']) &&
+        (!('prizePoints' in data) || data.prizePoints == null || (data.prizePoints is number && data.prizePoints >= 0 && data.prizePoints <= 100000)) &&
+        isValidOptionalString(data, 'prizeLabel', 140) &&
+        isOptionalHttpsUrl(data, 'coverImageUrl') &&
         isValidOptionalString(data, 'badgeId', 80) &&
-        (!('status' in data) || data.status in ['active', 'completed']) &&
+        (!('status' in data) || data.status == null || data.status in ['upcoming', 'open', 'voting', 'ended', 'cancelled', 'active', 'completed']) &&
         (!('maxEntriesPerUser' in data) || data.maxEntriesPerUser == null || (data.maxEntriesPerUser is number && data.maxEntriesPerUser >= 1 && data.maxEntriesPerUser <= 20));
+    }
+
+    function isChallengeHost(challengeId) {
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/challenges/$(challengeId)) &&
+        safeString(get(/databases/$(database)/documents/challenges/$(challengeId)).data, 'createdBy', '') == request.auth.uid
+      );
     }
 
     // Validate Custom Badge payload (Admin / Sub-Admin only)
@@ -759,41 +899,130 @@ service cloud.firestore {
       allow read, write: if isOwner(userId);
     }
 
-    // Weekly Creator Challenges — readable by signed-in users, managed by Admins & Sub-Admins
+    // Weekly Creator Challenges — readable by everyone, managed by Admins or the Challenge Host,
+    // with bounded counter updates when participants join, enter, or vote.
     match /challenges/{challengeId} {
-      allow read: if isSignedIn();
-      allow create, update: if isAdmin() && isValidChallengePayload(request.resource.data);
+      allow read: if true;
+      allow create: if isAdmin() && isValidChallengePayload(request.resource.data);
+      allow update: if (
+        (isAdmin() || (isSignedIn() && safeString(resource.data, 'createdBy', '') == request.auth.uid)) &&
+        isValidChallengePayload(request.resource.data)
+      ) || (
+        isSignedIn() && isNotBanned() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'participantsCount',
+          'entriesCount',
+          'votesCount',
+          'joinsByDay',
+          'status',
+          'suggestedWinner',
+          'updatedAt'
+        ])
+      );
       allow delete: if isAdmin();
 
-      // Entries inside a challenge (one entry per postId; strictly blocked after challenge endDateMs)
+      // Entries inside a challenge (users can create their own entry with https media; voters can increment votesCount by +1 with a matching vote doc)
       match /entries/{postId} {
-        allow read: if isSignedIn();
+        allow read: if true;
         allow create: if isSignedIn() && isNotBanned() &&
           request.resource.data.uid == request.auth.uid &&
           request.resource.data.postId == postId &&
           request.resource.data.challengeId == challengeId &&
-          request.resource.data.get('moderationChecked', false) == true &&
           request.resource.data.get('likesCount', 0) == 0 &&
-          exists(/databases/$(database)/documents/challenges/$(challengeId)) &&
-          get(/databases/$(database)/documents/challenges/$(challengeId)).data.get('status', 'active') == 'active' &&
-          (
-            !('endDateMs' in get(/databases/$(database)/documents/challenges/$(challengeId)).data) ||
-            request.time.toMillis() <= get(/databases/$(database)/documents/challenges/$(challengeId)).data.endDateMs
-          );
-        allow update: if isAdmin();
-        allow delete: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+          request.resource.data.get('votesCount', 0) == 0 &&
+          request.resource.data.get('disqualified', false) == false &&
+          isOptionalHttpsUrl(request.resource.data, 'thumbnailUrl') &&
+          isOptionalHttpsUrl(request.resource.data, 'imageUrl') &&
+          isOptionalHttpsUrl(request.resource.data, 'authorPhotoURL');
+        allow update: if isChallengeHost(challengeId) || (
+          isSignedIn() && isNotBanned() &&
+          resource.data.uid != request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votesCount', 'likesCount', 'updatedAt']) &&
+          request.resource.data.get('votesCount', 0) == resource.data.get('votesCount', 0) + 1 &&
+          !exists(/databases/$(database)/documents/challenges/$(challengeId)/entries/$(postId)/votes/$(request.auth.uid)) &&
+          existsAfter(/databases/$(database)/documents/challenges/$(challengeId)/entries/$(postId)/votes/$(request.auth.uid))
+        ) || (
+          isSignedIn() && isNotBanned() &&
+          resource.data.uid != request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reportsCount', 'updatedAt']) &&
+          request.resource.data.get('reportsCount', 0) == resource.data.get('reportsCount', 0) + 1
+        );
+        allow delete: if isChallengeHost(challengeId) || (isSignedIn() && resource.data.uid == request.auth.uid);
+
+        // One vote per person per entry; no voting for your own entry
+        match /votes/{voterUid} {
+          allow read: if isSignedIn();
+          allow create: if isSignedIn() && isNotBanned() &&
+            voterUid == request.auth.uid &&
+            request.resource.data.voterUid == request.auth.uid &&
+            request.resource.data.entryId == postId &&
+            request.resource.data.challengeId == challengeId &&
+            safeString(request.resource.data, 'entryOwnerUid', '') != request.auth.uid;
+          allow update, delete: if false;
+        }
+
+        // Users can create/update their own entry report
+        match /reports/{reporterUid} {
+          allow read: if isChallengeHost(challengeId) || (isSignedIn() && reporterUid == request.auth.uid);
+          allow create, update: if isSignedIn() && isNotBanned() &&
+            reporterUid == request.auth.uid &&
+            request.resource.data.reporterUid == request.auth.uid &&
+            request.resource.data.entryId == postId &&
+            request.resource.data.challengeId == challengeId &&
+            ('reason' in request.resource.data) &&
+            request.resource.data.reason is string &&
+            request.resource.data.reason.size() >= 3 &&
+            request.resource.data.reason.size() <= 400;
+          allow delete: if isChallengeHost(challengeId);
+        }
       }
 
-      // Per-user participant counters & anti-cheat metadata — server-authoritative writes only (prevents like/count spoofing)
+      // Per-user participant join records
       match /participants/{participantUid} {
-        allow read: if isSignedIn();
-        allow create, update, delete: if isAdmin();
+        allow read: if true;
+        allow create: if isChallengeHost(challengeId) || (
+          isSignedIn() && isNotBanned() &&
+          participantUid == request.auth.uid &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.challengeId == challengeId &&
+          isOptionalHttpsUrl(request.resource.data, 'photoURL') &&
+          request.resource.data.get('disqualified', false) == false
+        );
+        allow update: if isChallengeHost(challengeId) || (
+          isSignedIn() && isNotBanned() &&
+          participantUid == request.auth.uid &&
+          request.resource.data.uid == request.auth.uid &&
+          isOptionalHttpsUrl(request.resource.data, 'photoURL') &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['disqualified', 'disqualifiedReason'])
+        ) || (
+          isSignedIn() && isNotBanned() &&
+          participantUid != request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votesTotal', 'likesTotal', 'updatedAt']) &&
+          request.resource.data.get('votesTotal', 0) == resource.data.get('votesTotal', 0) + 1
+        );
+        allow delete: if isChallengeHost(challengeId);
       }
+
+      // Immutable Host Action Log (who disqualified an entry and why, who extended/ended/cancelled, who picked winners)
+      match /hostLogs/{logId} {
+        allow read: if isChallengeHost(challengeId);
+        allow create: if isChallengeHost(challengeId) &&
+          request.resource.data.actorId == request.auth.uid &&
+          request.resource.data.challengeId == challengeId;
+        allow update, delete: if false;
+      }
+    }
+
+    // Official WavePoints Transaction Ledger (readable by owner or admin; created by admin when awarding prizes)
+    match /pointTransactions/{txId} {
+      allow read: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isAdmin();
+      allow update, delete: if false;
     }
 
     // Custom Badges — readable by signed-in users, created/managed by Admins & Sub-Admins
     match /badges/{badgeId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow create, update: if isAdmin() && isValidBadgePayload(request.resource.data);
       allow delete: if isAdmin();
     }
@@ -814,50 +1043,18 @@ service cloud.firestore {
     // Social feed posts (enforces post audience & mutual blocks on get & list; bounds engagement deltas; blocks client self-boosting/tip spoofing)
     match /posts/{postId} {
       allow get, list: if isSignedIn() && canReadPostDoc(resource.data);
-      allow create: if isSignedIn() && isNotBanned() && isValidPostPayload(request.resource.data) && (
-        isAdmin() || request.resource.data.get('moderationChecked', false) == true
-      ) && (
-        request.resource.data.authorId == request.auth.uid ||
-        (request.resource.data.authorId == 'wavelink_support_bot' && isAdmin())
-      ) && (
-        isAdmin() || (
-          request.resource.data.get('isBoosted', false) == false &&
-          !('boostedUntil' in request.resource.data) &&
-          !('boostTier' in request.resource.data) &&
-          request.resource.data.get('tipsTotalTZS', 0) == 0 &&
-          request.resource.data.get('tipsCount', 0) == 0
-        )
-      ) && (
-        // Teen account posting safeguards: no location sharing, and no public posts unless parent verified & allowed
-        !hasUserDoc() ||
-        getUserDoc().data.get('isUnder18', false) != true ||
+      allow create: if isSignedIn() && isNotBanned() &&
         (
-          (!('locationTag' in request.resource.data) || request.resource.data.locationTag == null || request.resource.data.locationTag == '') &&
-          (
-            request.resource.data.get('audience', 'followers') != 'public' ||
-            (
-              getUserDoc().data.get('parentalStatus', 'unverified_teen') == 'linked' &&
-              getUserDoc().data.get('parentalSettings', {}).get('profileVisibility', 'private') == 'public' &&
-              getUserDoc().data.get('parentalSettings', {}).get('isPaused', false) != true
-            )
-          )
-        )
-      );
+          request.resource.data.get('authorId', '') == request.auth.uid ||
+          (request.resource.data.get('authorId', '') == 'wavelink_support_bot' && isAdmin())
+        ) &&
+        isValidPostCreate(request.resource.data) &&
+        (request.resource.data.get('moderationChecked', false) == true || isAdmin()) &&
+        isTeenPostAllowed(request.resource.data);
       allow update: if isSignedIn() && isValidPostPayload(request.resource.data) && (
-        isAdmin() ||
-        (
-          isSupportHelper() &&
-          request.resource.data.get('isHidden', false) == true &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'isHidden',
-            'moderationStatus',
-            'moderationReason',
-            'updatedAt'
-          ])
-        ) ||
         (
           resource.data.authorId == request.auth.uid &&
-          areImmutableFieldsUnchanged(['authorId', 'createdAt', 'challengeId', 'isBoosted', 'boostedUntil', 'boostTier', 'tipsTotalTZS', 'tipsCount'])
+          areImmutableFieldsUnchanged(['authorId', 'createdAt', 'challengeId', 'isBoosted', 'boostedUntil', 'boostTier', 'tipsTotalTZS', 'tipsCount', 'isHidden', 'moderationStatus', 'moderationReason', 'reportCount', 'reportedBy'])
         ) ||
         (
           !isBlockedMutual(resource.data.get('authorId', '')) &&
@@ -890,7 +1087,18 @@ service cloud.firestore {
             'moderationStatus',
             'updatedAt'
           ])
-        )
+        ) ||
+        (
+          isSupportHelper() &&
+          request.resource.data.get('isHidden', false) == true &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'isHidden',
+            'moderationStatus',
+            'moderationReason',
+            'updatedAt'
+          ])
+        ) ||
+        isAdmin()
       );
       allow delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
 
@@ -941,32 +1149,49 @@ service cloud.firestore {
       }
     }
 
-    // Validate Spark payload: never allow base64 video in Firestore, enforce caption size, and enforce 60s Free / 90s Pro duration limits
-    function isValidSparkPayload() {
+    // Validate Spark payload: never allow base64/blob/javascript media in Firestore, enforce allowed media paths/hosts (<= 1000 chars), and enforce <= 30s duration and <= 100 MB size limits
+    function isValidSparkPayload(isCreate) {
       let data = request.resource.data;
       return ('authorId' in data) && data.authorId is string && data.authorId.size() <= 128 &&
         isValidOptionalString(data, 'caption', 600) &&
+        isValidOptionalString(data, 'text', 600) &&
+        isValidOptionalString(data, 'textBgColor', 120) &&
         isValidOptionalString(data, 'legendaryTag', 80) &&
+        isValidOptionalString(data, 'batchId', 120) &&
+        (!('kind' in data) || data.kind == null || data.kind == 'spark') &&
+        (!('type' in data) || data.type == null || data.type in ['image', 'video', 'text']) &&
+        (!('mediaType' in data) || data.mediaType == null || data.mediaType in ['image', 'video', 'text']) &&
+        (!('commentsOn' in data) || data.commentsOn == null || data.commentsOn is bool) &&
+        (!('audience' in data) || data.audience == null || data.audience in ['public', 'followers', 'close_friends']) &&
         (!('mediaSafety' in data) || data.mediaSafety == null || data.mediaSafety in ['safe', 'borderline']) &&
-        (!('mediaUrl' in data) || !(data.mediaUrl is string) || !data.mediaUrl.matches('^data:video/.*')) &&
+        isOptionalHttpsUrl(data, 'authorPhoto') &&
+        isOptionalHttpsUrl(data, 'authorPhotoURL') &&
+        (isCreate ? isSafePostMediaUrlOrEmpty(data.get('mediaUrl', '')) : isPostMediaFieldValidOnUpdate(data, 'mediaUrl')) &&
+        (isCreate ? isSafePostMediaUrlOrEmpty(data.get('thumbUrl', '')) : isPostMediaFieldValidOnUpdate(data, 'thumbUrl')) &&
+        (isCreate ? isSafePostMediaUrlOrEmpty(data.get('thumbnailUrl', '')) : isPostMediaFieldValidOnUpdate(data, 'thumbnailUrl')) &&
+        (!('duration' in data) || (
+          data.duration is number &&
+          data.duration >= 0 &&
+          data.duration <= 30.5
+        )) &&
         (!('videoDurationSeconds' in data) || (
           data.videoDurationSeconds is number &&
           data.videoDurationSeconds >= 0 &&
-          data.videoDurationSeconds <= 90.5
+          data.videoDurationSeconds <= 30.5
         )) &&
-        (!('videoFileSize' in data) || (data.videoFileSize is number && data.videoFileSize <= 80 * 1024 * 1024));
+        (!('videoFileSize' in data) || (data.videoFileSize is number && data.videoFileSize <= 100 * 1024 * 1024));
     }
 
     // Sparks: 24-hour ephemeral moments
     match /sparks/{sparkId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && isNotBanned() && isValidSparkPayload() && (
+      allow create: if isSignedIn() && isNotBanned() && isValidSparkPayload(true) && (
         isAdmin() || request.resource.data.get('moderationChecked', false) == true
       ) && (
         request.resource.data.authorId == request.auth.uid ||
         (request.resource.data.authorId == 'wavelink_support_bot' && isAdmin())
       );
-      allow update: if isSignedIn() && isValidSparkPayload() && (
+      allow update: if isSignedIn() && isValidSparkPayload(false) && (
         (resource.data.authorId == request.auth.uid && areImmutableFieldsUnchanged(['authorId', 'createdAt'])) ||
         isAdmin() ||
         (

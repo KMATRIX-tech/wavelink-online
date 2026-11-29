@@ -376,11 +376,16 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
     };
   }, [currentSpark?.id, currentSpark?.songPreviewUrl, isMuted, isPaused, isOverlayOpen]);
 
-  // Photo progress timer: Photos last 6 seconds (6000ms)
+  // Photo & Text Spark progress timer: Photos and Text Sparks last 6 seconds (6000ms)
   useEffect(() => {
     if (!currentSpark || isPaused || isVideoBuffering || isOverlayOpen) return;
 
-    if (currentSpark.mediaType === 'image') {
+    const isPhotoOrText =
+      currentSpark.mediaType === 'image' ||
+      currentSpark.mediaType === 'text' ||
+      currentSpark.type === 'text';
+
+    if (isPhotoOrText) {
       const stepMs = 40;
       const increment = (stepMs / PHOTO_DURATION_MS) * 100;
 
@@ -1123,6 +1128,19 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
                 </div>
               )}
             </>
+          ) : currentSpark.type === 'text' || currentSpark.mediaType === 'text' ? (
+            <div
+              className="relative z-10 w-full h-full flex items-center justify-center p-7 text-center pointer-events-none"
+              style={{
+                background:
+                  currentSpark.textBgColor ||
+                  'linear-gradient(135deg, #2563EB 0%, #7C3AED 100%)'
+              }}
+            >
+              <p className="text-white font-extrabold text-xl sm:text-2xl leading-relaxed break-words max-w-[340px] drop-shadow-md">
+                {currentSpark.text || currentSpark.caption || 'Wave Spark ✨'}
+              </p>
+            </div>
           ) : (
             <img
               src={currentSpark.mediaUrl}

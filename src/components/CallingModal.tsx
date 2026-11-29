@@ -65,6 +65,8 @@ import {
   extractIceCandidateInfo,
 } from '../utils/webrtcConfig';
 import { useBottomSheetLock } from '../utils/sheetLock';
+import { usePeerVideoSnapshot } from '../hooks/usePeerVideoSnapshot';
+import { PeerVideoBackdrop } from './PeerVideoBackdrop';
 
 interface LegacyChatContact {
   id: string;
@@ -389,6 +391,50 @@ export const CallingModal: React.FC<CallingModalProps> = ({
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
 
+  const [stageSize, setStageSize] = useState<{ width: number; height: number } | null>(null);
+
+  const isRemoteVideoActive =
+    normalizedMode === 'video' &&
+    hasRemoteVideoTrack &&
+    !isRemoteVideoPaused &&
+    (callState === 'connected' || callState === 'connecting' || callState === 'reconnecting');
+
+  const {
+    snapshotUrl: peerVideoSnapshotUrl,
+    previousSnapshotUrl: previousPeerVideoSnapshotUrl,
+    videoDimensions: peerVideoDimensions,
+    clearSnapshot: clearPeerVideoSnapshot,
+  } = usePeerVideoSnapshot({
+    videoRef: remoteVideoRef,
+    isActive: isRemoteVideoActive,
+    intervalMs: 2400,
+    maxWidth: 160,
+    resetKey: `${propCallId || 'live'}_${resolvedRecipientId}_${retryAttempt}`,
+  });
+
+  // Track call stage dimensions so mismatched-orientation peer video displays uncropped over the blurred snapshot
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageSize((prev) =>
+          prev &&
+          Math.abs(prev.width - rect.width) < 2 &&
+          Math.abs(prev.height - rect.height) < 2
+            ? prev
+            : { width: rect.width, height: rect.height }
+        );
+      }
+    };
+    updateSize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   // Candidate queues, ordering flags & diagnostics
   const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const pendingLocalCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
@@ -570,7 +616,8 @@ export const CallingModal: React.FC<CallingModalProps> = ({
       cameraTrackBeforeShareRef.current = null;
     }
     setIsScreenSharing(false);
-  }, [clearTimers]);
+    clearPeerVideoSnapshot();
+  }, [clearTimers, clearPeerVideoSnapshot]);
 
   // Keep local & remote media elements synced with their streams
   useEffect(() => {
@@ -2439,11 +2486,20 @@ export const CallingModal: React.FC<CallingModalProps> = ({
   const isOutgoingRingingOnly =
     !effectiveIsIncoming && callState === 'ringing';
 
-  const showRemoteVideo =
-    normalizedMode === 'video' &&
-    hasRemoteVideoTrack &&
-    !isRemoteVideoPaused &&
-    (callState === 'connected' || callState === 'connecting' || callState === 'reconnecting');
+  const showRemoteVideo = isRemoteVideoActive;
+
+  const shouldContainRemoteVideo = Boolean(
+    showRemoteVideo &&
+      peerVideoDimensions &&
+      stageSize &&
+      stageSize.width > 0 &&
+      stageSize.height > 0 &&
+      (() => {
+        const videoAspect = peerVideoDimensions.width / peerVideoDimensions.height;
+        const stageAspect = stageSize.width / stageSize.height;
+        return Math.max(videoAspect / stageAspect, stageAspect / videoAspect) > 1.45;
+      })()
+  );
 
   const hasRealRemotePhoto = Boolean(
     resolvedRecipientAvatar &&
@@ -2476,10 +2532,20 @@ export const CallingModal: React.FC<CallingModalProps> = ({
 
   return (
     <div ref={containerRef} className="wavelink-call-overlay">
+      {/* Immersive blurred ambient backdrop driven by live peer video snapshot (visible around floating desktop/tablet call shell) */}
+      <PeerVideoBackdrop
+        variant="overlay"
+        snapshotUrl={peerVideoSnapshotUrl}
+        previousSnapshotUrl={previousPeerVideoSnapshotUrl}
+        fallbackPhotoUrl={resolvedRecipientAvatar}
+        hasRealFallbackPhoto={hasRealRemotePhoto}
+        onFallbackPhotoError={() => setRemoteAvatarError(true)}
+      />
+
       {/* Hidden audio element guarantees remote audio playback even in voice-only mode */}
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
-      <div className="wavelink-call-shell">
+      <div className="wavelink-call-shell relative z-10">
         {/* TOP HEADER:
             - Mobile (<768px): Person's name + live call timer / status (auto-toggles on tap)
             - Desktop (>=1024px): Clean top-left title ("Video Call with ..." / "Voice Call with ...") + peer name (no timer here) */}
@@ -2622,74 +2688,81 @@ export const CallingModal: React.FC<CallingModalProps> = ({
           </div>
         </header>
 
-        {/* STAGE: Full-bleed peer video (with blurred DP / theme gradient avatar fallback) + draggable local PiP */}
+        {/* STAGE: Blurred peer video snapshot backdrop + live peer video + draggable local PiP */}
         <div ref={stageRef} onClick={handleStageTap} className="wavelink-call-stage">
           <div className="wavelink-call-remote-pane">
+            {/* Persistent blurred background layer using peer video snapshot (with avatar & theme fallback) */}
+            <PeerVideoBackdrop
+              variant="stage"
+              snapshotUrl={peerVideoSnapshotUrl}
+              previousSnapshotUrl={previousPeerVideoSnapshotUrl}
+              fallbackPhotoUrl={resolvedRecipientAvatar}
+              hasRealFallbackPhoto={hasRealRemotePhoto}
+              onFallbackPhotoError={() => setRemoteAvatarError(true)}
+            />
+
             {/* Always-mounted remote video element so audio/video tracks stay attached seamlessly */}
             <video
               ref={remoteVideoRef}
               autoPlay
               playsInline
               className={`wavelink-call-remote-video ${
+                shouldContainRemoteVideo ? 'wavelink-call-remote-video--contain' : ''
+              } ${
                 showRemoteVideo ? 'opacity-100' : 'opacity-0 pointer-events-none'
               }`}
             />
 
-            {/* Blurred DP / Theme Gradient Avatar Stage (Outgoing/Ringing, Voice Calls, Camera Off, or Failure) */}
+            {/* Avatar & Status Overlay (Outgoing/Ringing, Voice Calls, Camera Off, or Failure) */}
             {!showRemoteVideo && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center overflow-hidden">
-                {hasRealRemotePhoto ? (
-                  <img
-                    src={resolvedRecipientAvatar}
-                    alt=""
-                    aria-hidden="true"
-                    onError={() => setRemoteAvatarError(true)}
-                    className="absolute inset-0 w-full h-full object-cover scale-125 pointer-events-none"
-                    style={{ filter: 'blur(36px) saturate(1.25)' }}
-                  />
-                ) : (
-                  <div
-                    className="absolute inset-0 wavelink-call-theme-gradient pointer-events-none"
-                    aria-hidden="true"
-                  />
-                )}
-                <div
-                  className="absolute inset-0 pointer-events-none"
-                  style={{
-                    background:
-                      'linear-gradient(180deg, rgba(6,10,20,0.62) 0%, rgba(6,10,20,0.44) 45%, rgba(6,10,20,0.86) 100%)',
-                  }}
-                />
-
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center overflow-hidden">
                 <div className="relative z-10 flex flex-col items-center wavelink-call-avatar-stack">
-                  <div className="relative mb-4 wavelink-call-avatar-frame w-[120px] h-[120px] flex items-center justify-center">
+                  <div className="relative mb-4 wavelink-call-avatar-frame w-[124px] h-[124px] flex items-center justify-center">
                     {!isFailureTerminalState && callState !== 'connected' && (
                       <>
                         <div
-                          className="absolute inset-0 rounded-full wavelink-call-pulse-ring"
-                          style={{
-                            border:
-                              '2px solid color-mix(in srgb, var(--accent-primary) 78%, #38bdf8)',
-                          }}
+                          aria-hidden="true"
+                          className="absolute -inset-4 rounded-full wavelink-call-ring-aura"
                         />
                         <div
-                          className="absolute -inset-2 rounded-full wavelink-call-pulse-ring--delayed"
-                          style={{
-                            border:
-                              '2px solid color-mix(in srgb, var(--accent-secondary) 65%, #ffffff)',
-                          }}
+                          aria-hidden="true"
+                          className="absolute inset-0 rounded-full wavelink-call-pulse-ring"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="absolute -inset-1.5 rounded-full wavelink-call-pulse-ring--delayed"
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="absolute -inset-2.5 rounded-full wavelink-call-pulse-ring--third"
                         />
                       </>
                     )}
-                    <img
-                      src={resolvedRecipientAvatar}
-                      alt={resolvedRecipientName}
-                      className="wavelink-call-avatar-img w-[120px] h-[120px] rounded-full object-cover relative bg-slate-900"
-                      style={{
-                        boxShadow:
-                          '0 0 0 3px color-mix(in srgb, var(--accent-primary) 75%, #ffffff), 0 20px 44px rgba(0, 0, 0, 0.55)',
-                      }}
-                    />
+                    <div
+                      className={`relative w-full h-full rounded-full flex items-center justify-center ${
+                        !isFailureTerminalState && callState !== 'connected'
+                          ? 'wavelink-call-avatar-heartbeat'
+                          : ''
+                      }`}
+                    >
+                      {!isFailureTerminalState && callState !== 'connected' && (
+                        <div
+                          aria-hidden="true"
+                          className="absolute -inset-[4px] rounded-full wavelink-call-ring-spinner"
+                        />
+                      )}
+                      <img
+                        src={resolvedRecipientAvatar}
+                        alt={resolvedRecipientName}
+                        className="wavelink-call-avatar-img w-[116px] h-[116px] rounded-full object-cover relative bg-slate-900"
+                        style={{
+                          boxShadow:
+                            !isFailureTerminalState && callState !== 'connected'
+                              ? '0 0 0 2.5px rgba(7, 11, 20, 0.9), 0 20px 44px rgba(0, 0, 0, 0.55)'
+                              : '0 0 0 3px color-mix(in srgb, var(--accent-primary) 75%, #ffffff), 0 20px 44px rgba(0, 0, 0, 0.55)',
+                        }}
+                      />
+                    </div>
                   </div>
 
                   <h3 className="text-2xl lg:text-[1.75rem] font-extrabold text-white tracking-tight truncate max-w-[82vw]">

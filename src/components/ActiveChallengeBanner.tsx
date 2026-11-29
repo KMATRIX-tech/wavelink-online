@@ -4,6 +4,7 @@ import {
   Clock,
   FileText,
   Flame,
+  Gift,
   Plus,
   Sparkles,
   Trophy,
@@ -13,10 +14,10 @@ import {
 import { CreatorChallenge } from '../types';
 import {
   formatCountdownParts,
+  getChallengeNormalizedStatus,
+  getChallengePrizeDisplay,
   isChallengeExpired,
-  resolveUnifiedBadge,
 } from '../services/challengesService';
-import { BadgeIconGlyph } from './BadgeIconGlyph';
 
 interface ActiveChallengeBannerProps {
   challenge: CreatorChallenge | null;
@@ -50,9 +51,18 @@ export const ActiveChallengeBanner: React.FC<ActiveChallengeBannerProps> = ({
   if (!challenge) return null;
 
   const title = challenge.title || challenge.theme || 'Weekly Challenge';
+  const normStatus = getChallengeNormalizedStatus(challenge);
   const expired = isChallengeExpired(challenge) || countdown.expired;
-  const linkedBadge = resolveUnifiedBadge(challenge.badgeId);
+  const prizeText = getChallengePrizeDisplay(challenge);
   const entryType = challenge.type || 'any';
+
+  const statusMeta = {
+    upcoming: { label: 'Upcoming', bg: 'rgba(59,130,246,0.2)', border: 'rgba(59,130,246,0.45)', color: '#93c5fd' },
+    open: { label: 'Open', bg: 'rgba(16,185,129,0.2)', border: 'rgba(16,185,129,0.45)', color: '#6ee7b7' },
+    voting: { label: 'Voting', bg: 'rgba(245,158,11,0.2)', border: 'rgba(245,158,11,0.45)', color: '#fcd34d' },
+    ended: { label: 'Ended', bg: 'rgba(239,68,68,0.18)', border: 'rgba(239,68,68,0.4)', color: '#fca5a5' },
+    cancelled: { label: 'Ended', bg: 'rgba(148,163,184,0.18)', border: 'rgba(148,163,184,0.4)', color: '#cbd5e1' },
+  }[normStatus] || { label: 'Open', bg: 'rgba(16,185,129,0.2)', border: 'rgba(16,185,129,0.45)', color: '#6ee7b7' };
 
   const typeMeta = {
     photo: { label: 'Photo', Icon: Camera },
@@ -64,7 +74,7 @@ export const ActiveChallengeBanner: React.FC<ActiveChallengeBannerProps> = ({
 
   return (
     <section
-      aria-label="Active Weekly Challenge"
+      aria-label="Active Challenge"
       className={`relative overflow-hidden rounded-2xl border shadow-lg transition-all ${className}`}
       style={{
         borderColor: 'var(--border-subtle, rgba(255,255,255,0.12))',
@@ -72,7 +82,6 @@ export const ActiveChallengeBanner: React.FC<ActiveChallengeBannerProps> = ({
         color: 'var(--text-primary, #ffffff)',
       }}
     >
-      {/* Optional cover image with dark legibility scrim */}
       {challenge.coverImageUrl ? (
         <div className="absolute inset-0 pointer-events-none">
           <img
@@ -101,18 +110,18 @@ export const ActiveChallengeBanner: React.FC<ActiveChallengeBannerProps> = ({
 
       <div className={`relative z-10 ${compact ? 'p-4 sm:p-5' : 'p-5 sm:p-6'}`}>
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          {/* Left copy & metadata */}
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
               <span
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg uppercase tracking-wider text-[11px]"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg uppercase tracking-wider text-[11px] font-extrabold border"
                 style={{
-                  backgroundColor: 'var(--accent-primary, #8b5cf6)',
-                  color: '#ffffff',
+                  backgroundColor: statusMeta.bg,
+                  borderColor: statusMeta.border,
+                  color: statusMeta.color,
                 }}
               >
                 <Flame className="w-3.5 h-3.5 shrink-0" />
-                Weekly Challenge
+                {statusMeta.label}
               </span>
               <span
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] border"
@@ -138,49 +147,33 @@ export const ActiveChallengeBanner: React.FC<ActiveChallengeBannerProps> = ({
               </span>
             </div>
 
-            <div className="flex items-start gap-2.5">
-              <div className="min-w-0">
-                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight leading-snug break-words">
-                  {title}
-                </h2>
-                <p
-                  className="text-xs sm:text-sm mt-1 line-clamp-2"
-                  style={{ color: 'var(--text-secondary, rgba(255,255,255,0.78))' }}
-                >
-                  {challenge.description}
-                </p>
-              </div>
+            <div className="min-w-0">
+              <h2 className="text-lg sm:text-xl font-extrabold tracking-tight leading-snug break-words">
+                {title}
+              </h2>
+              <p
+                className="text-xs sm:text-sm mt-1 line-clamp-2"
+                style={{ color: 'var(--text-secondary, rgba(255,255,255,0.78))' }}
+              >
+                {challenge.description}
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs pt-0.5">
-              <span
-                className="font-bold"
-                style={{ color: 'var(--accent-primary, #a78bfa)' }}
-              >
-                {challenge.hashtag}
+              <span className="inline-flex items-center gap-1.5 font-extrabold text-sm text-amber-400">
+                <Gift className="w-4 h-4 shrink-0" />
+                <span>Prize: {prizeText}</span>
               </span>
               <span
-                className="inline-flex items-center gap-1 tabular-nums"
-                style={{ color: 'var(--text-secondary, rgba(255,255,255,0.72))' }}
+                className="inline-flex items-center gap-1 tabular-nums font-semibold"
+                style={{ color: 'var(--text-secondary, rgba(255,255,255,0.78))' }}
               >
                 <Users className="w-3.5 h-3.5 shrink-0" />
-                {challenge.participantsCount || 0} joined · {challenge.entriesCount || 0} entries
+                {challenge.participantsCount || 0} people joined
               </span>
-              {challenge.maxEntriesPerUser ? (
-                <span style={{ color: 'var(--text-secondary, rgba(255,255,255,0.72))' }}>
-                  Max {challenge.maxEntriesPerUser}/creator
-                </span>
-              ) : null}
-              {linkedBadge ? (
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <BadgeIconGlyph badge={linkedBadge} size="xs" />
-                  <span>Prize: {linkedBadge.name}</span>
-                </span>
-              ) : null}
             </div>
           </div>
 
-          {/* Right actions — >= 44px touch targets */}
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
             <button
               type="button"
@@ -195,7 +188,7 @@ export const ActiveChallengeBanner: React.FC<ActiveChallengeBannerProps> = ({
               }}
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>{expired ? 'Entries Closed' : 'Join with a post'}</span>
+              <span>{expired ? 'Ended' : 'Join & Enter'}</span>
             </button>
 
             {onOpenWinnersWall && (challenge.winners?.length || challenge.winnerUserId) ? (
@@ -225,7 +218,7 @@ export const ActiveChallengeBanner: React.FC<ActiveChallengeBannerProps> = ({
                   color: 'var(--text-primary, #ffffff)',
                 }}
               >
-                All challenges
+                Open Challenge
               </button>
             ) : null}
           </div>
@@ -234,3 +227,4 @@ export const ActiveChallengeBanner: React.FC<ActiveChallengeBannerProps> = ({
     </section>
   );
 };
+

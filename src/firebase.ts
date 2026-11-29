@@ -481,9 +481,38 @@ export const CLOUDINARY_IMAGE_UPLOAD_URL = `https://api.cloudinary.com/v1_1/${CL
 export const MAX_FIRESTORE_DOC_BYTES = 900 * 1024;
 
 /**
- * Logs the real Cloudinary / browser video upload error to the console and returns a clear,
- * human-readable message explaining the exact cause (preset/cloud config, file too big,
- * duration limit exceeded, network lost, or Firestore permission error).
+ * Normalizes any Firestore Timestamp, Date, epoch ms, or ISO string into an ISO-8601 string
+ * so client components can safely sort and format createdAt even when serverTimestamp() is stored.
+ */
+export function normalizeFirestoreTimestamp(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') return val;
+  const obj = val as Record<string, any>;
+  if (typeof obj?.toDate === 'function') {
+    try {
+      return obj.toDate().toISOString();
+    } catch {
+      return new Date().toISOString();
+    }
+  }
+  if (typeof obj?.seconds === 'number') {
+    return new Date(obj.seconds * 1000).toISOString();
+  }
+  if (typeof obj?._seconds === 'number') {
+    return new Date(obj._seconds * 1000).toISOString();
+  }
+  if (val instanceof Date) {
+    return val.toISOString();
+  }
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return new Date(val).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+/**
+ * Logs the full technical upload/Firestore error to the console and returns a clear,
+ * plain-language message for the user screen (never just a code or a number).
  */
 export function formatVideoUploadError(
   error: unknown,
@@ -503,9 +532,10 @@ export function formatVideoUploadError(
   };
   const code = String(errObj?.code || '');
   const rawMessage = error instanceof Error ? error.message : String(error || '');
+  const lower = rawMessage.toLowerCase();
   const httpStatus = errObj?.httpStatus ?? context?.httpStatus;
 
-  console.error('[WaveLink Cloudinary Video Upload Error]', {
+  console.error('[WaveLink Upload & Posting Technical Error]', {
     cloudName: CLOUDINARY_CLOUD_NAME,
     uploadPreset: CLOUDINARY_UPLOAD_PRESET,
     httpStatus,
@@ -516,50 +546,101 @@ export function formatVideoUploadError(
     rawError: error
   });
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return "You're offline. Check your internet connection and tap Try again.";
+  }
+
   if (
-    rawMessage.startsWith('Free users can upload videos up to') ||
-    rawMessage.startsWith('Free Sparks can be up to') ||
-    rawMessage.startsWith('Pro videos can be up to') ||
-    rawMessage.startsWith('Pro Sparks can be up to') ||
-    rawMessage.startsWith('Videos can be up to') ||
-    rawMessage.startsWith('File too big:') ||
-    rawMessage.startsWith('This video is ') ||
-    rawMessage.startsWith('Cloudinary upload error:') ||
-    rawMessage.startsWith('Document size (') ||
-    rawMessage.startsWith('Cannot save raw ') ||
-    rawMessage.startsWith('Blocked:')
+    httpStatus === 413 ||
+    lower.includes('file size too large') ||
+    lower.includes('exceeds the 100 mb') ||
+    lower.includes('limit is 100 mb') ||
+    lower.includes('too big') ||
+    lower.includes('too large')
+  ) {
+    return 'This video is too big, the limit is 100 MB.';
+  }
+
+  if (
+    lower.includes('30 seconds with no progress') ||
+    lower.includes('no upload progress') ||
+    lower.includes('upload_timeout') ||
+    lower.includes('stalled')
+  ) {
+    return 'Upload stopped because there was no progress for 30 seconds. Check your connection and tap Try again.';
+  }
+
+  if (
+    code === 'resource-exhausted' ||
+    lower.includes('quota exceeded') ||
+    lower.includes('resource-exhausted')
+  ) {
+    return 'The database daily quota limit was reached. Please wait for the reset and tap Try again.';
+  }
+
+  if (
+    code === 'unauthenticated' ||
+    httpStatus === 401 ||
+    lower.includes('session expired') ||
+    lower.includes('authentication required') ||
+    lower.includes('auth/id-token-expired')
+  ) {
+    return 'Your sign-in session expired. Please refresh or sign in again, then tap Try again.';
+  }
+
+  if (
+    rawMessage.includes('[Reason:') ||
+    rawMessage.includes('(permission-denied:') ||
+    rawMessage.includes('(unauthenticated:')
   ) {
     return rawMessage;
   }
 
-  if (httpStatus === 413 || rawMessage.toLowerCase().includes('file size too large') || rawMessage.toLowerCase().includes('too large')) {
-    return 'File too big: this video exceeds the maximum file size allowed (100 MB limit).';
+  if (
+    lower.includes('missing or insufficient permissions') ||
+    code === 'permission-denied' ||
+    lower.includes('permission_denied')
+  ) {
+    return 'Database rules blocked saving this post. Make sure you are signed in as the author and using a valid https:// media link, then tap Try again.';
   }
 
-  if (httpStatus === 400 || httpStatus === 401 || httpStatus === 403) {
-    return `Cloudflare upload rejected (HTTP ${httpStatus}): ${rawMessage || 'Please check your media file and try again.'}`;
+  if (
+    lower.includes('unsupported field value: undefined') ||
+    lower.includes('invalid data')
+  ) {
+    return 'Could not save because one of the post fields was empty or invalid. Tap Try again.';
+  }
+
+  if (
+    lower.includes('base64') ||
+    lower.includes('data:') ||
+    lower.includes('blob:')
+  ) {
+    return 'Only final https:// media links can be saved. Tap Try again to finish uploading.';
+  }
+
+  if (
+    lower.includes('preset') ||
+    lower.includes('resource_type') ||
+    lower.includes('video is not enabled')
+  ) {
+    return 'The media upload preset rejected this file format or size. Tap Try again.';
   }
 
   if (
     rawMessage.includes('NETWORK_ERROR') ||
-    rawMessage.includes('UPLOAD_TIMEOUT') ||
-    rawMessage.includes('No upload progress') ||
-    rawMessage.toLowerCase().includes('network')
+    lower.includes('failed to fetch') ||
+    lower.includes('network')
   ) {
-    return 'Network connection lost or timed out while uploading video via Cloudflare. Check your internet connection and tap Retry.';
+    return "You're offline or your connection dropped during upload. Tap Try again.";
   }
 
-  if (
-    rawMessage.includes('Missing or insufficient permissions') ||
-    code === 'permission-denied'
-  ) {
-    const limitSec = context?.maxAllowedSeconds || 90;
-    return `Permission denied by Firestore rules when saving post (permission-denied). Ensure you are signed in and the video duration is within ${limitSec}s.`;
+  // If the message is already a friendly sentence (not just a number or raw code), preserve it
+  if (rawMessage && rawMessage.length > 10 && !/^[A-Z0-9_-]+$/i.test(rawMessage.trim())) {
+    return rawMessage;
   }
 
-  return rawMessage
-    ? `Video upload failed: ${rawMessage}`
-    : 'Video upload via Cloudflare failed due to an unexpected error. Tap Retry to try again.';
+  return "Couldn't finish posting right now. Check your connection and tap Try again.";
 }
 
 export const formatFirebaseStorageError = formatVideoUploadError;

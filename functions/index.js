@@ -2,6 +2,7 @@
 
 const { onDocumentCreated, onDocumentUpdated } = require('firebase-functions/v2/firestore');
 const { onCall, HttpsError } = require('firebase-functions/v2/https');
+const { onSchedule } = require('firebase-functions/v2/scheduler');
 const { setGlobalOptions } = require('firebase-functions/v2');
 const { initializeApp, getApps, getApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
@@ -1748,5 +1749,140 @@ exports.onGroupMessageCreatedModeration = onDocumentCreated(
   }
 );
 
+// ---------------------------------------------------------------------------
+// 16. SCHEDULED CHALLENGE LIFECYCLE & 24-HOUR REMINDER AUTOMATION
+//     - Automatically moves challenges: Upcoming -> Open at start time,
+//       and Open -> Voting or Ended at end time.
+//     - If winnerSelectionMode === 'most_votes' and the challenge ends,
+//       automatically selects the top-voted non-disqualified entry as
+//       suggestedWinner for the host to confirm.
+//     - Sends a 24-hour reminder notification to participants (respecting
+//       user notification settings).
+// ---------------------------------------------------------------------------
+exports.processChallengeLifecycleScheduled = onSchedule(
+  {
+    schedule: 'every 15 minutes',
+    region: 'europe-west2'
+  },
+  async () => {
+    const db = getDb();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
+    const snap = await db
+      .collection('challenges')
+      .where('status', 'in', ['upcoming', 'open', 'active', 'voting'])
+      .limit(30)
+      .get();
 
+    if (snap.empty) return;
+
+    for (const cDoc of snap.docs) {
+      const data = cDoc.data() || {};
+      const cRef = cDoc.ref;
+      const startMs = Number(
+        data.startDateMs || (data.startDate ? new Date(data.startDate).getTime() : 0)
+      );
+      const endMs = Number(
+        data.endDateMs ||
+          (data.endDate || data.deadline ? new Date(data.endDate || data.deadline).getTime() : 0)
+      );
+      const status = String(data.status || 'open').toLowerCase();
+      const updates = {};
+
+      // 1. Move Upcoming -> Open at start time
+      if (status === 'upcoming' && startMs > 0 && nowMs >= startMs && (endMs === 0 || nowMs < endMs)) {
+        updates.status = 'open';
+        updates.updatedAt = nowIso;
+      }
+
+      // 2. Send 24-hour reminder before end date
+      const remainingMs = endMs - nowMs;
+      if (
+        (status === 'open' || status === 'active') &&
+        endMs > 0 &&
+        remainingMs > 0 &&
+        remainingMs <= 24 * 60 * 60 * 1000 &&
+        !data.reminder24hSent
+      ) {
+        updates.reminder24hSent = true;
+        updates.updatedAt = nowIso;
+        try {
+          const partSnap = await cRef.collection('participants').limit(40).get();
+          const title = String(data.title || data.theme || 'Challenge');
+          for (const pDoc of partSnap.docs) {
+            const pUid = pDoc.id;
+            const uSnap = await db.doc(`users/${pUid}`).get().catch(() => null);
+            const uData = uSnap && uSnap.exists ? uSnap.data() || {} : {};
+            const nSettings = uData.notificationSettings || {};
+            if (nSettings.pauseAll === true || nSettings.challenges === false) continue;
+
+            await db.collection('notifications').add({
+              recipientId: pUid,
+              actorId: data.createdBy || 'system',
+              actorName: 'WaveLink Challenges',
+              type: 'challenge_reminder_24h',
+              title: `${title} ends in less than 24 hours!`,
+              body: `Final hours to submit your entry or collect votes in ${data.hashtag || title}.`,
+              entityId: cDoc.id,
+              read: false,
+              createdAt: nowIso
+            });
+          }
+        } catch {
+          // ignore non-fatal reminder error
+        }
+      }
+
+      // 3. Move Open -> Voting/Ended at end time & auto-select suggestedWinner for 'most_votes'
+      if ((status === 'open' || status === 'active') && endMs > 0 && nowMs >= endMs) {
+        const hasWinners = Array.isArray(data.winners) && data.winners.length > 0;
+        updates.status = hasWinners ? 'ended' : 'voting';
+        updates.updatedAt = nowIso;
+
+        if (data.winnerSelectionMode === 'most_votes' && !data.suggestedWinner && !hasWinners) {
+          try {
+            const topSnap = await cRef
+              .collection('entries')
+              .orderBy('votesCount', 'desc')
+              .limit(10)
+              .get()
+              .catch(() => cRef.collection('entries').limit(10).get());
+            let best = null;
+            topSnap.forEach((eDoc) => {
+              const eData = eDoc.data() || {};
+              if (eData.disqualified) return;
+              const score = Number(eData.votesCount ?? eData.likesCount ?? 0);
+              const bestScore = best ? Number(best.votesCount ?? best.likesCount ?? -1) : -1;
+              if (!best || score > bestScore) {
+                best = { id: eDoc.id, ...eData };
+              }
+            });
+            if (best) {
+              updates.suggestedWinner = {
+                uid: String(best.uid || ''),
+                displayName: String(best.authorName || 'Creator'),
+                username: String(best.authorUsername || ''),
+                photoURL: String(best.authorPhotoURL || ''),
+                placement: 1,
+                postId: String(best.postId || best.id || ''),
+                postThumbnailUrl: String(best.thumbnailUrl || best.imageUrl || ''),
+                postExcerpt: String(best.excerpt || ''),
+                votesTotal: Number(best.votesCount ?? best.likesCount ?? 0),
+                likesTotal: Number(best.likesCount || 0),
+                postCount: 1,
+                awardedAt: nowIso
+              };
+            }
+          } catch {
+            // ignore auto-suggestion error
+          }
+        }
+      }
+
+      if (Object.keys(updates).length > 0) {
+        await cRef.set(updates, { merge: true }).catch(() => {});
+      }
+    }
+  }
+);

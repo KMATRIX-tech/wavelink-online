@@ -6,13 +6,14 @@ import {
   query,
   where,
   orderBy,
-  onSnapshot,
+  getDocs,
   doc,
   setDoc,
   deleteDoc,
   limit
 } from 'firebase/firestore';
 import { OnlineSong, Post, Spark } from '../types';
+import { normalizePostDocument, normalizeSparkDocument } from '../services/postService';
 import {
   compressImage,
   cloneVideoFileToMemory,
@@ -81,10 +82,15 @@ export function groupSparksByAuthor(sparks: Spark[], currentUserId?: string): Us
   const groups: UserSparkGroup[] = [];
 
   map.forEach((userSparks, authorId) => {
-    // Sort slides chronologically (oldest first -> newest last) so multi-post stories read in order
-    const chronological = [...userSparks].sort(
-      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-    );
+    // Sort slides chronologically (oldest first -> newest last), preserving slideIndex order within the same batchId
+    const chronological = [...userSparks].sort((a, b) => {
+      if (a.batchId && b.batchId && a.batchId === b.batchId) {
+        return (a.slideIndex ?? 0) - (b.slideIndex ?? 0);
+      }
+      const timeDiff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      if (timeDiff !== 0) return timeDiff;
+      return (a.slideIndex ?? 0) - (b.slideIndex ?? 0);
+    });
     const newest = chronological[chronological.length - 1];
     const totalLikes = chronological.reduce((sum, s) => sum + (s.likesCount || 0), 0);
 
@@ -406,48 +412,52 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
     }
   }, [isOpen, initialPostsToShare]);
 
-  // Load feed posts so user can pick multiple existing posts to show as their Spark
+  // Load feed posts on demand (one-time getDocs, no real-time listener) when user opens 'from_posts' tab
   useEffect(() => {
-    if (!isOpen || !currentUser) return;
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(40));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
+    if (!isOpen || !currentUser || activeTab !== 'from_posts') return;
+    let cancelled = false;
+    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(12));
+    getDocs(q)
+      .then((snap) => {
+        if (cancelled) return;
         const list: Post[] = [];
         snap.forEach((d) => {
-          list.push({ ...(d.data() as Post), id: d.id });
+          list.push(normalizePostDocument(d.id, d.data() as Record<string, unknown>));
         });
         setFeedPosts(list);
-      },
-      () => {}
-    );
-    return () => unsub();
-  }, [isOpen, currentUser]);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, currentUser, activeTab]);
 
-  // Load current user's active Sparks
+  // Load current user's active Sparks once when modal opens (no real-time listener)
   useEffect(() => {
     if (!isOpen || !currentUser) return;
+    let cancelled = false;
     const q = query(
       collection(db, 'sparks'),
       where('authorId', '==', currentUser.uid),
-      limit(20)
+      limit(15)
     );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
+    getDocs(q)
+      .then((snap) => {
+        if (cancelled) return;
         const now = Date.now();
         const mine: Spark[] = [];
         snap.forEach((d) => {
-          const data = d.data() as Spark;
+          const data = normalizeSparkDocument(d.id, d.data() as Record<string, unknown>);
           if (data.authorId === currentUser.uid && new Date(data.expiresAt).getTime() > now) {
-            mine.push({ ...data, id: d.id });
+            mine.push(data);
           }
         });
         setMyActiveSparks(mine);
-      },
-      () => {}
-    );
-    return () => unsub();
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, currentUser]);
 
   if (!isOpen) return null;
