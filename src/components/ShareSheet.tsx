@@ -8,7 +8,10 @@ import {
   setDoc,
   updateDoc,
   doc,
-  arrayUnion
+  arrayUnion,
+  serverTimestamp,
+  increment,
+  writeBatch
 } from 'firebase/firestore';
 import {
   X,
@@ -336,7 +339,10 @@ export const ShareSheet: React.FC<ShareSheetProps> = ({
       const messageText = `🌊 Shared a wave by @${post.authorName}:\n"${snippet}"\n${shareUrl}`;
       const nowIso = new Date().toISOString();
 
-      await addDoc(collection(db, 'channels', dmChannelId, 'messages'), {
+      const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'channels', dmChannelId, 'messages', msgId), {
+        id: msgId,
         channelId: dmChannelId,
         conversationId: dmChannelId,
         senderId: currentUser.uid,
@@ -347,24 +353,40 @@ export const ShareSheet: React.FC<ShareSheetProps> = ({
         senderPhotoURL,
         text: messageText,
         mediaType: 'none',
+        isEdited: false,
+        isDeleted: false,
         readBy: [currentUser.uid],
-        createdAt: nowIso
+        timestamp: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        clientCreatedAt: nowIso
       });
-
-      await setDoc(
+      batch.set(
         doc(db, 'channels', dmChannelId),
         {
           id: dmChannelId,
           conversationId: dmChannelId,
           participants: sortedIds,
-          lastMessageText: `Shared a wave: ${snippet}`,
+          lastMessageText: `Shared a wave: ${snippet}`.slice(0, 80),
+          lastMessageMediaType: 'none',
           lastMessageSenderId: currentUser.uid,
           lastMessageSenderName: senderName,
+          lastMessageSenderPhotoURL: senderPhotoURL,
           lastMessageAt: nowIso,
+          lastSeen: { [currentUser.uid]: nowIso },
+          unread: {
+            [currentUser.uid]: 0,
+            [friend.id]: increment(1)
+          },
+          unreadCounts: {
+            [currentUser.uid]: 0,
+            [friend.id]: increment(1)
+          },
+          timestamp: serverTimestamp(),
           updatedAt: nowIso
         },
         { merge: true }
-      ).catch(() => {});
+      );
+      await batch.commit();
 
       sendNotification({
         recipientId: friend.id,

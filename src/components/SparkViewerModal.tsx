@@ -9,7 +9,10 @@ import {
   query,
   where,
   onSnapshot,
-  addDoc
+  addDoc,
+  serverTimestamp,
+  increment,
+  writeBatch
 } from 'firebase/firestore';
 import { Spark, SparkViewerEntry, SparkLikeEntry } from '../types';
 import { CrystalBadge } from './CrystalBadge';
@@ -556,31 +559,55 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
         const dmChannelId = `dm_${sortedUids[0]}_${sortedUids[1]}`;
         const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const replyMsgText = `🌊 Replied to your Spark: "${cleanText}"`;
-        await setDoc(
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'channels', dmChannelId, 'messages', msgId), {
+          id: msgId,
+          channelId: dmChannelId,
+          conversationId: dmChannelId,
+          participants: sortedUids,
+          senderId: currentUser.uid,
+          receiverId: currentSpark.authorId,
+          recipientId: currentSpark.authorId,
+          senderName,
+          senderPhotoURL: senderAvatar,
+          text: replyMsgText,
+          mediaType: 'none',
+          isEdited: false,
+          isDeleted: false,
+          readBy: [currentUser.uid],
+          moderationChecked: true,
+          moderationCheckedAt: nowIso,
+          timestamp: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          clientCreatedAt: nowIso
+        });
+        batch.set(
           doc(db, 'channels', dmChannelId),
           {
             id: dmChannelId,
             conversationId: dmChannelId,
             participants: sortedUids,
-            lastMessageText: replyMsgText,
+            lastMessageText: replyMsgText.slice(0, 80),
+            lastMessageMediaType: 'none',
             lastMessageSenderId: currentUser.uid,
+            lastMessageSenderName: senderName,
+            lastMessageSenderPhotoURL: senderAvatar,
             lastMessageAt: nowIso,
-            updatedAt: nowIso,
+            lastSeen: { [currentUser.uid]: nowIso },
+            unread: {
+              [currentUser.uid]: 0,
+              [currentSpark.authorId]: increment(1)
+            },
+            unreadCounts: {
+              [currentUser.uid]: 0,
+              [currentSpark.authorId]: increment(1)
+            },
+            timestamp: serverTimestamp(),
+            updatedAt: nowIso
           },
           { merge: true }
-        ).catch(() => {});
-        await setDoc(doc(db, 'channels', dmChannelId, 'messages', msgId), {
-          id: msgId,
-          channelId: dmChannelId,
-          senderId: currentUser.uid,
-          senderName,
-          senderPhotoURL: senderAvatar,
-          recipientId: currentSpark.authorId,
-          text: replyMsgText,
-          moderationChecked: true,
-          moderationCheckedAt: nowIso,
-          createdAt: nowIso
-        }).catch(() => {});
+        );
+        await batch.commit();
 
         sendNotification({
           recipientId: currentSpark.authorId,

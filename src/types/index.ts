@@ -804,8 +804,11 @@ export interface ChannelMessage {
   lastSeenAt?: string;
   expiresAt?: string;
   timestamp?: any;
-  createdAt: string;
+  createdAt: any;
+  clientCreatedAt?: string;
   updatedAt?: string;
+  _hasPendingWrites?: boolean;
+  _fromCache?: boolean;
 }
 
 export interface TypingStatusEntry {

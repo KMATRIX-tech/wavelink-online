@@ -659,7 +659,7 @@ export async function fetchChallengeEntriesPage(
   const entriesSnap = await getDocs(query(entriesCol, limit(fetchLimit)));
 
   const allEntries = entriesSnap.docs
-    .map((d) => ({ postId: d.id, id: d.id, ...d.data() } as ChallengeEntry))
+    .map((d) => ({ ...d.data(), postId: d.id, id: d.id } as ChallengeEntry))
     .filter((e) => !e.disqualified);
 
   allEntries.sort((a, b) => {
@@ -719,15 +719,6 @@ export async function voteOnChallengeEntry(
     throw new Error('Please sign in to vote on entries.');
   }
 
-  const isOwner = user.email?.toLowerCase() === OWNER_EMAIL;
-  const creationTimeStr = user.metadata?.creationTime;
-  if (!isOwner && creationTimeStr) {
-    const createdMs = new Date(creationTimeStr).getTime();
-    if (!Number.isNaN(createdMs) && Date.now() - createdMs < 24 * 60 * 60 * 1000) {
-      throw new Error('To keep voting fair, accounts must be at least 24 hours old to vote.');
-    }
-  }
-
   const challengeRef = doc(db, 'challenges', challengeId);
   const entryRef = doc(db, 'challenges', challengeId, 'entries', entryId);
   const voteRef = doc(db, 'challenges', challengeId, 'entries', entryId, 'votes', user.uid);
@@ -766,7 +757,9 @@ export async function voteOnChallengeEntry(
 
   const batch = writeBatch(db);
   batch.set(voteRef, {
+    voterUid: user.uid,
     uid: user.uid,
+    entryOwnerUid: String(entry.uid || ''),
     entryId,
     challengeId,
     createdAt: nowIso,
@@ -774,24 +767,41 @@ export async function voteOnChallengeEntry(
   batch.update(entryRef, {
     votesCount: increment(1),
     likesCount: increment(1),
+    updatedAt: nowIso,
   });
   batch.update(challengeRef, {
     votesCount: increment(1),
     updatedAt: nowIso,
   });
 
-  if (entry.uid) {
+  if (entry.uid && entry.uid !== user.uid) {
     const participantRef = doc(db, 'challenges', challengeId, 'participants', entry.uid);
     const partSnap = await getDoc(participantRef).catch(() => null);
     if (partSnap && partSnap.exists()) {
       batch.update(participantRef, {
         votesTotal: increment(1),
         likesTotal: increment(1),
+        updatedAt: nowIso,
       });
     }
   }
 
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (err: any) {
+    console.error('[WaveLink Challenges] Vote write failed:', {
+      challengeId,
+      entryId,
+      voterUid: user.uid,
+      entryOwnerUid: entry.uid || '',
+      code: err?.code,
+      message: err?.message,
+    });
+    if (err?.code === 'permission-denied') {
+      throw new Error('Could not record your vote due to permissions. Please refresh and try again.');
+    }
+    throw err;
+  }
   invalidateChallengesCache();
 
   return {

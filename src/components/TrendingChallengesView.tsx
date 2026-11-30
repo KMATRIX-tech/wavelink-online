@@ -212,6 +212,9 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
   const [myParticipant, setMyParticipant] = useState<ChallengeParticipant | null>(null);
   const [votedEntryIds, setVotedEntryIds] = useState<Set<string>>(new Set());
   const [votingEntryId, setVotingEntryId] = useState<string | null>(null);
+  const [voteFeedbackByEntryId, setVoteFeedbackByEntryId] = useState<
+    Record<string, { type: 'success' | 'error' | 'info'; text: string }>
+  >({});
 
   // Joining & Quick Entry Modal State
   const [joiningBusy, setJoiningBusy] = useState(false);
@@ -618,30 +621,42 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
     }
   };
 
-  // Vote on an entry (Server-Authoritative: 1 vote/person, no self-vote, account > 24h old)
+  // Vote on an entry (Server-Authoritative: 1 vote/person, no self-vote)
   const handleVoteOnEntry = async (entry: ChallengeEntry) => {
+    const entryKey = entry.id || entry.postId;
     if (!user) {
-      setStatusBanner({ type: 'error', text: 'Please sign in to vote on entries.' });
+      const msg = 'Please sign in to vote on entries.';
+      setStatusBanner({ type: 'error', text: msg });
+      setVoteFeedbackByEntryId((prev) => ({ ...prev, [entryKey]: { type: 'error', text: msg } }));
       return;
     }
     if (entry.uid === user.uid) {
-      setStatusBanner({ type: 'info', text: 'You cannot vote for your own entry.' });
+      const msg = 'You cannot vote for your own entry.';
+      setStatusBanner({ type: 'info', text: msg });
+      setVoteFeedbackByEntryId((prev) => ({ ...prev, [entryKey]: { type: 'info', text: msg } }));
       return;
     }
-    if (votedEntryIds.has(entry.id)) {
-      setStatusBanner({ type: 'info', text: 'You already voted for this entry (1 vote per person).' });
+    if (votedEntryIds.has(entryKey)) {
+      const msg = 'You already voted for this entry (1 vote per person).';
+      setStatusBanner({ type: 'info', text: msg });
+      setVoteFeedbackByEntryId((prev) => ({ ...prev, [entryKey]: { type: 'info', text: msg } }));
       return;
     }
     if (!selectedChallenge) return;
 
-    setVotingEntryId(entry.id);
+    setVotingEntryId(entryKey);
     setStatusBanner(null);
+    setVoteFeedbackByEntryId((prev) => {
+      const next = { ...prev };
+      delete next[entryKey];
+      return next;
+    });
     try {
-      const res = await voteOnChallengeEntry(selectedChallenge.id, entry.id);
-      setVotedEntryIds((prev) => new Set(prev).add(entry.id));
+      const res = await voteOnChallengeEntry(selectedChallenge.id, entryKey);
+      setVotedEntryIds((prev) => new Set(prev).add(entryKey));
       setEntries((prev) =>
         prev.map((item) =>
-          item.id === entry.id
+          (item.id || item.postId) === entryKey
             ? { ...item, votesCount: res.votesCount, likesCount: res.votesCount }
             : item
         )
@@ -653,15 +668,19 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
             : c
         )
       );
-      setStatusBanner({
-        type: 'success',
-        text: `Vote counted for ${entry.authorName}!`,
-      });
+      const okMsg = `Vote counted for ${entry.authorName}!`;
+      setStatusBanner({ type: 'success', text: okMsg });
+      setVoteFeedbackByEntryId((prev) => ({
+        ...prev,
+        [entryKey]: { type: 'success', text: 'Vote counted!' },
+      }));
     } catch (err: any) {
-      setStatusBanner({
-        type: 'error',
-        text: err?.message || 'Could not record your vote.',
-      });
+      const errMsg = err?.message || 'Could not record your vote.';
+      setStatusBanner({ type: 'error', text: errMsg });
+      setVoteFeedbackByEntryId((prev) => ({
+        ...prev,
+        [entryKey]: { type: 'error', text: errMsg },
+      }));
     } finally {
       setVotingEntryId(null);
     }
@@ -1384,7 +1403,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                   </span>
                 </span>
                 <span className="opacity-75">
-                  1 vote per person · Account must be 24h+ old
+                  1 vote per person · No self-votes
                 </span>
               </div>
 
@@ -1545,54 +1564,70 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
 
                           {/* Footer: Server Vote Count & Vote Button */}
                           <div
-                            className="p-3.5 border-t flex items-center justify-between gap-3"
+                            className="p-3.5 border-t space-y-2"
                             style={{ borderColor: 'var(--border-subtle)' }}
                           >
-                            <div>
-                              <p className="text-base font-black tabular-nums text-emerald-400">
-                                {votes} {votes === 1 ? 'vote' : 'votes'}
-                              </p>
-                              <p className="text-[11px] opacity-65">Verified count</p>
+                            <div className="flex items-center justify-between gap-3">
+                              <div>
+                                <p className="text-base font-black tabular-nums text-emerald-400">
+                                  {votes} {votes === 1 ? 'vote' : 'votes'}
+                                </p>
+                                <p className="text-[11px] opacity-65">Verified count</p>
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={
+                                  isMine ||
+                                  hasVoted ||
+                                  votingEntryId === entry.id ||
+                                  normalizedStatus === 'ended' ||
+                                  normalizedStatus === 'cancelled'
+                                }
+                                onClick={() => handleVoteOnEntry(entry)}
+                                className="wl-challenge-tap-btn px-4 py-2.5 text-xs sm:text-sm border cursor-pointer disabled:cursor-not-allowed disabled:opacity-55"
+                                style={{
+                                  backgroundColor: hasVoted
+                                    ? 'rgba(16,185,129,0.2)'
+                                    : isMine
+                                    ? 'var(--bg-subtle)'
+                                    : 'var(--accent-primary, #8b5cf6)',
+                                  borderColor: hasVoted
+                                    ? 'rgba(16,185,129,0.5)'
+                                    : 'var(--border-subtle)',
+                                  color: hasVoted
+                                    ? '#6ee7b7'
+                                    : isMine
+                                    ? 'var(--text-secondary)'
+                                    : '#ffffff',
+                                }}
+                              >
+                                {votingEntryId === entry.id ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : hasVoted ? (
+                                  <Check className="w-4 h-4" />
+                                ) : (
+                                  <ThumbsUp className="w-4 h-4" />
+                                )}
+                                <span>
+                                  {hasVoted ? 'Voted' : isMine ? 'Your Entry' : 'Vote'}
+                                </span>
+                              </button>
                             </div>
 
-                            <button
-                              type="button"
-                              disabled={
-                                isMine ||
-                                hasVoted ||
-                                votingEntryId === entry.id ||
-                                normalizedStatus === 'ended' ||
-                                normalizedStatus === 'cancelled'
-                              }
-                              onClick={() => handleVoteOnEntry(entry)}
-                              className="wl-challenge-tap-btn px-4 py-2.5 text-xs sm:text-sm border disabled:opacity-55"
-                              style={{
-                                backgroundColor: hasVoted
-                                  ? 'rgba(16,185,129,0.2)'
-                                  : isMine
-                                  ? 'var(--bg-subtle)'
-                                  : 'var(--accent-primary, #8b5cf6)',
-                                borderColor: hasVoted
-                                  ? 'rgba(16,185,129,0.5)'
-                                  : 'var(--border-subtle)',
-                                color: hasVoted
-                                  ? '#6ee7b7'
-                                  : isMine
-                                  ? 'var(--text-secondary)'
-                                  : '#ffffff',
-                              }}
-                            >
-                              {votingEntryId === entry.id ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : hasVoted ? (
-                                <Check className="w-4 h-4" />
-                              ) : (
-                                <ThumbsUp className="w-4 h-4" />
-                              )}
-                              <span>
-                                {hasVoted ? 'Voted' : isMine ? 'Your Entry' : 'Vote'}
-                              </span>
-                            </button>
+                            {voteFeedbackByEntryId[entry.id] ? (
+                              <p
+                                className={`text-[11px] font-bold leading-snug ${
+                                  voteFeedbackByEntryId[entry.id].type === 'success'
+                                    ? 'text-emerald-400'
+                                    : voteFeedbackByEntryId[entry.id].type === 'error'
+                                    ? 'text-rose-400'
+                                    : 'text-sky-400'
+                                }`}
+                              >
+                                {voteFeedbackByEntryId[entry.id].text}
+                              </p>
+                            ) : null}
                           </div>
                         </article>
                       );
@@ -1739,7 +1774,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                       Fairness & anti-cheating
                     </p>
                     <p className="text-sm font-bold mt-0.5">
-                      1 vote per person · No self-votes · Voters must have an account 24h+ old
+                      1 vote per person · No self-votes
                     </p>
                   </div>
                 </div>

@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   auth,
   db,
+  firebaseConfig,
   handleFirestoreError,
   OperationType,
   cleanFirestoreData,
@@ -35,7 +36,8 @@ import {
   arrayUnion,
   arrayRemove,
   increment,
-  serverTimestamp
+  serverTimestamp,
+  writeBatch
 } from 'firebase/firestore';
 import {
   ChannelMessage,
@@ -336,32 +338,143 @@ export const getOtherDmParticipantId = (conversationId: string, myUid: string): 
   return '';
 };
 
+const parseAnyTimestampMs = (val: any): number => {
+  if (!val) return 0;
+  if (typeof val.toMillis === 'function') {
+    const ms = val.toMillis();
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  if (typeof val.seconds === 'number') {
+    return val.seconds * 1000 + Math.floor((val.nanoseconds || 0) / 1e6);
+  }
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : 0;
+  }
+  if (typeof val === 'string') {
+    const parsed = Date.parse(val);
+    return !isNaN(parsed) ? parsed : 0;
+  }
+  return 0;
+};
+
+const toIsoStringSafe = (val: any, fallbackIso = ''): string => {
+  if (typeof val === 'string' && val.trim()) return val;
+  const ms = parseAnyTimestampMs(val);
+  if (ms > 0) return new Date(ms).toISOString();
+  return fallbackIso;
+};
+
 /**
  * Normalizes a message's timestamp (Firestore Timestamp, number, or ISO string) into milliseconds
  * for deterministic chronological ordering.
  */
 const getMessageTimestampMs = (msg: Partial<ChannelMessage> & { timestamp?: any }): number => {
-  const ts = msg.timestamp;
-  if (ts) {
-    if (typeof ts.toMillis === 'function') {
-      return ts.toMillis();
-    }
-    if (typeof ts.seconds === 'number') {
-      return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
-    }
-    if (typeof ts === 'number') {
-      return ts;
-    }
-    if (typeof ts === 'string') {
-      const parsed = Date.parse(ts);
-      if (!isNaN(parsed)) return parsed;
-    }
-  }
-  if (msg.createdAt) {
-    const parsed = Date.parse(msg.createdAt);
-    if (!isNaN(parsed)) return parsed;
-  }
+  const fromTs = parseAnyTimestampMs(msg.timestamp);
+  if (fromTs > 0) return fromTs;
+  const fromCreatedAt = parseAnyTimestampMs(msg.createdAt);
+  if (fromCreatedAt > 0) return fromCreatedAt;
+  const fromClientCreatedAt = parseAnyTimestampMs(msg.clientCreatedAt);
+  if (fromClientCreatedAt > 0) return fromClientCreatedAt;
   return 0;
+};
+
+interface ChatWriteDebugDetails {
+  projectId: string;
+  databaseId: string;
+  uid: string;
+  conversationId: string;
+  participants: string[];
+  messageObject: Record<string, any>;
+  errorCode: string;
+  errorMessage: string;
+}
+
+interface FailedOutgoingMessage {
+  id: string;
+  channelId: string;
+  isDirectMessage: boolean;
+  targetChannel: string;
+  rawOtherId: string;
+  isBotConvo: boolean;
+  participants: string[];
+  message: ChannelMessage;
+  messageWriteBase: Record<string, any>;
+  channelMetaBase?: Record<string, any>;
+  groupMetaBase?: Record<string, any>;
+  messagePreview: string;
+  senderDisplayName: string;
+  friendlyReason: string;
+  retrying?: boolean;
+  debugDetails: ChatWriteDebugDetails;
+}
+
+const serializeForChatDebug = (obj: Record<string, any>): Record<string, any> => {
+  const out: Record<string, any> = {};
+  Object.entries(obj || {}).forEach(([k, v]) => {
+    if (v && typeof v === 'object') {
+      if (typeof (v as any)._methodName === 'string') {
+        out[k] = `[FieldValue:${(v as any)._methodName}]`;
+      } else if (typeof (v as any).toMillis === 'function') {
+        out[k] = new Date((v as any).toMillis()).toISOString();
+      } else if (Array.isArray(v)) {
+        out[k] = v;
+      } else {
+        out[k] = serializeForChatDebug(v);
+      }
+    } else {
+      out[k] = v;
+    }
+  });
+  return out;
+};
+
+const formatFriendlyChatSendError = (
+  err: any
+): { errorCode: string; errorMessage: string; friendlyReason: string } => {
+  const errorCode = String(err?.code || 'unknown');
+  const errorMessage = String(err?.message || err || 'Unknown error');
+  const lower = `${errorCode} ${errorMessage}`.toLowerCase();
+
+  if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+    return {
+      errorCode,
+      errorMessage,
+      friendlyReason: 'Blocked by Firestore rules or recipient privacy settings.'
+    };
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return {
+      errorCode,
+      errorMessage,
+      friendlyReason: 'Firestore quota limit reached. Please try again later.'
+    };
+  }
+  if (lower.includes('deadline-exceeded') || lower.includes('timeout')) {
+    return {
+      errorCode,
+      errorMessage,
+      friendlyReason: 'Timed out after 15s waiting for server confirmation.'
+    };
+  }
+  if (lower.includes('unavailable') || lower.includes('network') || lower.includes('offline')) {
+    return {
+      errorCode,
+      errorMessage,
+      friendlyReason: 'Network issue — could not reach the server.'
+    };
+  }
+  if (lower.includes('unauthenticated')) {
+    return {
+      errorCode,
+      errorMessage,
+      friendlyReason: 'Your session expired. Please sign in again.'
+    };
+  }
+  return {
+    errorCode,
+    errorMessage,
+    friendlyReason: 'Server rejected this message. Tap to retry.'
+  };
 };
 
 interface ChatChannelsViewProps {
@@ -736,8 +849,28 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       ? getOtherDmParticipantId(activeChannel, currentUser.uid)
       : '';
   const [messages, setMessages] = useState<ChannelMessage[]>([]);
+  const [failedMessagesByChannel, setFailedMessagesByChannel] = useState<
+    Record<string, FailedOutgoingMessage[]>
+  >({});
+  const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
+  const pendingSendTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const [chatLoadError, setChatLoadError] = useState<string | null>(null);
   const [retryTrigger, setRetryTrigger] = useState<number>(0);
+
+  useEffect(() => {
+    const handleOnline = () => setIsBrowserOnline(true);
+    const handleOffline = () => setIsBrowserOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      pendingSendTimersRef.current.forEach((timerId) => clearTimeout(timerId));
+      pendingSendTimersRef.current.clear();
+    };
+  }, []);
   const [channelLastSeen, setChannelLastSeen] = useState<Record<string, string>>({});
   const [channelMetaMap, setChannelMetaMap] = useState<Record<string, ChatChannelMeta>>({});
   const [unreadCountsByChannel, setUnreadCountsByChannel] = useState<Record<string, number>>({});
@@ -2517,9 +2650,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       : collection(db, 'groups', activeChannel, 'messages');
 
     // Query strictly limited to the latest 30 messages (or messageLimit when expanded)
+    // Ordered by `timestamp` (Firestore serverTimestamp) so both legacy & new messages sort cleanly
     const limitedMessagesQuery = query(
       messagesCol,
-      orderBy('createdAt', 'asc'),
+      orderBy('timestamp', 'asc'),
       limitToLast(messageLimit)
     );
 
@@ -2563,7 +2697,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         combined.push(msgData);
       });
 
-      // Deterministic chronological sort by server timestamp (with createdAt fallback)
+      // Deterministic chronological sort by server timestamp (with createdAt / clientCreatedAt fallback)
       combined.sort((a, b) => getMessageTimestampMs(a) - getMessageTimestampMs(b));
 
       setChatLoadError(null);
@@ -2617,12 +2751,26 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
     const unsub = onSnapshot(
       limitedMessagesQuery,
+      { includeMetadataChanges: true },
       (snapshot) => {
+        const confirmedServerIds: string[] = [];
         snapshot.docChanges().forEach((change) => {
           if (change.type === 'removed') {
             mergedDocsMap.delete(change.doc.id);
           } else {
-            const rawMsg = change.doc.data() as ChannelMessage & { senderAvatar?: string };
+            const rawMsg = change.doc.data({ serverTimestamps: 'estimate' }) as ChannelMessage & {
+              senderAvatar?: string;
+            };
+            const hasPendingWrites = change.doc.metadata.hasPendingWrites;
+            const fromCache = change.doc.metadata.fromCache;
+            if (!hasPendingWrites) {
+              const existingTimer = pendingSendTimersRef.current.get(change.doc.id);
+              if (existingTimer) {
+                clearTimeout(existingTimer);
+                pendingSendTimersRef.current.delete(change.doc.id);
+              }
+              confirmedServerIds.push(change.doc.id);
+            }
             if (rawMsg?.senderId) {
               const candidateAvatar = rawMsg.senderPhotoURL || rawMsg.senderAvatar;
               if (isRealUserPhotoUrl(candidateAvatar)) {
@@ -2631,10 +2779,22 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             }
             mergedDocsMap.set(change.doc.id, {
               ...rawMsg,
-              id: change.doc.id
+              id: change.doc.id,
+              _hasPendingWrites: hasPendingWrites,
+              _fromCache: fromCache
             } as ChannelMessage);
           }
         });
+        if (confirmedServerIds.length > 0) {
+          setFailedMessagesByChannel((prev) => {
+            const list = prev[activeChannel];
+            if (!list || list.length === 0) return prev;
+            const confirmedSet = new Set(confirmedServerIds);
+            const remaining = list.filter((item) => !confirmedSet.has(item.id));
+            if (remaining.length === list.length) return prev;
+            return { ...prev, [activeChannel]: remaining };
+          });
+        }
         publishMergedMessages();
       },
       (err) => {
@@ -3283,7 +3443,207 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     }
   };
 
-  // Send message (with XSS sanitization + deterministic conversationId + serverTimestamp + Support Bot response)
+  // Atomic batch commit helper shared by initial send and "Not sent - Tap to retry"
+  const commitChatMessageBatch = async (
+    entry: Omit<FailedOutgoingMessage, 'friendlyReason' | 'debugDetails' | 'retrying'>
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const nowIso = new Date().toISOString();
+    const projectId = firebaseConfig.projectId || '(unknown)';
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+
+    const msgPayload = cleanFirestoreData({
+      ...entry.messageWriteBase,
+      clientCreatedAt: entry.messageWriteBase.clientCreatedAt || nowIso,
+      timestamp: serverTimestamp(),
+      createdAt: serverTimestamp()
+    });
+
+    const batch = writeBatch(db);
+    const msgRef = entry.isDirectMessage
+      ? doc(db, 'channels', entry.targetChannel, 'messages', entry.id)
+      : doc(db, 'groups', entry.targetChannel, 'messages', entry.id);
+    batch.set(msgRef, msgPayload);
+
+    if (entry.isDirectMessage && entry.channelMetaBase) {
+      const unreadPatch: Record<string, any> = {
+        [currentUser.uid]: 0
+      };
+      if (entry.rawOtherId && entry.rawOtherId !== currentUser.uid && !entry.isBotConvo) {
+        unreadPatch[entry.rawOtherId] = increment(1);
+      }
+      const channelPayload = cleanFirestoreData({
+        ...entry.channelMetaBase,
+        lastMessageAt: nowIso,
+        lastSeen: { [currentUser.uid]: nowIso },
+        unread: unreadPatch,
+        unreadCounts: unreadPatch,
+        timestamp: serverTimestamp(),
+        updatedAt: nowIso
+      });
+      batch.set(doc(db, 'channels', entry.targetChannel), channelPayload, { merge: true });
+    } else if (!entry.isDirectMessage && entry.groupMetaBase) {
+      const groupPayload = cleanFirestoreData({
+        ...entry.groupMetaBase,
+        lastMessageAt: nowIso,
+        lastSeen: { [currentUser.uid]: nowIso },
+        updatedAt: nowIso
+      });
+      batch.set(doc(db, 'groups', entry.targetChannel), groupPayload, { merge: true });
+    }
+
+    const debugMessageObject = serializeForChatDebug(msgPayload);
+    console.log('[WaveLink Chat Write]', {
+      projectId,
+      databaseId,
+      uid: currentUser.uid,
+      conversationId: entry.targetChannel,
+      participants: entry.participants,
+      messageObject: debugMessageObject
+    });
+
+    // Clear any prior timer for this message id
+    const priorTimer = pendingSendTimersRef.current.get(entry.id);
+    if (priorTimer) {
+      clearTimeout(priorTimer);
+      pendingSendTimersRef.current.delete(entry.id);
+    }
+
+    const recordFailure = (err: any) => {
+      const { errorCode, errorMessage, friendlyReason } = formatFriendlyChatSendError(err);
+      if (isFirestoreQuotaError(err)) {
+        notifyQuotaExceeded(err);
+      }
+      const debugDetails: ChatWriteDebugDetails = {
+        projectId,
+        databaseId,
+        uid: currentUser.uid,
+        conversationId: entry.targetChannel,
+        participants: entry.participants,
+        messageObject: debugMessageObject,
+        errorCode,
+        errorMessage
+      };
+      console.error('[WaveLink Chat Write Error]', debugDetails);
+      const failedRecord: FailedOutgoingMessage = {
+        ...entry,
+        friendlyReason,
+        retrying: false,
+        debugDetails
+      };
+      setFailedMessagesByChannel((prev) => {
+        const currentList = prev[entry.targetChannel] || [];
+        const filtered = currentList.filter((item) => item.id !== entry.id);
+        return {
+          ...prev,
+          [entry.targetChannel]: [...filtered, failedRecord]
+        };
+      });
+    };
+
+    const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    let settled = false;
+
+    const commitPromise = batch.commit();
+
+    if (!onlineNow) {
+      // Offline: keep showing Clock ("Waiting for connection...") so Firestore delivers automatically on reconnect
+      commitPromise
+        .then(() => {
+          setFailedMessagesByChannel((prev) => {
+            const list = prev[entry.targetChannel];
+            if (!list || list.length === 0) return prev;
+            return {
+              ...prev,
+              [entry.targetChannel]: list.filter((item) => item.id !== entry.id)
+            };
+          });
+        })
+        .catch((err) => {
+          recordFailure(err);
+        });
+      return true;
+    }
+
+    return await new Promise<boolean>((resolve) => {
+      const timeoutId = setTimeout(() => {
+        if (settled) return;
+        // Re-check online state before failing: if the user went offline mid-send, let Firestore queue deliver on reconnect
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return;
+        }
+        settled = true;
+        pendingSendTimersRef.current.delete(entry.id);
+        recordFailure({
+          code: 'deadline-exceeded',
+          message: 'Message was not confirmed by Firestore server within 15 seconds.'
+        });
+        resolve(false);
+      }, 15000);
+      pendingSendTimersRef.current.set(entry.id, timeoutId);
+
+      commitPromise
+        .then(() => {
+          const t = pendingSendTimersRef.current.get(entry.id);
+          if (t) {
+            clearTimeout(t);
+            pendingSendTimersRef.current.delete(entry.id);
+          }
+          setFailedMessagesByChannel((prev) => {
+            const list = prev[entry.targetChannel];
+            if (!list || list.length === 0) return prev;
+            const remaining = list.filter((item) => item.id !== entry.id);
+            if (remaining.length === list.length) return prev;
+            return { ...prev, [entry.targetChannel]: remaining };
+          });
+          if (!settled) {
+            settled = true;
+            resolve(true);
+          }
+        })
+        .catch((err) => {
+          const t = pendingSendTimersRef.current.get(entry.id);
+          if (t) {
+            clearTimeout(t);
+            pendingSendTimersRef.current.delete(entry.id);
+          }
+          recordFailure(err);
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        });
+    });
+  };
+
+  const handleRetryFailedMessage = async (failedEntry: FailedOutgoingMessage) => {
+    if (!currentUser || failedEntry.retrying) return;
+    setFailedMessagesByChannel((prev) => ({
+      ...prev,
+      [failedEntry.targetChannel]: (prev[failedEntry.targetChannel] || []).map((item) =>
+        item.id === failedEntry.id ? { ...item, retrying: true } : item
+      )
+    }));
+
+    const ok = await commitChatMessageBatch(failedEntry);
+    if (ok) {
+      if (failedEntry.isDirectMessage && directRecipient && !failedEntry.isBotConvo) {
+        sendNotification({
+          recipientId: directRecipient.id,
+          actorId: currentUser.uid,
+          actorName: failedEntry.senderDisplayName,
+          actorAvatar: userProfile?.photoURL || currentUser.photoURL || undefined,
+          type: 'message',
+          title: `New message from ${failedEntry.senderDisplayName} 💬`,
+          body: failedEntry.messagePreview,
+          entityId: failedEntry.targetChannel,
+          actionUrl: 'chat'
+        }).catch(console.error);
+      }
+    }
+  };
+
+  // Send message (atomic writeBatch for message + parent channel metadata, serverTimestamp createdAt, real delivery confirmation)
   const handleSendMessage = async (customGifUrl?: string) => {
     if ((!inputText.trim() && !customGifUrl && !chatMediaUrl) || !currentUser || !activeChannel) return;
     if (dmPrivacyBlockReason) {
@@ -3327,457 +3687,454 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       ? Array.from(new Set([currentUser.uid, rawOtherId].filter(Boolean))).sort()
       : Array.from(new Set(activeGroup?.memberIds || [currentUser.uid]));
 
-    try {
-      const msgId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-      const senderDisplayName = userProfile?.displayName || currentUser.displayName || 'Waver';
-      const defaultAttachmentLabel = customGifUrl
-        ? '[GIF]'
-        : chatMediaType === 'audio'
-        ? `🎤 Voice note (${formatVoiceDuration(voiceNoteDuration)})`
-        : chatMediaType === 'file'
-        ? `📎 ${chatFileName || 'Attachment'}`
-        : chatMediaUrls.length > 1
-        ? `📷 ${chatMediaUrls.length} Photos`
-        : chatMediaUrl
-        ? '📷 Photo'
-        : '';
-      const rawSnippet = (sanitizedText || defaultAttachmentLabel).replace(/\s+/g, ' ').trim();
-      const messagePreview =
-        rawSnippet.length > 45 ? `${rawSnippet.substring(0, 45).trim()}…` : rawSnippet;
+    const msgId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const senderDisplayName = userProfile?.displayName || currentUser.displayName || 'Waver';
+    const defaultAttachmentLabel = customGifUrl
+      ? '[GIF]'
+      : chatMediaType === 'audio'
+      ? `🎤 Voice note (${formatVoiceDuration(voiceNoteDuration)})`
+      : chatMediaType === 'file'
+      ? `📎 ${chatFileName || 'Attachment'}`
+      : chatMediaUrls.length > 1
+      ? `📷 ${chatMediaUrls.length} Photos`
+      : chatMediaUrl
+      ? '📷 Photo'
+      : '';
+    const rawSnippet = (sanitizedText || defaultAttachmentLabel).replace(/\s+/g, ' ').trim();
+    const messagePreview =
+      rawSnippet.length > 45 ? `${rawSnippet.substring(0, 45).trim()}…` : rawSnippet;
 
-      const resolvedSenderPhotoURL = getBestAuthUserPhotoUrl(currentUser, userProfile);
+    const resolvedSenderPhotoURL = getBestAuthUserPhotoUrl(currentUser, userProfile);
 
-      const data: Record<string, any> = {
-        id: msgId,
-        conversationId: targetChannel,
-        channelId: targetChannel,
-        senderId: currentUser.uid,
-        receiverId,
-        participants,
-        senderEmail: currentUser.email || 'user',
-        senderName: senderDisplayName,
-        senderUsername: userProfile?.username || `@${currentUser.email?.split('@')[0] || 'waver'}`,
-        senderPhotoURL: resolvedSenderPhotoURL,
-        text: sanitizedText,
-        mediaType: chatMediaType,
-        moderationChecked: true,
-        moderationCheckedAt: nowIso,
-        isEdited: false,
-        isDeleted: false,
-        readBy: [currentUser.uid],
-        timestamp: serverTimestamp(),
-        createdAt: nowIso,
-        ...(activeDisappearingHours > 0
-          ? { expiresAt: new Date(Date.now() + activeDisappearingHours * 3600 * 1000).toISOString() }
-          : {})
-      };
+    const messageWriteBase: Record<string, any> = {
+      id: msgId,
+      conversationId: targetChannel,
+      channelId: targetChannel,
+      senderId: currentUser.uid,
+      receiverId,
+      participants,
+      senderEmail: currentUser.email || 'user',
+      senderName: senderDisplayName,
+      senderUsername: userProfile?.username || `@${currentUser.email?.split('@')[0] || 'waver'}`,
+      senderPhotoURL: resolvedSenderPhotoURL,
+      text: sanitizedText,
+      mediaType: chatMediaType,
+      moderationChecked: true,
+      moderationCheckedAt: nowIso,
+      isEdited: false,
+      isDeleted: false,
+      readBy: [currentUser.uid],
+      clientCreatedAt: nowIso,
+      ...(activeDisappearingHours > 0
+        ? { expiresAt: new Date(Date.now() + activeDisappearingHours * 3600 * 1000).toISOString() }
+        : {})
+    };
 
-      if (chatMediaUrl) {
-        data.mediaUrl = chatMediaUrl;
-        if (chatMediaUrls.length > 0 && chatMediaType === 'image') {
-          data.mediaUrls = chatMediaUrls;
-        }
-        if (chatMediaType === 'audio') {
-          data.audioUrl = chatMediaUrl;
-          data.audioDuration = voiceNoteDuration || 1;
-        }
-        if (chatMediaType === 'file') {
-          data.fileName = chatFileName || 'Attachment';
-          data.fileSize = chatFileSize || 0;
-        }
+    if (chatMediaUrl) {
+      messageWriteBase.mediaUrl = chatMediaUrl;
+      if (chatMediaUrls.length > 0 && chatMediaType === 'image') {
+        messageWriteBase.mediaUrls = chatMediaUrls;
       }
-      if (customGifUrl) {
-        data.gifUrl = customGifUrl;
+      if (chatMediaType === 'audio') {
+        messageWriteBase.audioUrl = chatMediaUrl;
+        messageWriteBase.audioDuration = voiceNoteDuration || 1;
       }
-      if (replyingTo) {
-        data.replyToId = replyingTo.id;
-        if (replyingTo.text) {
-          data.replyToText = sanitizeUserText(replyingTo.text, 120);
-        }
-        if (replyingTo.senderName) {
-          data.replyToSenderName = replyingTo.senderName;
-        }
+      if (chatMediaType === 'file') {
+        messageWriteBase.fileName = chatFileName || 'Attachment';
+        messageWriteBase.fileSize = chatFileSize || 0;
       }
+    }
+    if (customGifUrl) {
+      messageWriteBase.gifUrl = customGifUrl;
+    }
+    if (replyingTo) {
+      messageWriteBase.replyToId = replyingTo.id;
+      if (replyingTo.text) {
+        messageWriteBase.replyToText = sanitizeUserText(replyingTo.text, 120);
+      }
+      if (replyingTo.senderName) {
+        messageWriteBase.replyToSenderName = replyingTo.senderName;
+      }
+    }
 
-      // Clear input immediately so sending feels instant (restored in catch if write fails)
-      setInputText('');
-      if (chatInputRef.current) {
-        chatInputRef.current.style.height = '44px';
-      }
-      if (mobileChatInputRef.current) {
-        mobileChatInputRef.current.style.height = '44px';
-      }
-      setReplyingTo(null);
-      setShowEmojiPicker(false);
-      setShowGifPicker(false);
-      setShowMobileAttachTray(false);
-      setIsMobileComposerOpen(false);
+    let channelMetaBase: Record<string, any> | undefined;
+    let groupMetaBase: Record<string, any> | undefined;
 
-      const docRef = isDirectMessage
-        ? doc(db, 'channels', targetChannel, 'messages', msgId)
-        : doc(db, 'groups', targetChannel, 'messages', msgId);
-
-      await setDoc(docRef, cleanFirestoreData(data));
-      console.log(
-        `[WaveLink Chat] Sent message "${msgId}" in conversation "${targetChannel}"`,
-        {
-          conversationId: targetChannel,
-          senderId: currentUser.uid,
-          receiverId,
-          participants
-        }
+    if (isDirectMessage) {
+      const existingMeta = channelMetaMap[targetChannel];
+      const recipientFollowsOrContactsMe =
+        isBotConvo ||
+        Boolean(
+          directRecipient &&
+            ((directRecipient.followingIds || []).includes(currentUser.uid) ||
+              (directRecipient.contactIds || []).includes(currentUser.uid) ||
+              (directRecipient.closeFriendIds || []).includes(currentUser.uid))
+        ) ||
+        Boolean(
+          (userProfile?.contactIds || []).includes(rawOtherId) ||
+            (userProfile?.closeFriendIds || []).includes(rawOtherId)
+        );
+      const isReplyingToOther = Boolean(
+        existingMeta &&
+          ((existingMeta.initiatedBy && existingMeta.initiatedBy === rawOtherId) ||
+            existingMeta.lastMessageSenderId === rawOtherId)
       );
+      const hasPreviouslyChatted = Boolean(
+        existingMeta?.lastMessageAt ||
+          existingMeta?.lastMessageText ||
+          messages.some((m) => m.senderId === rawOtherId)
+      );
+      const isAlreadyAccepted =
+        isBotConvo ||
+        recipientFollowsOrContactsMe ||
+        isReplyingToOther ||
+        hasPreviouslyChatted ||
+        existingMeta?.requestStatus === 'accepted' ||
+        (existingMeta?.acceptedBy || []).includes(rawOtherId);
 
-      // Update conversation metadata document (participants, lastMessage, lastSeen, unread count per participant, request status)
-      if (isDirectMessage) {
-        const existingMeta = channelMetaMap[targetChannel];
-        const unreadPatch: Record<string, any> = {
-          [currentUser.uid]: 0
-        };
-        if (rawOtherId && rawOtherId !== currentUser.uid && !isBotConvo) {
-          unreadPatch[rawOtherId] = increment(1);
-        }
+      const nextAcceptedBy = isAlreadyAccepted
+        ? Array.from(
+            new Set([
+              ...(existingMeta?.acceptedBy || []),
+              currentUser.uid,
+              ...(rawOtherId ? [rawOtherId] : [])
+            ])
+          )
+        : [currentUser.uid];
 
-        const recipientFollowsOrContactsMe =
-          isBotConvo ||
-          Boolean(
-            directRecipient &&
-              ((directRecipient.followingIds || []).includes(currentUser.uid) ||
-                (directRecipient.contactIds || []).includes(currentUser.uid))
-          );
-        const isReplyingToOther =
-          Boolean(
-            existingMeta &&
-              ((existingMeta.initiatedBy && existingMeta.initiatedBy === rawOtherId) ||
-                existingMeta.lastMessageSenderId === rawOtherId)
-          );
-        const isAlreadyAccepted =
-          isBotConvo ||
-          recipientFollowsOrContactsMe ||
-          isReplyingToOther ||
-          existingMeta?.requestStatus === 'accepted' ||
-          (existingMeta?.acceptedBy || []).includes(rawOtherId);
+      const nextRequestStatus: 'accepted' | 'pending' = isAlreadyAccepted
+        ? 'accepted'
+        : 'pending';
+      const nextSenderMessageCount = isAlreadyAccepted
+        ? existingMeta?.senderMessageCount || 1
+        : Math.min(2, (existingMeta?.senderMessageCount || 0) + 1);
 
-        const nextAcceptedBy = isAlreadyAccepted
-          ? Array.from(
-              new Set([
-                ...(existingMeta?.acceptedBy || []),
-                currentUser.uid,
-                ...(rawOtherId ? [rawOtherId] : [])
-              ])
-            )
-          : [currentUser.uid];
-
-        const nextRequestStatus: 'accepted' | 'pending' = isAlreadyAccepted
-          ? 'accepted'
-          : 'pending';
-        const nextSenderMessageCount = isAlreadyAccepted
-          ? (existingMeta?.senderMessageCount || 1)
-          : Math.min(2, (existingMeta?.senderMessageCount || 0) + 1);
-
-        if (isReplyingToOther && !localAcceptedChannels.includes(targetChannel)) {
-          setLocalAcceptedChannels((prev) => {
-            const next = Array.from(new Set([...prev, targetChannel]));
-            try {
-              localStorage.setItem('wavelink_accepted_channels', JSON.stringify(next));
-            } catch {
-              // ignore
-            }
-            return next;
-          });
-        }
-
-        setDoc(
-          doc(db, 'channels', targetChannel),
-          {
-            id: targetChannel,
-            conversationId: targetChannel,
-            participants,
-            initiatedBy: existingMeta?.initiatedBy || currentUser.uid,
-            acceptedBy: nextAcceptedBy,
-            requestStatus: nextRequestStatus,
-            senderMessageCount: nextSenderMessageCount,
-            lastMessageText: messagePreview,
-            lastMessageMediaType: customGifUrl ? 'image' : chatMediaType,
-            lastMessageSenderId: currentUser.uid,
-            lastMessageSenderName: senderDisplayName,
-            lastMessageSenderPhotoURL: resolvedSenderPhotoURL,
-            participantPhotos: {
-              [currentUser.uid]: resolvedSenderPhotoURL
-            },
-            lastMessageAt: nowIso,
-            createdAt: existingMeta?.createdAt || nowIso,
-            lastSeen: { [currentUser.uid]: nowIso },
-            unread: unreadPatch,
-            unreadCounts: unreadPatch,
-            timestamp: serverTimestamp(),
-            updatedAt: nowIso
-          },
-          { merge: true }
-        ).catch(() => {});
-      } else {
-        setDoc(
-          doc(db, 'groups', targetChannel),
-          {
-            lastMessageText: messagePreview,
-            lastMessageSenderId: currentUser.uid,
-            lastMessageSenderName: senderDisplayName,
-            lastMessageAt: nowIso,
-            lastSeen: { [currentUser.uid]: nowIso },
-            updatedAt: nowIso
-          },
-          { merge: true }
-        ).catch(() => {});
+      if (isReplyingToOther && !localAcceptedChannels.includes(targetChannel)) {
+        setLocalAcceptedChannels((prev) => {
+          const next = Array.from(new Set([...prev, targetChannel]));
+          try {
+            localStorage.setItem('wavelink_accepted_channels', JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
       }
 
-      if (isDirectMessage && directRecipient && !isBotConvo) {
+      // Only set immutable `createdAt` / `initiatedBy` if not already present on existingMeta
+      channelMetaBase = {
+        id: targetChannel,
+        conversationId: targetChannel,
+        participants,
+        ...(!existingMeta?.initiatedBy ? { initiatedBy: currentUser.uid } : {}),
+        ...(!existingMeta?.createdAt ? { createdAt: nowIso } : {}),
+        acceptedBy: nextAcceptedBy,
+        requestStatus: nextRequestStatus,
+        senderMessageCount: nextSenderMessageCount,
+        lastMessageText: messagePreview,
+        lastMessageMediaType: customGifUrl ? 'image' : chatMediaType,
+        lastMessageSenderId: currentUser.uid,
+        lastMessageSenderName: senderDisplayName,
+        lastMessageSenderPhotoURL: resolvedSenderPhotoURL,
+        participantPhotos: {
+          [currentUser.uid]: resolvedSenderPhotoURL
+        }
+      };
+    } else {
+      groupMetaBase = {
+        lastMessageText: messagePreview,
+        lastMessageSenderId: currentUser.uid,
+        lastMessageSenderName: senderDisplayName
+      };
+    }
+
+    // Clear composer immediately so sending feels snappy; if the write fails, the message stays visible with "Not sent - Tap to retry"
+    setInputText('');
+    if (chatInputRef.current) {
+      chatInputRef.current.style.height = '44px';
+    }
+    if (mobileChatInputRef.current) {
+      mobileChatInputRef.current.style.height = '44px';
+    }
+    setChatMediaUrl('');
+    setChatMediaUrls([]);
+    setChatMediaType('none');
+    setChatFileName('');
+    setChatFileSize(0);
+    setVoiceNoteDuration(0);
+    voiceTranscriptRef.current = '';
+    if (chatFileRef.current) chatFileRef.current.value = '';
+    if (chatAnyFileRef.current) chatAnyFileRef.current.value = '';
+    setReplyingTo(null);
+    setShowEmojiPicker(false);
+    setShowGifPicker(false);
+    setShowMobileAttachTray(false);
+    setIsMobileComposerOpen(false);
+
+    if (typingStopTimeoutRef.current) {
+      clearTimeout(typingStopTimeoutRef.current);
+      typingStopTimeoutRef.current = null;
+    }
+    broadcastTypingStatus(false);
+
+    const localDisplayMsg: ChannelMessage = {
+      ...(messageWriteBase as ChannelMessage),
+      createdAt: nowIso,
+      clientCreatedAt: nowIso,
+      _hasPendingWrites: true
+    };
+
+    const committed = await commitChatMessageBatch({
+      id: msgId,
+      channelId: targetChannel,
+      isDirectMessage,
+      targetChannel,
+      rawOtherId,
+      isBotConvo,
+      participants,
+      message: localDisplayMsg,
+      messageWriteBase,
+      channelMetaBase,
+      groupMetaBase,
+      messagePreview,
+      senderDisplayName
+    });
+
+    if (!committed) {
+      return;
+    }
+
+    if (isDirectMessage && directRecipient && !isBotConvo) {
+      sendNotification({
+        recipientId: directRecipient.id,
+        actorId: currentUser.uid,
+        actorName: senderDisplayName,
+        actorAvatar: userProfile?.photoURL || currentUser.photoURL || undefined,
+        type: 'message',
+        title: `New message from ${senderDisplayName} 💬`,
+        body: messagePreview,
+        entityId: targetChannel,
+        actionUrl: 'chat'
+      }).catch(console.error);
+    } else if (activeGroup && activeGroup.memberIds) {
+      const otherMembers = activeGroup.memberIds
+        .filter((mId) => mId !== currentUser.uid)
+        .slice(0, 10);
+      otherMembers.forEach((memberId) => {
         sendNotification({
-          recipientId: directRecipient.id,
+          recipientId: memberId,
           actorId: currentUser.uid,
           actorName: senderDisplayName,
           actorAvatar: userProfile?.photoURL || currentUser.photoURL || undefined,
           type: 'message',
-          title: `New message from ${senderDisplayName} 💬`,
-          body: messagePreview,
-          entityId: targetChannel,
+          title: `New message in ${activeGroup.name}`,
+          body: `${senderDisplayName}: ${messagePreview}`,
+          entityId: activeGroup.id,
           actionUrl: 'chat'
         }).catch(console.error);
-      } else if (activeGroup && activeGroup.memberIds) {
-        const otherMembers = activeGroup.memberIds.filter((mId) => mId !== currentUser.uid).slice(0, 10);
-        otherMembers.forEach((memberId) => {
-          sendNotification({
-            recipientId: memberId,
-            actorId: currentUser.uid,
-            actorName: senderDisplayName,
-            actorAvatar: userProfile?.photoURL || currentUser.photoURL || undefined,
-            type: 'message',
-            title: `New message in ${activeGroup.name}`,
-            body: `${senderDisplayName}: ${messagePreview}`,
-            entityId: activeGroup.id,
-            actionUrl: 'chat'
-          }).catch(console.error);
-        });
-      }
+      });
+    }
 
-      if (typingStopTimeoutRef.current) {
-        clearTimeout(typingStopTimeoutRef.current);
-        typingStopTimeoutRef.current = null;
-      }
-      broadcastTypingStatus(false);
+    // If messaging the dedicated WaveLink Support Bot, invoke server Gemini responder
+    const botPromptText =
+      sanitizedText ||
+      spokenTranscript ||
+      (wasAudioMessage ? 'Hello! I just sent you a voice note.' : '');
+    if (isBotConvo && botPromptText) {
+      const pinnedBotChannel =
+        supportBotChannelId || computeDmConversationId(currentUser.uid, SUPPORT_BOT_ID);
+      const botParticipants = [currentUser.uid, SUPPORT_BOT_ID].sort();
+      setIsBotReplying(true);
+      try {
+        const historyForBot = messages
+          .slice(-12)
+          .filter((m) => Boolean(m.text && m.text.trim()))
+          .map((m) => ({
+            role: m.senderId === SUPPORT_BOT_ID ? 'model' : 'user',
+            text: m.text || ''
+          }));
+        const headers = await getAuthHeaders();
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
 
-      setInputText('');
-      if (chatInputRef.current) {
-        chatInputRef.current.style.height = '44px';
-      }
-      if (mobileChatInputRef.current) {
-        mobileChatInputRef.current.style.height = '44px';
-      }
-      setChatMediaUrl('');
-      setChatMediaUrls([]);
-      setChatMediaType('none');
-      setChatFileName('');
-      setChatFileSize(0);
-      setVoiceNoteDuration(0);
-      voiceTranscriptRef.current = '';
-      if (chatFileRef.current) chatFileRef.current.value = '';
-      if (chatAnyFileRef.current) chatAnyFileRef.current.value = '';
-      setReplyingTo(null);
-      setShowEmojiPicker(false);
-      setShowGifPicker(false);
-      setShowMobileAttachTray(false);
-      setIsMobileComposerOpen(false);
-
-      // If messaging the dedicated WaveLink Support Bot, invoke server Gemini responder
-      const botPromptText =
-        sanitizedText ||
-        spokenTranscript ||
-        (wasAudioMessage ? 'Hello! I just sent you a voice note.' : '');
-      if (isBotConvo && botPromptText) {
-        const pinnedBotChannel =
-          supportBotChannelId || computeDmConversationId(currentUser.uid, SUPPORT_BOT_ID);
-        const botParticipants = [currentUser.uid, SUPPORT_BOT_ID].sort();
-        setIsBotReplying(true);
+        let botJson: any = null;
+        const activeLang: 'en' | 'sw' =
+          localStorage.getItem('wavelink_language_pref') === 'sw' ? 'sw' : 'en';
         try {
-          const historyForBot = messages
-            .slice(-12)
-            .filter((m) => Boolean(m.text && m.text.trim()))
-            .map((m) => ({
-              role: m.senderId === SUPPORT_BOT_ID ? 'model' : 'user',
-              text: m.text || ''
-            }));
-          const headers = await getAuthHeaders();
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 12000);
-
-          let botJson: any = null;
-          const activeLang: 'en' | 'sw' =
-            localStorage.getItem('wavelink_language_pref') === 'sw' ? 'sw' : 'en';
-          try {
-            const resp = await fetch('/api/support-bot/message', {
-              method: 'POST',
-              headers,
-              signal: controller.signal,
-              body: JSON.stringify({
-                message: botPromptText,
-                channelId: pinnedBotChannel,
-                language: activeLang,
-                history: historyForBot,
-                userPaymentStatus: {
-                  isPro: Boolean(isProEffective),
-                  proPlan: userProfile?.proPlan || (isProEffective ? 'Pro' : 'Free')
-                }
-              })
-            });
-            botJson = await resp.json().catch(() => null);
-          } catch {
-            // Smart conversational fallback if offline or request timed out
-            const lowerQ = botPromptText.toLowerCase().trim();
-            let smartFallback =
-              activeLang === 'sw'
-                ? `Hujambo ${senderDisplayName}! Hapa kuna jibu fupi kuhusu **"${botPromptText.slice(0, 120)}"**:\n\nNaweza kukusaidia kwa maswali yoyote ya kawaida, masomo, kuandika maelezo (captions), au jinsi ya kutumia WaveLink (kama Sparks za saa 24, ujumbe wa sauti, na WaveLink Pro). Niambie ungependa nini!`
-                : `Hey ${senderDisplayName}! Here is a helpful answer for **"${botPromptText.slice(0, 120)}"**:\n\nI can help you with any general knowledge question, coding, math, writing captions, or WaveLink features (like 24-hour Sparks, Voice Notes, and WaveLink Pro). Could you share a bit more detail or let me know what you'd like to explore?`;
-            if (/^(yo+|hi+|hey+|hello+|sup|mambo|habari|niaje|vipi)[!?. ]*$/i.test(lowerQ)) {
-              smartFallback =
-                activeLang === 'sw'
-                  ? `Mambo vipi ${senderDisplayName}! 👋 Nafurahi kukusikia! Niulize swali lolote—maswali ya kawaida, masomo, uandishi, au vidokezo vya WaveLink. Nikusaidie na nini leo?`
-                  : `Hey ${senderDisplayName}! 👋 Great to hear from you! Ask me anything—general questions, coding, math, creative writing, or WaveLink tips. What's on your mind?`;
-            } else if (lowerQ.includes('how are you') || lowerQ.includes('how r u') || lowerQ.includes('hali yako')) {
-              smartFallback =
-                activeLang === 'sw'
-                  ? `Niko salama kabisa, ${senderDisplayName}! 😊 Niko tayari kujibu swali lolote ulilo nalo. Nikusaidie vipi leo?`
-                  : `I'm doing great, ${senderDisplayName}! 😊 Ready to answer any question you have. How can I help you today?`;
-            }
-            botJson = {
-              success: true,
-              reply: smartFallback,
+          const resp = await fetch('/api/support-bot/message', {
+            method: 'POST',
+            headers,
+            signal: controller.signal,
+            body: JSON.stringify({
+              message: botPromptText,
+              channelId: pinnedBotChannel,
               language: activeLang,
-              escalate: false
-            };
-          } finally {
-            clearTimeout(timeoutId);
+              history: historyForBot,
+              userPaymentStatus: {
+                isPro: Boolean(isProEffective),
+                proPlan: userProfile?.proPlan || (isProEffective ? 'Pro' : 'Free')
+              }
+            })
+          });
+          botJson = await resp.json().catch(() => null);
+        } catch {
+          // Smart conversational fallback if offline or request timed out
+          const lowerQ = botPromptText.toLowerCase().trim();
+          let smartFallback =
+            activeLang === 'sw'
+              ? `Hujambo ${senderDisplayName}! Hapa kuna jibu fupi kuhusu **"${botPromptText.slice(0, 120)}"**:\n\nNaweza kukusaidia kwa maswali yoyote ya kawaida, masomo, kuandika maelezo (captions), au jinsi ya kutumia WaveLink (kama Sparks za saa 24, ujumbe wa sauti, na WaveLink Pro). Niambie ungependa nini!`
+              : `Hey ${senderDisplayName}! Here is a helpful answer for **"${botPromptText.slice(0, 120)}"**:\n\nI can help you with any general knowledge question, coding, math, writing captions, or WaveLink features (like 24-hour Sparks, Voice Notes, and WaveLink Pro). Could you share a bit more detail or let me know what you'd like to explore?`;
+          if (/^(yo+|hi+|hey+|hello+|sup|mambo|habari|niaje|vipi)[!?. ]*$/i.test(lowerQ)) {
+            smartFallback =
+              activeLang === 'sw'
+                ? `Mambo vipi ${senderDisplayName}! 👋 Nafurahi kukusikia! Niulize swali lolote—maswali ya kawaida, masomo, uandishi, au vidokezo vya WaveLink. Nikusaidie na nini leo?`
+                : `Hey ${senderDisplayName}! 👋 Great to hear from you! Ask me anything—general questions, coding, math, creative writing, or WaveLink tips. What's on your mind?`;
+          } else if (
+            lowerQ.includes('how are you') ||
+            lowerQ.includes('how r u') ||
+            lowerQ.includes('hali yako')
+          ) {
+            smartFallback =
+              activeLang === 'sw'
+                ? `Niko salama kabisa, ${senderDisplayName}! 😊 Niko tayari kujibu swali lolote ulilo nalo. Nikusaidie vipi leo?`
+                : `I'm doing great, ${senderDisplayName}! 😊 Ready to answer any question you have. How can I help you today?`;
           }
+          botJson = {
+            success: true,
+            reply: smartFallback,
+            language: activeLang,
+            escalate: false
+          };
+        } finally {
+          clearTimeout(timeoutId);
+        }
 
-          if (!botJson || !botJson.success) {
-            setChatMediaNotice(
-              botJson?.error ||
-                (activeLang === 'sw'
-                  ? 'WaveLink Support Bot anapumzika kidogo. Tafadhali jaribu tena baada ya muda mfupi.'
-                  : 'WaveLink Support Bot is resting right now. Please try again in a moment.')
-            );
-          } else {
-            const botReplyText = String(botJson.reply || '').trim();
-            const botLogId = `botlog_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-            const botMsgId = `msg_${Date.now() + 1}_bot`;
-            const replyIso = new Date().toISOString();
-            const escalatedTicketId = botJson.escalate ? `ticket_${Date.now()}` : undefined;
+        if (!botJson || !botJson.success) {
+          setChatMediaNotice(
+            botJson?.error ||
+              (activeLang === 'sw'
+                ? 'WaveLink Support Bot anapumzika kidogo. Tafadhali jaribu tena baada ya muda mfupi.'
+                : 'WaveLink Support Bot is resting right now. Please try again in a moment.')
+          );
+        } else {
+          const botReplyText = String(botJson.reply || '').trim();
+          const botLogId = `botlog_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+          const botMsgId = `msg_${Date.now() + 1}_bot`;
+          const replyIso = new Date().toISOString();
+          const escalatedTicketId = botJson.escalate ? `ticket_${Date.now()}` : undefined;
 
-            // 1. Write the bot's reply message IMMEDIATELY to the pinned WaveLink Support DM channel
-            await setDoc(
-              doc(db, 'channels', pinnedBotChannel, 'messages', botMsgId),
-              cleanFirestoreData({
-                id: botMsgId,
-                conversationId: pinnedBotChannel,
-                channelId: pinnedBotChannel,
-                senderId: SUPPORT_BOT_ID,
-                receiverId: currentUser.uid,
-                participants: botParticipants,
-                senderEmail: SUPPORT_BOT_EMAIL,
-                senderName: SUPPORT_BOT_NAME,
-                senderUsername: SUPPORT_BOT_USERNAME,
-                senderPhotoURL: SUPPORT_BOT_AVATAR,
-                text: botReplyText,
-                mediaType: 'none',
-                moderationChecked: true,
-                moderationCheckedAt: replyIso,
-                isEdited: false,
-                isDeleted: false,
-                isBotReply: true,
-                botLogId,
-                readBy: [SUPPORT_BOT_ID, currentUser.uid],
-                timestamp: serverTimestamp(),
-                createdAt: replyIso
-              })
-            );
+          // 1. Atomically write the bot's reply + update the Support DM metadata
+          const botBatch = writeBatch(db);
+          botBatch.set(
+            doc(db, 'channels', pinnedBotChannel, 'messages', botMsgId),
+            cleanFirestoreData({
+              id: botMsgId,
+              conversationId: pinnedBotChannel,
+              channelId: pinnedBotChannel,
+              senderId: SUPPORT_BOT_ID,
+              receiverId: currentUser.uid,
+              participants: botParticipants,
+              senderEmail: SUPPORT_BOT_EMAIL,
+              senderName: SUPPORT_BOT_NAME,
+              senderUsername: SUPPORT_BOT_USERNAME,
+              senderPhotoURL: SUPPORT_BOT_AVATAR,
+              text: botReplyText,
+              mediaType: 'none',
+              moderationChecked: true,
+              moderationCheckedAt: replyIso,
+              isEdited: false,
+              isDeleted: false,
+              isBotReply: true,
+              botLogId,
+              readBy: [SUPPORT_BOT_ID, currentUser.uid],
+              timestamp: serverTimestamp(),
+              createdAt: serverTimestamp(),
+              clientCreatedAt: replyIso
+            })
+          );
+          botBatch.set(
+            doc(db, 'channels', pinnedBotChannel),
+            cleanFirestoreData({
+              id: pinnedBotChannel,
+              conversationId: pinnedBotChannel,
+              participants: botParticipants,
+              lastMessageText: botReplyText.slice(0, 80),
+              lastMessageMediaType: 'none',
+              lastMessageSenderId: SUPPORT_BOT_ID,
+              lastMessageSenderName: SUPPORT_BOT_NAME,
+              lastMessageSenderPhotoURL: SUPPORT_BOT_AVATAR,
+              lastMessageAt: replyIso,
+              timestamp: serverTimestamp(),
+              updatedAt: replyIso
+            }),
+            { merge: true }
+          );
+          await botBatch.commit();
 
-            // Clear the bot thinking indicator immediately once the message is in the chat
-            setIsBotReplying(false);
+          // Clear the bot thinking indicator immediately once the message is in the chat
+          setIsBotReplying(false);
 
-            // 2. Run Admin Panel Support Ticket & Bot Log writes in the background without blocking UI
-            if (botJson.escalate && escalatedTicketId) {
-              const topic = String(botJson.ticketTopic || 'Support Escalation');
-              const summary = String(botJson.ticketSummary || sanitizedText).slice(0, 240);
-              void setDoc(
-                doc(db, 'supportTickets', escalatedTicketId),
-                cleanFirestoreData({
-                  id: escalatedTicketId,
-                  userId: currentUser.uid,
-                  userEmail: currentUser.email || 'user',
-                  userName: senderDisplayName,
-                  subject: `[Support Bot] ${topic}`,
-                  topic,
-                  summary,
-                  message: `User asked WaveLink Support Bot: "${sanitizedText}"\n\nBot Summary: ${summary}`,
-                  source: 'support_bot',
-                  botConversationId: pinnedBotChannel,
-                  status: 'open',
-                  createdAt: replyIso
-                })
-              ).catch(() => {});
-            }
-
+          // 2. Run Admin Panel Support Ticket & Bot Log writes in the background without blocking UI
+          if (botJson.escalate && escalatedTicketId) {
+            const topic = String(botJson.ticketTopic || 'Support Escalation');
+            const summary = String(botJson.ticketSummary || sanitizedText).slice(0, 240);
             void setDoc(
-              doc(db, 'supportBotLogs', botLogId),
+              doc(db, 'supportTickets', escalatedTicketId),
               cleanFirestoreData({
-                id: botLogId,
+                id: escalatedTicketId,
                 userId: currentUser.uid,
                 userEmail: currentUser.email || 'user',
                 userName: senderDisplayName,
-                channelId: pinnedBotChannel,
-                userMessage: sanitizedText,
-                botReply: botReplyText,
-                language: botJson.language || 'en',
-                escalatedToTicketId: escalatedTicketId,
-                reportedBadReply: false,
+                subject: `[Support Bot] ${topic}`,
+                topic,
+                summary,
+                message: `User asked WaveLink Support Bot: "${sanitizedText}"\n\nBot Summary: ${summary}`,
+                source: 'support_bot',
+                botConversationId: pinnedBotChannel,
+                status: 'open',
                 createdAt: replyIso
               })
             ).catch(() => {});
-
-            // 3. Automatically detect platform upgrade ideas & feature suggestions and save into Founder Feedback
-            const upgradeIdea = detectUpgradeIdea(sanitizedText);
-            if (upgradeIdea) {
-              void recordUpgradeFeedback({
-                source: 'support_bot',
-                title: upgradeIdea.title,
-                summary: upgradeIdea.summary,
-                userQuote: sanitizedText,
-                category: upgradeIdea.category,
-                impact: upgradeIdea.impact,
-                userId: currentUser.uid,
-                userName: senderDisplayName,
-                userEmail: currentUser.email || undefined,
-              }).catch(() => {});
-            }
           }
-        } catch (botErr) {
-          console.warn('WaveLink Support Bot notice:', botErr);
-        } finally {
-          setIsBotReplying(false);
+
+          void setDoc(
+            doc(db, 'supportBotLogs', botLogId),
+            cleanFirestoreData({
+              id: botLogId,
+              userId: currentUser.uid,
+              userEmail: currentUser.email || 'user',
+              userName: senderDisplayName,
+              channelId: pinnedBotChannel,
+              userMessage: sanitizedText,
+              botReply: botReplyText,
+              language: botJson.language || 'en',
+              escalatedToTicketId: escalatedTicketId,
+              reportedBadReply: false,
+              createdAt: replyIso
+            })
+          ).catch(() => {});
+
+          // 3. Automatically detect platform upgrade ideas & feature suggestions and save into Founder Feedback
+          const upgradeIdea = detectUpgradeIdea(sanitizedText);
+          if (upgradeIdea) {
+            void recordUpgradeFeedback({
+              source: 'support_bot',
+              title: upgradeIdea.title,
+              summary: upgradeIdea.summary,
+              userQuote: sanitizedText,
+              category: upgradeIdea.category,
+              impact: upgradeIdea.impact,
+              userId: currentUser.uid,
+              userName: senderDisplayName,
+              userEmail: currentUser.email || undefined
+            }).catch(() => {});
+          }
         }
+      } catch (botErr) {
+        console.warn('WaveLink Support Bot notice:', botErr);
+      } finally {
+        setIsBotReplying(false);
       }
-    } catch (err: any) {
-      if (rawInputText) {
-        setInputText((prev) => (prev ? prev : rawInputText));
-      }
-      console.error('[WaveLink Chat] Error sending message:', err);
-      setChatLoadError(
-        err?.code === 'permission-denied'
-          ? 'Permission error: Unable to send message in this conversation.'
-          : `Failed to send message: ${err?.message || 'Unknown error'}`
-      );
-      const path = isDirectMessage
-        ? `channels/${activeChannel}/messages`
-        : `groups/${activeChannel}/messages`;
-      handleFirestoreError(err, OperationType.CREATE, path);
     }
   };
 
@@ -3947,7 +4304,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           isDeleted: false,
           readBy: [currentUser.uid],
           timestamp: serverTimestamp(),
-          createdAt: nowIso
+          createdAt: serverTimestamp(),
+          clientCreatedAt: nowIso
         })
       );
 
@@ -4220,7 +4578,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         moderationChecked: true,
         readBy: [currentUser.uid],
         timestamp: serverTimestamp(),
-        createdAt: nowIso
+        createdAt: serverTimestamp(),
+        clientCreatedAt: nowIso
       };
       if (visibleToUid) {
         sysData.visibleTo = visibleToUid;
@@ -4823,7 +5182,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             url: m.mediaUrl,
             type: m.fileName || 'Attachment',
             senderName: m.senderName,
-            createdAt: m.createdAt
+            createdAt: toIsoStringSafe(m.createdAt || m.clientCreatedAt)
           }
         ];
       }
@@ -4834,7 +5193,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             url: m.mediaUrl,
             type: 'Video clip',
             senderName: m.senderName,
-            createdAt: m.createdAt
+            createdAt: toIsoStringSafe(m.createdAt || m.clientCreatedAt)
           }
         ];
       }
@@ -4845,7 +5204,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             url: (m.audioUrl || m.mediaUrl)!,
             type: 'Voice note',
             senderName: m.senderName,
-            createdAt: m.createdAt
+            createdAt: toIsoStringSafe(m.createdAt || m.clientCreatedAt)
           }
         ];
       }
@@ -8031,7 +8390,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   </div>
                 ))}
               </div>
-            ) : messages.length === 0 ? (
+            ) : messages.length === 0 && (failedMessagesByChannel[activeChannel] || []).length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-6 text-[var(--text-secondary)]">
                 <div
                   className="w-16 h-16 rounded-3xl flex items-center justify-center text-white mb-3 shadow-md"
@@ -8055,10 +8414,27 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               </div>
             ) : (
               (() => {
+                const failedForActive = failedMessagesByChannel[activeChannel] || [];
+                const failedById = new Map<string, FailedOutgoingMessage>(
+                  failedForActive.map((item) => [item.id, item])
+                );
+                const liveMessageIds = new Set(messages.map((m) => m.id));
+                const renderedMessages: ChannelMessage[] = [
+                  ...messages,
+                  ...failedForActive
+                    .filter((item) => !liveMessageIds.has(item.id))
+                    .map((item) => item.message)
+                ].sort((a, b) => getMessageTimestampMs(a) - getMessageTimestampMs(b));
+
                 let latestSeenOwnMessageId: string | null = null;
-                for (let i = messages.length - 1; i >= 0; i--) {
-                  const candidate = messages[i];
-                  if (candidate.senderId === currentUser?.uid && !candidate.isDeleted) {
+                for (let i = renderedMessages.length - 1; i >= 0; i--) {
+                  const candidate = renderedMessages[i];
+                  if (
+                    candidate.senderId === currentUser?.uid &&
+                    !candidate.isDeleted &&
+                    !candidate._hasPendingWrites &&
+                    !failedById.has(candidate.id)
+                  ) {
                     const info = getReadReceiptInfo(candidate);
                     if (info.isSeen) {
                       latestSeenOwnMessageId = candidate.id;
@@ -8067,7 +8443,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   }
                 }
 
-                return messages.map((msg, idx) => {
+                return renderedMessages.map((msg, idx) => {
                   const visibleToUid = (msg as any).visibleTo as string | undefined;
                   if (visibleToUid && visibleToUid !== currentUser?.uid) {
                     return null;
@@ -8087,12 +8463,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   }
 
                   const isOwn = msg.senderId === currentUser?.uid;
-                  const msgMs = getMessageTimestampMs(msg) || Date.parse(msg.createdAt || '') || 0;
+                  const failedEntry = failedById.get(msg.id);
+                  const msgMs = getMessageTimestampMs(msg) || Date.now();
                   const dayKey = getCalendarDayKey(msgMs);
-                  const prevMsg = idx > 0 ? messages[idx - 1] : null;
-                  const prevMs = prevMsg
-                    ? getMessageTimestampMs(prevMsg) || Date.parse(prevMsg.createdAt || '') || 0
-                    : 0;
+                  const prevMsg = idx > 0 ? renderedMessages[idx - 1] : null;
+                  const prevMs = prevMsg ? getMessageTimestampMs(prevMsg) || 0 : 0;
                   const prevDayKey = prevMsg ? getCalendarDayKey(prevMs) : '';
                   const showDateSeparator = Boolean(dayKey && (idx === 0 || dayKey !== prevDayKey));
 
@@ -8117,9 +8492,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   }
 
                   const isEditing = editingMessageId === msg.id;
-                  const receipt = isOwn && !msg.isDeleted ? getReadReceiptInfo(msg) : null;
+                  const receipt = isOwn && !msg.isDeleted && !msg._hasPendingWrites && !failedEntry ? getReadReceiptInfo(msg) : null;
                   const isLatestSeenOwn = isOwn && msg.id === latestSeenOwnMessageId;
-                  const timeString = (msgMs ? new Date(msgMs) : new Date(msg.createdAt)).toLocaleTimeString([], {
+                  const timeString = new Date(msgMs).toLocaleTimeString([], {
                     hour: '2-digit',
                     minute: '2-digit'
                   });
@@ -8473,12 +8848,43 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           {isOwn && !msg.isDeleted && (
                             <span
                               className="inline-flex items-center gap-0.5 font-bold"
-                              title={receipt?.isSeen ? 'Read' : 'Sent'}
+                              title={
+                                failedEntry
+                                  ? 'Not sent'
+                                  : msg._hasPendingWrites
+                                  ? isBrowserOnline
+                                    ? 'Sending...'
+                                    : 'Waiting for connection...'
+                                  : receipt?.isSeen
+                                  ? 'Read'
+                                  : isChattingWithSupportBot ||
+                                    (!isDirectMessage && (activeGroup?.memberIds?.length || 0) > 1) ||
+                                    directRecipientPresence.status === 'online'
+                                  ? 'Delivered'
+                                  : 'Sent'
+                              }
                             >
-                              {receipt?.isSeen ? (
+                              {failedEntry ? (
+                                <AlertTriangle
+                                  size={13}
+                                  className="text-rose-500 stroke-[2.25] shrink-0"
+                                />
+                              ) : msg._hasPendingWrites ? (
+                                <Clock
+                                  size={12}
+                                  className="text-[var(--text-secondary)] animate-pulse shrink-0"
+                                />
+                              ) : receipt?.isSeen ? (
                                 <CheckCheck
                                   size={14}
-                                  className="text-[var(--accent-primary)] stroke-[2.5] shrink-0"
+                                  className="text-sky-500 stroke-[2.5] shrink-0"
+                                />
+                              ) : isChattingWithSupportBot ||
+                                (!isDirectMessage && (activeGroup?.memberIds?.length || 0) > 1) ||
+                                directRecipientPresence.status === 'online' ? (
+                                <CheckCheck
+                                  size={14}
+                                  className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
                                 />
                               ) : (
                                 <Check
@@ -8570,6 +8976,39 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                             </div>
                           )}
                         </div>
+
+                        {/* Failed message retry + friendly reason + expandable Details */}
+                        {isOwn && failedEntry && (
+                          <div className="mt-1.5 flex flex-col items-end gap-1 px-1 max-w-[280px] sm:max-w-[340px] ml-auto">
+                            <button
+                              type="button"
+                              onClick={() => handleRetryFailedMessage(failedEntry)}
+                              disabled={Boolean(failedEntry.retrying)}
+                              className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-rose-500 hover:text-rose-600 transition cursor-pointer disabled:opacity-60"
+                            >
+                              <RefreshCw
+                                size={12}
+                                className={failedEntry.retrying ? 'animate-spin shrink-0' : 'shrink-0'}
+                              />
+                              <span>
+                                {failedEntry.retrying
+                                  ? 'Retrying...'
+                                  : 'Not sent - Tap to retry'}
+                              </span>
+                            </button>
+                            <p className="text-[10px] text-rose-500/90 text-right leading-snug">
+                              {failedEntry.friendlyReason}
+                            </p>
+                            <details className="w-full text-left rounded-xl bg-rose-500/10 border border-rose-500/25 px-2 py-1">
+                              <summary className="cursor-pointer text-[10px] font-bold text-rose-600 dark:text-rose-300 select-none">
+                                Details
+                              </summary>
+                              <pre className="mt-1 text-[9px] font-mono whitespace-pre-wrap break-all max-h-44 overflow-y-auto text-[var(--text-primary)]">
+                                {JSON.stringify(failedEntry.debugDetails, null, 2)}
+                              </pre>
+                            </details>
+                          </div>
+                        )}
 
                         {/* Seen by indicator under latest seen own message */}
                         {isLatestSeenOwn && receipt?.isSeen && !msg.isDeleted && (

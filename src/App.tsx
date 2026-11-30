@@ -17,7 +17,7 @@ import {
   getCachedUserProfile,
   sanitizeShortHttpsUrl
 } from './firebase';
-import { collection, query, where, orderBy, limit, onSnapshot, updateDoc, setDoc, doc, getDoc, serverTimestamp, increment } from 'firebase/firestore';
+import { collection, query, where, orderBy, limit, onSnapshot, updateDoc, setDoc, doc, getDoc, serverTimestamp, increment, writeBatch } from 'firebase/firestore';
 import { recordSystemDomain } from './services/verificationService';
 import { triggerHaptic } from './utils/haptics';
 import { getCloudinaryTinyPlaceholderUrl } from './utils/mediaStorage';
@@ -1687,7 +1687,8 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`;
       const participants = [currentUser.uid, targetCallerId].sort();
 
-      await setDoc(
+      const batch = writeBatch(db);
+      batch.set(
         doc(db, 'channels', dmChannelId, 'messages', msgId),
         cleanFirestoreData({
           id: msgId,
@@ -1706,19 +1707,22 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           moderationCheckedAt: nowIso,
           readBy: [currentUser.uid],
           timestamp: serverTimestamp(),
-          createdAt: nowIso
+          createdAt: serverTimestamp(),
+          clientCreatedAt: nowIso
         })
       );
 
-      setDoc(
+      batch.set(
         doc(db, 'channels', dmChannelId),
         {
           id: dmChannelId,
           conversationId: dmChannelId,
           participants,
-          lastMessageText: replyText,
+          lastMessageText: replyText.slice(0, 80),
+          lastMessageMediaType: 'none',
           lastMessageSenderId: currentUser.uid,
           lastMessageSenderName: senderDisplayName,
+          lastMessageSenderPhotoURL: senderAvatar,
           lastMessageAt: nowIso,
           lastSeen: { [currentUser.uid]: nowIso },
           unread: {
@@ -1733,7 +1737,8 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           updatedAt: nowIso
         },
         { merge: true }
-      ).catch(() => {});
+      );
+      await batch.commit();
     } catch (err) {
       console.warn('[CALL] Failed to send quick reply message:', err);
     }

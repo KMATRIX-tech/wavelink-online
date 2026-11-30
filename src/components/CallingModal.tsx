@@ -54,6 +54,8 @@ import {
   orderBy,
   limit,
   serverTimestamp,
+  increment,
+  writeBatch,
 } from 'firebase/firestore';
 import { sendWelinkChatMessage } from '../services/geminiService';
 import { sendNotification } from '../services/notificationService';
@@ -790,15 +792,21 @@ export const CallingModal: React.FC<CallingModalProps> = ({
     const dmId = computeDmConversationId(myUid, resolvedRecipientId);
     const q = query(
       collection(db, 'channels', dmId, 'messages'),
-      orderBy('createdAt', 'desc'),
+      orderBy('timestamp', 'desc'),
       limit(25)
     );
     const unsub = onSnapshot(
       q,
+      { includeMetadataChanges: true },
       (snap) => {
         const list: ChannelMessage[] = [];
         snap.forEach((d) => {
-          list.push({ id: d.id, ...(d.data() as Omit<ChannelMessage, 'id'>) });
+          list.push({
+            id: d.id,
+            ...(d.data({ serverTimestamps: 'estimate' }) as Omit<ChannelMessage, 'id'>),
+            _hasPendingWrites: d.metadata.hasPendingWrites,
+            _fromCache: d.metadata.fromCache
+          });
         });
         list.reverse();
         setInCallMessages(list);
@@ -2358,7 +2366,9 @@ export const CallingModal: React.FC<CallingModalProps> = ({
       const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const participants = [myUid, resolvedRecipientId].sort();
 
-      await setDoc(
+      const batch = writeBatch(db);
+      const safeAvatar = sanitizeAvatarUrlForFirestore(resolvedUserAvatar, myUid);
+      batch.set(
         doc(db, 'channels', dmChannelId, 'messages', msgId),
         cleanFirestoreData({
           id: msgId,
@@ -2368,33 +2378,46 @@ export const CallingModal: React.FC<CallingModalProps> = ({
           senderId: myUid,
           receiverId: resolvedRecipientId,
           senderName: resolvedUserName,
-          senderAvatar: sanitizeAvatarUrlForFirestore(resolvedUserAvatar, myUid),
+          senderPhotoURL: safeAvatar,
+          senderAvatar: safeAvatar,
           text,
           mediaType: 'none',
           isEdited: false,
           isDeleted: false,
           readBy: [myUid],
           timestamp: serverTimestamp(),
-          createdAt: nowIso,
+          createdAt: serverTimestamp(),
+          clientCreatedAt: nowIso,
         })
       );
 
-      setDoc(
+      batch.set(
         doc(db, 'channels', dmChannelId),
         {
           id: dmChannelId,
           conversationId: dmChannelId,
           participants,
-          lastMessageText: text,
+          lastMessageText: text.slice(0, 80),
+          lastMessageMediaType: 'none',
           lastMessageSenderId: myUid,
           lastMessageSenderName: resolvedUserName,
+          lastMessageSenderPhotoURL: safeAvatar,
           lastMessageAt: nowIso,
           lastSeen: { [myUid]: nowIso },
+          unread: {
+            [myUid]: 0,
+            [resolvedRecipientId]: increment(1),
+          },
+          unreadCounts: {
+            [myUid]: 0,
+            [resolvedRecipientId]: increment(1),
+          },
           timestamp: serverTimestamp(),
           updatedAt: nowIso,
         },
         { merge: true }
-      ).catch(() => {});
+      );
+      await batch.commit();
     } catch (err) {
       console.warn('[CALL] Could not send in-call DM message:', err);
     }

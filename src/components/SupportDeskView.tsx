@@ -11,7 +11,8 @@ import {
   updateDoc,
   deleteDoc,
   addDoc,
-  where
+  where,
+  serverTimestamp
 } from 'firebase/firestore';
 import { SupportTicket, TicketStatus, ContentAppeal } from '../types';
 import { CrystalBadge } from './CrystalBadge';
@@ -627,15 +628,24 @@ export const SupportDeskView: React.FC = () => {
         details: `${responderName} (${responderRole}) replied to ticket and set status to ${targetStatus}`
       }).catch(() => {});
 
-      if (ticket.botConversationId) {
-        await addDoc(collection(db, 'channels', ticket.botConversationId, 'messages'), {
+      if (ticket.botConversationId && currentUser?.uid) {
+        const followUpIso = new Date().toISOString();
+        const followUpMsgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        await setDoc(doc(db, 'channels', ticket.botConversationId, 'messages', followUpMsgId), {
+          id: followUpMsgId,
           channelId: ticket.botConversationId,
-          senderId: currentUser?.uid || 'admin',
-          senderEmail: '',
+          conversationId: ticket.botConversationId,
+          senderId: currentUser.uid,
+          senderEmail: currentUser.email || '',
           senderName: responderName,
           senderPhotoURL: userProfile?.photoURL || '',
           text: `🛡️ [Support Follow-Up on Ticket #${ticket.id.substring(7, 13)}]: ${safeReply}`,
-          createdAt: new Date().toISOString()
+          mediaType: 'none',
+          isEdited: false,
+          isDeleted: false,
+          timestamp: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          clientCreatedAt: followUpIso
         }).catch(() => {});
       }
 
