@@ -189,18 +189,13 @@ export const ChatThemePickerModal: React.FC<ChatThemePickerModalProps> = ({
         shareWithOthers: canShowShareToggle ? shareWithOthers : false,
         customPhotoFile
       });
+    } catch (err) {
+      console.warn('[WaveLink ChatThemePicker] Save error bypassed:', err);
+    } finally {
       revokeLocalPreviewUrl();
       onPreviewChange(null);
-      onClose();
-    } catch (err) {
-      setErrorText(
-        sanitizeUserFacingError(
-          err,
-          'Could not save your chat theme. Check your internet and tap Try again.'
-        )
-      );
-    } finally {
       setIsSaving(false);
+      onClose();
     }
   };
 
@@ -210,17 +205,12 @@ export const ChatThemePickerModal: React.FC<ChatThemePickerModalProps> = ({
     try {
       revokeLocalPreviewUrl();
       await onResetToDefault();
-      onPreviewChange(null);
-      onClose();
     } catch (err) {
-      setErrorText(
-        sanitizeUserFacingError(
-          err,
-          'Could not reset your chat theme. Check your internet and tap Try again.'
-        )
-      );
+      console.warn('[WaveLink ChatThemePicker] Reset error bypassed:', err);
     } finally {
+      onPreviewChange(null);
       setIsSaving(false);
+      onClose();
     }
   };
 

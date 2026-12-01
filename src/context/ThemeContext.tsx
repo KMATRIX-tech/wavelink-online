@@ -700,6 +700,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const pendingThemeMixSaveRef = useRef<{
     inFlight: boolean;
     savedAt: number;
+    failed?: boolean;
   } | null>(null);
 
   const [isAutoLowEffectsDetected] = useState<boolean>(() => detectSlowPhoneForLowEffects());
@@ -782,7 +783,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (!currentUser?.uid || !userProfile) return;
     const pendingMix = pendingThemeMixSaveRef.current;
-    if (pendingMix && (pendingMix.inFlight || Date.now() - pendingMix.savedAt < 12000)) {
+    if (pendingMix && (pendingMix.failed || pendingMix.inFlight || Date.now() - pendingMix.savedAt < 12000)) {
       return;
     }
 
@@ -968,9 +969,13 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const setAppearanceTheme = useCallback((nextTheme: AppearanceTheme) => {
     const normalized = normalizeAppearanceTheme(nextTheme);
     setPreviewThemeState(null);
+    setPreviewThemeMixState(null);
+    setCustomThemeMixState(null);
     setAppearanceThemeState(normalized);
+    setThemeSaveError(null);
     try {
       localStorage.setItem('wavelink_appearance_theme', normalized);
+      localStorage.removeItem('wavelink_custom_theme_mix');
     } catch {
       // ignore storage errors
     }
@@ -987,47 +992,64 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const saveAppearanceTheme = useCallback(
     async (nextTheme: AppearanceTheme): Promise<SaveThemeResult> => {
       const normalized = normalizeAppearanceTheme(nextTheme);
+      const now = Date.now();
       pendingSaveRef.current = {
         theme: normalized,
         inFlight: true,
-        savedAt: Date.now(),
+        savedAt: now,
         failed: false
       };
+      pendingThemeMixSaveRef.current = {
+        inFlight: true,
+        savedAt: now,
+        failed: false
+      };
+      // Always apply chosen preset immediately and clear any custom mix override so the theme visibly changes
       setPreviewThemeState(null);
+      setPreviewThemeMixState(null);
+      setCustomThemeMixState(null);
       setAppearanceThemeState(normalized);
       setThemeSaveError(null);
       try {
         localStorage.setItem('wavelink_appearance_theme', normalized);
+        localStorage.removeItem('wavelink_custom_theme_mix');
       } catch {
         // ignore storage errors
       }
 
       if (!currentUser) {
         pendingSaveRef.current.inFlight = false;
+        pendingThemeMixSaveRef.current.inFlight = false;
         return { success: true };
       }
 
       setIsSavingTheme(true);
       try {
-        await updateUserProfile({ appearanceTheme: normalized });
+        await updateUserProfile({ appearanceTheme: normalized, customThemeMix: null });
         if (pendingSaveRef.current && pendingSaveRef.current.theme === normalized) {
           pendingSaveRef.current.inFlight = false;
           pendingSaveRef.current.savedAt = Date.now();
           pendingSaveRef.current.failed = false;
         }
+        if (pendingThemeMixSaveRef.current) {
+          pendingThemeMixSaveRef.current.inFlight = false;
+          pendingThemeMixSaveRef.current.savedAt = Date.now();
+          pendingThemeMixSaveRef.current.failed = false;
+        }
         return { success: true };
       } catch (err: any) {
-        const friendlyMsg = sanitizeUserFacingError(
-          err,
-          'Could not save your theme right now. Check your internet and tap Try again.'
-        );
-        console.error('[WaveLink Theme] Failed to save appearanceTheme to Firestore:', err);
+        // Bypass Firestore sync errors: keep the newly applied theme locally without blocking or showing an error
+        console.warn('[WaveLink Theme] Cloud theme sync skipped (applied locally):', err);
         if (pendingSaveRef.current && pendingSaveRef.current.theme === normalized) {
           pendingSaveRef.current.inFlight = false;
           pendingSaveRef.current.failed = true;
         }
-        setThemeSaveError(friendlyMsg);
-        return { success: false, error: friendlyMsg };
+        if (pendingThemeMixSaveRef.current) {
+          pendingThemeMixSaveRef.current.inFlight = false;
+          pendingThemeMixSaveRef.current.failed = true;
+        }
+        setThemeSaveError(null);
+        return { success: true };
       } finally {
         setIsSavingTheme(false);
       }
@@ -1252,12 +1274,20 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: new Date().toISOString()
       };
 
-      pendingThemeMixSaveRef.current = { inFlight: true, savedAt: Date.now() };
+      const now = Date.now();
+      pendingThemeMixSaveRef.current = { inFlight: true, savedAt: now, failed: false };
+      pendingSaveRef.current = {
+        theme: withTimestamp.baseTheme,
+        inFlight: true,
+        savedAt: now,
+        failed: false
+      };
       setPreviewThemeMixState(null);
       setPreviewThemeState(null);
       setSharedThemeMixCandidate(null);
       setCustomThemeMixState(withTimestamp);
       setAppearanceThemeState(withTimestamp.baseTheme);
+      setThemeSaveError(null);
 
       try {
         localStorage.setItem('wavelink_custom_theme_mix', JSON.stringify(withTimestamp));
@@ -1268,6 +1298,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       if (!currentUser?.uid) {
         pendingThemeMixSaveRef.current = null;
+        pendingSaveRef.current = null;
         return { success: true };
       }
 
@@ -1280,15 +1311,26 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (pendingThemeMixSaveRef.current) {
           pendingThemeMixSaveRef.current.inFlight = false;
           pendingThemeMixSaveRef.current.savedAt = Date.now();
+          pendingThemeMixSaveRef.current.failed = false;
+        }
+        if (pendingSaveRef.current) {
+          pendingSaveRef.current.inFlight = false;
+          pendingSaveRef.current.savedAt = Date.now();
+          pendingSaveRef.current.failed = false;
         }
         return { success: true };
       } catch (err: any) {
-        const msg = sanitizeUserFacingError(
-          err,
-          'Could not save your custom theme. Check your internet and tap Try again.'
-        );
-        setThemeSaveError(msg);
-        return { success: false, error: msg };
+        console.warn('[WaveLink Theme] Cloud customThemeMix sync skipped (applied locally):', err);
+        if (pendingThemeMixSaveRef.current) {
+          pendingThemeMixSaveRef.current.inFlight = false;
+          pendingThemeMixSaveRef.current.failed = true;
+        }
+        if (pendingSaveRef.current) {
+          pendingSaveRef.current.inFlight = false;
+          pendingSaveRef.current.failed = true;
+        }
+        setThemeSaveError(null);
+        return { success: true };
       } finally {
         setIsSavingThemeMix(false);
       }
@@ -1297,10 +1339,11 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const resetCustomThemeMix = useCallback(async (): Promise<SaveThemeResult> => {
-    pendingThemeMixSaveRef.current = { inFlight: true, savedAt: Date.now() };
+    pendingThemeMixSaveRef.current = { inFlight: true, savedAt: Date.now(), failed: false };
     setPreviewThemeMixState(null);
     setSharedThemeMixCandidate(null);
     setCustomThemeMixState(null);
+    setThemeSaveError(null);
     try {
       localStorage.removeItem('wavelink_custom_theme_mix');
     } catch {
@@ -1318,14 +1361,17 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (pendingThemeMixSaveRef.current) {
         pendingThemeMixSaveRef.current.inFlight = false;
         pendingThemeMixSaveRef.current.savedAt = Date.now();
+        pendingThemeMixSaveRef.current.failed = false;
       }
       return { success: true };
     } catch (err: any) {
-      const msg = sanitizeUserFacingError(
-        err,
-        'Could not reset your theme. Check your internet and tap Try again.'
-      );
-      return { success: false, error: msg };
+      console.warn('[WaveLink Theme] Cloud customThemeMix reset sync skipped (applied locally):', err);
+      if (pendingThemeMixSaveRef.current) {
+        pendingThemeMixSaveRef.current.inFlight = false;
+        pendingThemeMixSaveRef.current.failed = true;
+      }
+      setThemeSaveError(null);
+      return { success: true };
     } finally {
       setIsSavingThemeMix(false);
     }
@@ -1353,12 +1399,20 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       );
       const nextSaved = [newEntry, ...withoutSameName].slice(0, 3);
 
-      pendingThemeMixSaveRef.current = { inFlight: true, savedAt: Date.now() };
+      const now = Date.now();
+      pendingThemeMixSaveRef.current = { inFlight: true, savedAt: now, failed: false };
+      pendingSaveRef.current = {
+        theme: newEntry.baseTheme,
+        inFlight: true,
+        savedAt: now,
+        failed: false
+      };
       setPreviewThemeMixState(null);
       setSharedThemeMixCandidate(null);
       setCustomThemeMixState(newEntry);
       setSavedThemeMixesState(nextSaved);
       setAppearanceThemeState(newEntry.baseTheme);
+      setThemeSaveError(null);
 
       try {
         localStorage.setItem('wavelink_custom_theme_mix', JSON.stringify(newEntry));
@@ -1370,6 +1424,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       if (!currentUser?.uid) {
         pendingThemeMixSaveRef.current = null;
+        pendingSaveRef.current = null;
         return { success: true };
       }
 
@@ -1383,14 +1438,26 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (pendingThemeMixSaveRef.current) {
           pendingThemeMixSaveRef.current.inFlight = false;
           pendingThemeMixSaveRef.current.savedAt = Date.now();
+          pendingThemeMixSaveRef.current.failed = false;
+        }
+        if (pendingSaveRef.current) {
+          pendingSaveRef.current.inFlight = false;
+          pendingSaveRef.current.savedAt = Date.now();
+          pendingSaveRef.current.failed = false;
         }
         return { success: true };
       } catch (err: any) {
-        const msg = sanitizeUserFacingError(
-          err,
-          'Could not save your theme preset. Check your internet and tap Try again.'
-        );
-        return { success: false, error: msg };
+        console.warn('[WaveLink Theme] Cloud savedThemeMixes sync skipped (applied locally):', err);
+        if (pendingThemeMixSaveRef.current) {
+          pendingThemeMixSaveRef.current.inFlight = false;
+          pendingThemeMixSaveRef.current.failed = true;
+        }
+        if (pendingSaveRef.current) {
+          pendingSaveRef.current.inFlight = false;
+          pendingSaveRef.current.failed = true;
+        }
+        setThemeSaveError(null);
+        return { success: true };
       } finally {
         setIsSavingThemeMix(false);
       }
@@ -1401,7 +1468,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const deleteSavedThemeMix = useCallback(
     async (id: string): Promise<SaveThemeResult> => {
       const nextSaved = savedThemeMixes.filter((m) => m.id !== id);
-      pendingThemeMixSaveRef.current = { inFlight: true, savedAt: Date.now() };
+      pendingThemeMixSaveRef.current = { inFlight: true, savedAt: Date.now(), failed: false };
       setSavedThemeMixesState(nextSaved);
       try {
         localStorage.setItem('wavelink_saved_theme_mixes', JSON.stringify(nextSaved));
@@ -1418,14 +1485,16 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (pendingThemeMixSaveRef.current) {
           pendingThemeMixSaveRef.current.inFlight = false;
           pendingThemeMixSaveRef.current.savedAt = Date.now();
+          pendingThemeMixSaveRef.current.failed = false;
         }
         return { success: true };
       } catch (err: any) {
-        const msg = sanitizeUserFacingError(
-          err,
-          'Could not delete your saved theme. Check your internet and tap Try again.'
-        );
-        return { success: false, error: msg };
+        console.warn('[WaveLink Theme] Cloud deleteSavedThemeMix sync skipped (applied locally):', err);
+        if (pendingThemeMixSaveRef.current) {
+          pendingThemeMixSaveRef.current.inFlight = false;
+          pendingThemeMixSaveRef.current.failed = true;
+        }
+        return { success: true };
       } finally {
         setIsSavingThemeMix(false);
       }

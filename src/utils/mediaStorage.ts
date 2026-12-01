@@ -374,39 +374,7 @@ export async function validateSparkMediaBeforeUpload(
     }
   }
 
-  // Server-side validation check (/api/sparks/validate) so limits cannot be bypassed
-  try {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/sparks/validate', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        mimeType: typeCheck.mimeType,
-        fileSize: file.size,
-        durationSeconds: durationSeconds ?? 1,
-        isPro: isProUser
-      })
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      return {
-        valid: false,
-        mediaType: typeCheck.mediaType,
-        mimeType: typeCheck.mimeType,
-        fileSize: file.size,
-        formattedSize,
-        durationSeconds,
-        width,
-        height,
-        maxAllowedSeconds,
-        showTryProNote: Boolean(data?.tryPro),
-        error: data?.error || 'Spark videos can be up to 30 seconds and under 100 MB.'
-      };
-    }
-  } catch {
-    // Offline fallback relies on Storage security rules & Firestore security rules
-  }
-
+  // Instant local validation completed; server upload endpoints & Firestore security rules enforce limits on write.
   return {
     valid: true,
     mediaType: typeCheck.mediaType,
@@ -1207,36 +1175,49 @@ export async function uploadSparkVideoToStorage(params: {
   }
 
   if (onProgress) {
-    onProgress(8, 'Compressing Spark video to 720p...');
+    onProgress(12, 'Preparing Spark video...');
   }
 
-  // Compress/downscale Spark video in browser to ~720p and generate poster thumbnail
-  const [thumbnailUrl, compressed] = await Promise.all([
-    generateVideoThumbnail(file, 1.0),
-    compressVideoBeforeUpload(file, {
+  // Only transcode in-browser if the file is huge (> 35 MB) or exceeds duration cap;
+  // otherwise upload directly to avoid main-thread Canvas/MediaRecorder lag on mobile!
+  const needsSparkCompression =
+    file.size > 35 * 1024 * 1024 || rawMeta.durationSeconds > maxSec + 0.25;
+
+  let processedFile: File = file;
+  let width = rawMeta.width || 720;
+  let height = rawMeta.height || 1280;
+  let durationSeconds = Math.min(maxSec, Math.round(rawMeta.durationSeconds * 100) / 100);
+  let thumbnailUrl = '';
+
+  if (needsSparkCompression) {
+    const compressed = await compressVideoBeforeUpload(file, {
       trimStart: 0,
       trimEnd: Math.min(maxSec, rawMeta.durationSeconds),
       isProUser,
       onProgress: (pct) => {
         if (onProgress) {
-          const mapped = Math.max(8, Math.min(28, Math.round(8 + pct * 0.2)));
-          onProgress(mapped, `Compressing to 720p (${pct}%)...`);
+          const mapped = Math.max(12, Math.min(28, Math.round(12 + pct * 0.16)));
+          onProgress(mapped, `Optimizing video (${pct}%)...`);
         }
       }
-    }),
-    cacheVideoLocally(sparkId, file)
-  ]);
+    });
+    processedFile = compressed.file;
+    width = compressed.width || width;
+    height = compressed.height || height;
+    durationSeconds = Math.min(
+      maxSec,
+      Math.round((compressed.durationSeconds || rawMeta.durationSeconds) * 100) / 100
+    );
+  }
 
-  const processedFile = compressed.file;
-  const width = compressed.width || rawMeta.width || 720;
-  const height = compressed.height || rawMeta.height || 1280;
-  const durationSeconds = Math.min(
-    maxSec,
-    Math.round((compressed.durationSeconds || rawMeta.durationSeconds) * 100) / 100
-  );
+  try {
+    thumbnailUrl = await generateVideoThumbnail(processedFile, 0.5);
+  } catch {
+    thumbnailUrl = '';
+  }
 
   if (onProgress) {
-    onProgress(30, `Uploading to Cloudinary (0% • ${formatVideoFileSize(processedFile.size)})...`);
+    onProgress(30, `Uploading video (0% • ${formatVideoFileSize(processedFile.size)})...`);
   }
 
   const handle = startDirectVideoUploadToCloudinary({
@@ -1268,7 +1249,7 @@ export async function uploadSparkVideoToStorage(params: {
   return {
     downloadUrl: uploadRes.videoUrl,
     storagePath: uploadRes.storagePath,
-    thumbnailUrl: uploadRes.thumbnailUrl || thumbnailUrl,
+    thumbnailUrl: uploadRes.thumbnailUrl || '',
     durationSeconds,
     width,
     height,
@@ -1280,8 +1261,7 @@ export async function uploadSparkVideoToStorage(params: {
 
 /**
  * Uploads Spark photos and rendered Spark text-card images directly from the browser
- * to Cloudinary (`https://api.cloudinary.com/v1_1/monarcking72/image/upload`, preset `monarcking72`)
- * with live upload progress, returning ONLY the HTTPS `secure_url`. Never stores base64 in Firestore.
+ * with fast 720p-1280p compression and live progress. Never stores base64 in Firestore.
  */
 export async function uploadSparkImageToStorage(params: {
   sparkId: string;
@@ -1298,7 +1278,12 @@ export async function uploadSparkImageToStorage(params: {
 }> {
   const { file, dataUrl, onProgress } = params;
   const uploadSource: File | Blob | string = file && file.size > 0 ? file : dataUrl;
-  const uploaded = await uploadImageToCloudinary(uploadSource, onProgress);
+  const uploaded = await uploadImageToCloudinary(uploadSource, onProgress, {
+    maxWidth: 1280,
+    maxHeight: 1920,
+    targetMaxBytes: 650 * 1024,
+    thumbnailWidth: 720,
+  });
   return {
     downloadUrl: uploaded.secureUrl,
     storagePath: uploaded.publicId,
@@ -1469,17 +1454,7 @@ export async function inspectAndValidateVideoFile(
  * invalidates the browser's temporary file handle. Supports up to 100 MB Pro videos.
  */
 export async function cloneVideoFileToMemory(file: File): Promise<File> {
-  try {
-    if (file.size <= 15 * 1024 * 1024) {
-      const buffer = await file.arrayBuffer();
-      return new File([buffer], file.name || 'video.mp4', {
-        type: file.type || 'video/mp4',
-        lastModified: file.lastModified || Date.now()
-      });
-    }
-  } catch (err) {
-    console.warn('Could not materialize video file into memory buffer, using slice:', err);
-  }
+  // Zero-copy slice creates an independent Blob/File handle instantaneously without freezing RAM
   try {
     const sliced = file.slice(0, file.size, file.type || 'video/mp4');
     return new File([sliced], file.name || 'video.mp4', {

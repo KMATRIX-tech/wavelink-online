@@ -15,7 +15,6 @@ import {
 import { OnlineSong, Post, Spark } from '../types';
 import { normalizePostDocument, normalizeSparkDocument } from '../services/postService';
 import {
-  compressImage,
   cloneVideoFileToMemory,
   validateSparkMediaBeforeUpload,
   deleteSparkAndStorageFile,
@@ -25,8 +24,7 @@ import {
   PRO_SPARK_MAX_SECONDS
 } from '../utils/mediaStorage';
 import { enqueueSparkUploadJob } from '../services/sparkUploadQueue';
-import { validateAndModerateText } from '../services/moderationService';
-import { checkTextModerationLocal } from '../utils/contentModeration';
+import { checkTextModerationLocal, getUserRestrictionStatus } from '../utils/contentModeration';
 import { SongSelectorModal } from './SongSelectorModal';
 import {
   Flame,
@@ -464,59 +462,75 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
 
   const activeSlide: MultiSparkSlideItem | undefined = slides[activeSlideIndex];
 
-  // Handle selecting one or MULTIPLE files at once (checks safe MIME, 80 MB cap, and 60s Free / 90s Pro duration in browser before upload)
+  // Handle selecting one or MULTIPLE files at once (instant local validation + zero-copy previews)
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setFeedbackBanner(null);
 
-    const newSlides: MultiSparkSlideItem[] = [];
-    for (let i = 0; i < fileList.length; i++) {
-      const file = fileList[i];
-      const validation = await validateSparkMediaBeforeUpload(file, isProTier);
+    const files = Array.from(fileList);
+    const errors: { text: string; showTryProNote?: boolean }[] = [];
 
-      if (!validation.valid) {
-        setFeedbackBanner({
-          type: 'error',
-          text:
-            validation.error ||
-            (!isProTier
-              ? 'Free Sparks can be up to 60 seconds. Go Pro for 90.'
-              : 'Selected media cannot be added to your Spark.'),
-          showTryProNote: Boolean(validation.showTryProNote)
-        });
-        continue;
-      }
+    const processed = await Promise.all(
+      files.map(async (file, i): Promise<MultiSparkSlideItem | null> => {
+        try {
+          const validation = await validateSparkMediaBeforeUpload(file, isProTier);
+          if (!validation.valid) {
+            errors.push({
+              text:
+                validation.error ||
+                `Spark videos can be up to ${FREE_SPARK_MAX_SECONDS} seconds and under ${SPARK_MAX_FILE_MB} MB.`,
+              showTryProNote: Boolean(validation.showTryProNote)
+            });
+            return null;
+          }
 
-      const slideId = `slide_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`;
-      if (validation.mediaType === 'image') {
-        const compressed = await compressImage(file, 1280, 1280, 0.78);
-        newSlides.push({
-          id: slideId,
-          sourceType: 'upload',
-          mediaDataUrl: compressed,
-          mediaType: 'image',
-          file,
-          caption: '',
-          legendaryTag: LEGENDARY_TAGS[0]
-        });
-      } else {
-        const safeVideo = await cloneVideoFileToMemory(file);
-        const previewUrl = URL.createObjectURL(safeVideo);
-        newSlides.push({
-          id: slideId,
-          sourceType: 'upload',
-          mediaDataUrl: previewUrl,
-          mediaType: 'video',
-          file: safeVideo,
-          videoDurationSeconds: validation.durationSeconds,
-          videoWidth: validation.width,
-          videoHeight: validation.height,
-          caption: '',
-          legendaryTag: LEGENDARY_TAGS[0]
-        });
-      }
+          const slideId = `slide_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`;
+          if (validation.mediaType === 'image') {
+            const safeImage = await cloneVideoFileToMemory(file);
+            const previewUrl = URL.createObjectURL(safeImage);
+            return {
+              id: slideId,
+              sourceType: 'upload',
+              mediaDataUrl: previewUrl,
+              mediaType: 'image',
+              file: safeImage,
+              caption: '',
+              legendaryTag: LEGENDARY_TAGS[0]
+            };
+          } else {
+            const safeVideo = await cloneVideoFileToMemory(file);
+            const previewUrl = URL.createObjectURL(safeVideo);
+            return {
+              id: slideId,
+              sourceType: 'upload',
+              mediaDataUrl: previewUrl,
+              mediaType: 'video',
+              file: safeVideo,
+              videoDurationSeconds: validation.durationSeconds,
+              videoWidth: validation.width,
+              videoHeight: validation.height,
+              caption: '',
+              legendaryTag: LEGENDARY_TAGS[0]
+            };
+          }
+        } catch (err: any) {
+          errors.push({
+            text: err?.message || 'Could not load that file. Please try another photo or video.'
+          });
+          return null;
+        }
+      })
+    );
+
+    if (errors.length > 0) {
+      setFeedbackBanner({
+        type: 'error',
+        text: errors[0].text,
+        showTryProNote: errors[0].showTryProNote
+      });
     }
 
+    const newSlides = processed.filter((s): s is MultiSparkSlideItem => s !== null);
     if (newSlides.length > 0) {
       setSlides((prev) => {
         const updated = [...prev, ...newSlides];
@@ -526,10 +540,11 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
     }
   };
 
-  // Add a text/quote post slide to the Spark queue
+  // Add a text/quote post slide to the Spark queue (pure CSS preview while editing; canvas renders once on publish)
   const handleAddTextSlide = () => {
-    if (!textCardInput.trim()) return;
-    const localCheck = checkTextModerationLocal(textCardInput.trim());
+    const trimmed = textCardInput.trim();
+    if (!trimmed) return;
+    const localCheck = checkTextModerationLocal(trimmed);
     if (localCheck.flagged) {
       setFeedbackBanner({
         type: 'error',
@@ -537,22 +552,15 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
       });
       return;
     }
-    const authorName = userProfile?.displayName || currentUser?.displayName || 'Waver';
-    const dataUrl = createTextPostSparkImage(
-      textCardInput.trim(),
-      authorName,
-      textCardTheme,
-      '✨ Wave Spark'
-    );
 
     const newSlide: MultiSparkSlideItem = {
       id: `slide_text_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       sourceType: 'text_card',
-      mediaDataUrl: dataUrl,
+      mediaDataUrl: '',
       mediaType: 'image',
-      caption: textCardInput.trim(),
+      caption: trimmed,
       legendaryTag: '✨ Once in a Lifetime',
-      textCardBody: textCardInput.trim(),
+      textCardBody: trimmed,
       textCardTheme
     };
 
@@ -591,33 +599,23 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
     });
   };
 
-  // Update active slide fields
+  // Update active slide fields instantaneously (zero canvas re-encoding on keystrokes)
   const updateActiveSlide = (patch: Partial<MultiSparkSlideItem>) => {
     setSlides((prev) =>
-      prev.map((item, idx) => {
-        if (idx !== activeSlideIndex) return item;
-        const next = { ...item, ...patch };
-        if (
-          next.sourceType === 'text_card' &&
-          (patch.textCardBody !== undefined ||
-            patch.textCardTheme !== undefined ||
-            patch.legendaryTag !== undefined)
-        ) {
-          const authorName = userProfile?.displayName || currentUser?.displayName || 'Waver';
-          next.mediaDataUrl = createTextPostSparkImage(
-            next.textCardBody || next.caption || '',
-            authorName,
-            next.textCardTheme || 'ocean_teal',
-            next.legendaryTag || '✨ Wave Spark'
-          );
-        }
-        return next;
-      })
+      prev.map((item, idx) => (idx === activeSlideIndex ? { ...item, ...patch } : item))
     );
   };
 
   const handleRemoveSlide = (indexToRemove: number) => {
     setSlides((prev) => {
+      const removed = prev[indexToRemove];
+      if (removed?.mediaDataUrl?.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(removed.mediaDataUrl);
+        } catch {
+          // ignore
+        }
+      }
       const next = prev.filter((_, idx) => idx !== indexToRemove);
       if (activeSlideIndex >= next.length) {
         setActiveSlideIndex(Math.max(0, next.length - 1));
@@ -646,6 +644,7 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
       } else {
         await deleteDoc(doc(db, 'sparks', sparkId));
       }
+      setMyActiveSparks((prev) => prev.filter((s) => s.id !== sparkId));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `sparks/${sparkId}`);
     }
@@ -654,9 +653,9 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
   // Enqueue ALL queued posts into the background Spark upload queue and close modal immediately
   const handlePublishAllSparks = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser || slides.length === 0) return;
+    if (!currentUser || slides.length === 0 || isPublishing) return;
 
-    // 1. Anti-abuse active Spark cap check (10 active slides Free / 25 Pro)
+    // 1. Active Spark cap check (10 active slides Free / 25 Pro)
     if (myActiveSparks.length + slides.length > maxActiveSlidesAllowed) {
       setFeedbackBanner({
         type: 'error',
@@ -668,98 +667,127 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
       return;
     }
 
-    // 2. Anti-spam cooldown (15s between consecutive Spark batch submissions)
+    // 2. Short anti-double-submit guard (2.5s)
     const lastSparkPostMs = Number(sessionStorage.getItem(`wavelink_last_spark_${currentUser.uid}`) || '0');
     const elapsedMs = Date.now() - lastSparkPostMs;
-    if (elapsedMs < 15000) {
-      const waitSec = Math.ceil((15000 - elapsedMs) / 1000);
+    if (elapsedMs < 2500) {
+      return;
+    }
+
+    // 3. Instant local account restriction & content moderation (< 1ms, zero network lag)
+    const restriction = getUserRestrictionStatus(userProfile);
+    if (restriction.isRestricted) {
       setFeedbackBanner({
         type: 'error',
-        text: `Please wait ${waitSec}s before posting another Spark batch (anti-spam protection).`
+        text: restriction.isPermanentlyBanned
+          ? 'Your account is permanently restricted from posting.'
+          : restriction.isSuspended
+          ? `Your account is temporarily suspended (${restriction.remainingText} remaining).`
+          : `You are temporarily muted for ${restriction.remainingText}.`
       });
       return;
     }
 
-    setIsPublishing(true);
-    setPublishProgress(15);
-    setFeedbackBanner(null);
-
-    // 3. Pre-publish Layer 1 + Layer 2 moderation on slide captions & tags
     const combinedCaptions = slides
       .map((s) => `${s.caption || ''} ${s.textCardBody || ''} ${s.legendaryTag || ''}`.trim())
       .filter(Boolean)
       .join(' | ');
     if (combinedCaptions) {
-      const modVerdict = await validateAndModerateText(combinedCaptions, 'spark', userProfile);
-      if (!modVerdict.allowed) {
+      const localVerdict = checkTextModerationLocal(combinedCaptions);
+      if (localVerdict.blocked) {
         setFeedbackBanner({
           type: 'error',
-          text: modVerdict.friendlyMessage
+          text: localVerdict.friendlyMessage
         });
-        setIsPublishing(false);
-        setPublishProgress(0);
         return;
       }
     }
 
-    sessionStorage.setItem(`wavelink_last_spark_${currentUser.uid}`, String(Date.now()));
+    setIsPublishing(true);
+    setPublishProgress(20);
+    setFeedbackBanner(null);
 
-    // 4. Daily Spark Creator Reward (+20 WavePoints once per day)
-    const today = new Date().toISOString().slice(0, 10);
-    const rewardKey = `wavelink_spark_reward_${currentUser.uid}_${today}`;
-    if (!localStorage.getItem(rewardKey)) {
-      localStorage.setItem(rewardKey, '1');
-      recordPointTransaction({
-        type: 'earned',
-        category: 'daily_reward',
-        title: 'Daily Spark Creator Bonus ✨',
-        description: 'Earned +20 WavePoints for sharing a 24-hour Spark today',
-        amount: 20
-      }).catch(() => {});
+    try {
+      sessionStorage.setItem(`wavelink_last_spark_${currentUser.uid}`, String(Date.now()));
+
+      // 4. Daily Spark Creator Reward (+20 WavePoints once per day, non-blocking)
+      const today = new Date().toISOString().slice(0, 10);
+      const rewardKey = `wavelink_spark_reward_${currentUser.uid}_${today}`;
+      if (!localStorage.getItem(rewardKey)) {
+        localStorage.setItem(rewardKey, '1');
+        recordPointTransaction({
+          type: 'earned',
+          category: 'daily_reward',
+          title: 'Daily Spark Creator Bonus ✨',
+          description: 'Earned +20 WavePoints for sharing a 24-hour Spark today',
+          amount: 20
+        }).catch(() => {});
+      }
+
+      const authorName = userProfile?.displayName || currentUser.displayName || 'Waver';
+
+      // Render text cards to canvas JPEG once right before handing off to the background queue
+      const slidesSnapshot = slides.map((slide) => {
+        let resolvedMediaDataUrl = slide.mediaDataUrl;
+        if (slide.sourceType === 'text_card' && (!resolvedMediaDataUrl || !resolvedMediaDataUrl.startsWith('data:'))) {
+          resolvedMediaDataUrl = createTextPostSparkImage(
+            slide.textCardBody || slide.caption || '',
+            authorName,
+            slide.textCardTheme || 'ocean_teal',
+            slide.legendaryTag || '✨ Wave Spark'
+          );
+        }
+
+        return {
+          id: slide.id,
+          mediaDataUrl: resolvedMediaDataUrl,
+          mediaType: slide.mediaType,
+          file: slide.file || null,
+          hasVideoChunks: Boolean(slide.hasVideoChunks),
+          videoMeta:
+            slide.videoDurationSeconds && slide.videoWidth && slide.videoHeight
+              ? {
+                  durationSeconds: slide.videoDurationSeconds,
+                  width: slide.videoWidth,
+                  height: slide.videoHeight,
+                }
+              : undefined,
+          caption: (slide.caption || '').trim(),
+          legendaryTag: slide.legendaryTag || LEGENDARY_TAGS[0],
+          sourcePostId: slide.sourcePostId,
+        };
+      });
+
+      enqueueSparkUploadJob({
+        authorId: currentUser.uid,
+        authorEmail: currentUser.email || '',
+        authorName,
+        authorUsername:
+          userProfile?.username || `@${currentUser.email?.split('@')[0] || 'waver'}`,
+        authorPhotoURL:
+          userProfile?.photoURL ||
+          currentUser.photoURL ||
+          `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`,
+        isProTier,
+        attachedSong,
+        slides: slidesSnapshot,
+        onComplete: onSparkCreated,
+      });
+
+      setSlides([]);
+      setActiveSlideIndex(0);
+      setAttachedSong(null);
+      setPublishProgress(0);
+      setPublishStatusText('');
+      onClose();
+    } catch (err: any) {
+      setFeedbackBanner({
+        type: 'error',
+        text: err?.message || 'Could not start Spark upload. Please try again.'
+      });
+    } finally {
+      setIsPublishing(false);
     }
-
-    const slidesSnapshot = slides.map((slide) => ({
-      id: slide.id,
-      mediaDataUrl: slide.mediaDataUrl,
-      mediaType: slide.mediaType,
-      file: slide.file || null,
-      hasVideoChunks: Boolean(slide.hasVideoChunks),
-      videoMeta:
-        slide.videoDurationSeconds && slide.videoWidth && slide.videoHeight
-          ? {
-              durationSeconds: slide.videoDurationSeconds,
-              width: slide.videoWidth,
-              height: slide.videoHeight,
-            }
-          : undefined,
-      caption: (slide.caption || '').trim(),
-      legendaryTag: slide.legendaryTag || LEGENDARY_TAGS[0],
-      sourcePostId: slide.sourcePostId,
-    }));
-
-    enqueueSparkUploadJob({
-      authorId: currentUser.uid,
-      authorEmail: currentUser.email || '',
-      authorName: userProfile?.displayName || currentUser.displayName || 'Waver',
-      authorUsername:
-        userProfile?.username || `@${currentUser.email?.split('@')[0] || 'waver'}`,
-      authorPhotoURL:
-        userProfile?.photoURL ||
-        currentUser.photoURL ||
-        `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`,
-      isProTier,
-      attachedSong,
-      slides: slidesSnapshot,
-      onComplete: onSparkCreated,
-    });
-
-    setSlides([]);
-    setActiveSlideIndex(0);
-    setAttachedSong(null);
-    setIsPublishing(false);
-    setPublishProgress(0);
-    setPublishStatusText('');
-    onClose();
   };
 
   const displayedFeedPosts =
@@ -767,11 +795,14 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
       ? feedPosts.filter((p) => p.authorId === currentUser?.uid)
       : feedPosts;
 
+  const getTextTheme = (themeId?: string) =>
+    SPARK_TEXT_THEMES.find((t) => t.id === themeId) || SPARK_TEXT_THEMES[0];
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      {/* Backdrop */}
+      {/* Solid scrim backdrop (no GPU-heavy backdrop-blur) */}
       <div
-        className="fixed inset-0 bg-stone-900/50 backdrop-blur-xs transition-opacity"
+        className="fixed inset-0 bg-stone-900/60 transition-opacity"
         onClick={isPublishing ? undefined : onClose}
       />
 
@@ -1074,10 +1105,22 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
                                 : 'border-[#EFECE6] opacity-80 hover:opacity-100'
                             }`}
                           >
-                            {slide.mediaType === 'video' ? (
+                            {slide.sourceType === 'text_card' && !slide.mediaDataUrl ? (
+                              <div
+                                className="w-full h-full flex items-center justify-center p-2 text-center"
+                                style={{
+                                  background: `linear-gradient(135deg, ${getTextTheme(slide.textCardTheme).bgStart}, ${getTextTheme(slide.textCardTheme).bgEnd})`
+                                }}
+                              >
+                                <span className="text-[9px] font-extrabold text-white line-clamp-4 leading-tight">
+                                  {slide.textCardBody || slide.caption || 'Text Spark'}
+                                </span>
+                              </div>
+                            ) : slide.mediaType === 'video' ? (
                               <div className="w-full h-full bg-stone-900 flex items-center justify-center relative">
                                 <video
                                   src={slide.mediaDataUrl}
+                                  preload="metadata"
                                   className="w-full h-full object-cover"
                                   muted
                                 />
@@ -1090,6 +1133,7 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
                               <img
                                 src={slide.mediaDataUrl}
                                 alt={`Slide ${idx + 1}`}
+                                loading="lazy"
                                 className="w-full h-full object-cover"
                               />
                             )}
@@ -1165,28 +1209,41 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
                       </div>
 
                       {/* Preview of Active Slide */}
-                      <div className="relative rounded-2xl overflow-hidden bg-stone-950 max-h-60 flex items-center justify-center border border-[#EFECE6]">
-                        {activeSlide.mediaType === 'video' ? (
+                      <div className="relative rounded-2xl overflow-hidden bg-stone-950 max-h-60 min-h-[180px] flex items-center justify-center border border-[#EFECE6]">
+                        {activeSlide.sourceType === 'text_card' && !activeSlide.mediaDataUrl ? (
+                          <div
+                            className="w-full min-h-[210px] p-5 flex flex-col items-center justify-center text-center gap-2"
+                            style={{
+                              background: `linear-gradient(135deg, ${getTextTheme(activeSlide.textCardTheme).bgStart}, ${getTextTheme(activeSlide.textCardTheme).bgEnd})`
+                            }}
+                          >
+                            <span
+                              className="text-[10px] font-extrabold uppercase tracking-wider"
+                              style={{ color: getTextTheme(activeSlide.textCardTheme).accent }}
+                            >
+                              {activeSlide.legendaryTag || '✨ Wave Spark'}
+                            </span>
+                            <p className="text-sm sm:text-base font-extrabold text-white max-w-md break-words leading-snug">
+                              {activeSlide.textCardBody || activeSlide.caption || 'Sharing a moment on WaveLink ✨'}
+                            </p>
+                            <span className="text-[11px] font-semibold text-white/80">
+                              — {userProfile?.displayName || currentUser?.displayName || 'WaveLink Member'}
+                            </span>
+                          </div>
+                        ) : activeSlide.mediaType === 'video' ? (
                           <video
                             src={activeSlide.mediaDataUrl}
                             controls
                             playsInline
+                            preload="metadata"
                             className="relative z-10 w-full h-auto max-h-60 object-contain"
                           />
                         ) : (
-                          <>
-                            <img
-                              src={activeSlide.mediaDataUrl}
-                              alt=""
-                              aria-hidden="true"
-                              className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-55 brightness-50 pointer-events-none"
-                            />
-                            <img
-                              src={activeSlide.mediaDataUrl}
-                              alt="Slide preview"
-                              className="relative z-10 w-full h-auto max-h-60 object-contain"
-                            />
-                          </>
+                          <img
+                            src={activeSlide.mediaDataUrl}
+                            alt="Slide preview"
+                            className="relative z-10 w-full h-auto max-h-60 object-contain"
+                          />
                         )}
                         {activeSlide.mediaType === 'video' && activeSlide.videoDurationSeconds && (
                           <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-mono font-bold flex items-center gap-1.5">

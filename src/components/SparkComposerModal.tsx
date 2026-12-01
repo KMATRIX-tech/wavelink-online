@@ -2,7 +2,6 @@ import React, { useState, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { OnlineSong } from '../types';
 import {
-  compressImage,
   cloneVideoFileToMemory,
   validateSparkMediaBeforeUpload,
   formatSparkDuration,
@@ -88,20 +87,26 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
       setFeedbackNotice({
         text:
           validation.error ||
-          (!isProTier
-            ? 'Free Sparks can be up to 60 seconds. Go Pro for 90.'
-            : 'Please select a valid photo or video file.'),
+          `Spark videos can be up to ${FREE_SPARK_MAX_SECONDS} seconds and under ${SPARK_MAX_FILE_MB} MB.`,
         showTryProNote: Boolean(validation.showTryProNote)
       });
       return;
     }
 
+    if (mediaDataUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(mediaDataUrl);
+      } catch {
+        // ignore
+      }
+    }
+
     if (validation.mediaType === 'image') {
-      setSelectedFile(file);
+      const safeImage = await cloneVideoFileToMemory(file);
+      setSelectedFile(safeImage);
       setMediaType('image');
       setVideoMeta(null);
-      const compressed = await compressImage(file, 1280, 1280, 0.78);
-      setMediaDataUrl(compressed);
+      setMediaDataUrl(URL.createObjectURL(safeImage));
     } else {
       const safeVideo = await cloneVideoFileToMemory(file);
       setSelectedFile(safeVideo);
@@ -117,6 +122,13 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
   };
 
   const handleClearMedia = () => {
+    if (mediaDataUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(mediaDataUrl);
+      } catch {
+        // ignore
+      }
+    }
     setMediaDataUrl('');
     setMediaType('none');
     setSelectedFile(null);
@@ -126,7 +138,7 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
 
   const handleCreateSpark = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser || !mediaDataUrl || mediaType === 'none') {
+    if (!currentUser || !mediaDataUrl || mediaType === 'none' || isUploading) {
       return;
     }
 
@@ -135,47 +147,57 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
     setUploadStatusText('Queuing Spark for background upload...');
     setFeedbackNotice(null);
 
-    const finalTag = customTag.trim() || selectedTag;
+    try {
+      const finalTag = customTag.trim() || selectedTag;
 
-    enqueueSparkUploadJob({
-      authorId: currentUser.uid,
-      authorEmail: currentUser.email || '',
-      authorName: userProfile?.displayName || currentUser.displayName || 'Waver',
-      authorUsername: userProfile?.username || `@${currentUser.email?.split('@')[0] || 'waver'}`,
-      authorPhotoURL:
-        userProfile?.photoURL ||
-        currentUser.photoURL ||
-        `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`,
-      isProTier,
-      attachedSong,
-      slides: [
-        {
-          id: `slide_${Date.now()}`,
-          mediaDataUrl,
-          mediaType,
-          file: selectedFile,
-          videoMeta: videoMeta || undefined,
-          caption: caption.trim(),
-          legendaryTag: finalTag
-        }
-      ],
-      onComplete: onSparkCreated
-    });
+      enqueueSparkUploadJob({
+        authorId: currentUser.uid,
+        authorEmail: currentUser.email || '',
+        authorName: userProfile?.displayName || currentUser.displayName || 'Waver',
+        authorUsername: userProfile?.username || `@${currentUser.email?.split('@')[0] || 'waver'}`,
+        authorPhotoURL:
+          userProfile?.photoURL ||
+          currentUser.photoURL ||
+          `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`,
+        isProTier,
+        attachedSong,
+        slides: [
+          {
+            id: `slide_${Date.now()}`,
+            mediaDataUrl,
+            mediaType,
+            file: selectedFile,
+            videoMeta: videoMeta || undefined,
+            caption: caption.trim(),
+            legendaryTag: finalTag
+          }
+        ],
+        onComplete: onSparkCreated
+      });
 
-    handleClearMedia();
-    setCaption('');
-    setCustomTag('');
-    setAttachedSong(null);
-    setIsUploading(false);
-    setUploadProgress(0);
-    setUploadStatusText('');
-    onClose();
+      setMediaDataUrl('');
+      setMediaType('none');
+      setSelectedFile(null);
+      setVideoMeta(null);
+      setCaption('');
+      setCustomTag('');
+      setAttachedSong(null);
+      setUploadProgress(0);
+      setUploadStatusText('');
+      onClose();
+    } catch (err: any) {
+      setFeedbackNotice({
+        text: err?.message || 'Could not start Spark upload. Please try again.'
+      });
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   return (
     <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
-      {/* Backdrop */}
-      <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm transition-opacity" onClick={isUploading ? undefined : onClose} />
+      {/* Solid scrim backdrop */}
+      <div className="fixed inset-0 bg-slate-900/60 transition-opacity" onClick={isUploading ? undefined : onClose} />
 
       {/* Modal Dialog */}
       <div className="relative w-full max-w-xl bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200/80 shadow-[0_12px_40px_-8px_rgba(15,23,42,0.14)] overflow-hidden z-10 animate-fade-in max-h-[92dvh] flex flex-col">

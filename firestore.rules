@@ -700,6 +700,15 @@ service cloud.firestore {
         isValidOptionalString(incoming, 'updatedAt', 64);
     }
 
+    // Fast-path: owners can always save their own appearance/chat theme preferences without unrelated legacy field checks blocking them
+    function isSafeThemeOnlyUserUpdate(userId) {
+      let incoming = request.resource.data;
+      let changed = incoming.diff(resource.data).affectedKeys();
+      return isOwner(userId) &&
+        changed.hasOnly(['appearanceTheme', 'customThemeMix', 'savedThemeMixes', 'chatThemes', 'updatedAt']) &&
+        isValidUserProfileUpdatePayload(incoming, changed);
+    }
+
     // Admins can moderate user accounts or award official challenge prizes & badges
     function isAdminModerationUserUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
@@ -1030,7 +1039,7 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isSignedIn();
       allow create: if isValidId(userId) && (isSafeUserProfileCreate(userId) || isOwnerBootstrapProfile(userId));
-      allow update: if isValidId(userId) && (isSafeUserProfileUpdate(userId) || isSafeUserProgressionUpdate(userId) || isAdminModerationUserUpdate() || isAdminUsernameRecoveryUpdate(userId));
+      allow update: if isValidId(userId) && (isSafeThemeOnlyUserUpdate(userId) || isSafeUserProfileUpdate(userId) || isSafeUserProgressionUpdate(userId) || isAdminModerationUserUpdate() || isAdminUsernameRecoveryUpdate(userId));
       allow delete: if isSuperAdmin() || (isValidId(userId) && isOwner(userId));
 
       // Device FCM Push Notification Tokens — strictly private to the user
@@ -1746,51 +1755,83 @@ service cloud.firestore {
         ));
     }
 
-    // Server-side DM privacy & mutual-block validator:
-    // Rejects starting or sending messages in a conversation if:
-    //  1. Either user has blocked the other (isBlockedMutual(otherUid)).
-    //  2. The recipient has privacySettings.allowDirectMessages == 'followers'
-    //     and neither user follows/contacts the other nor have they chatted before.
-    //  3. The recipient has privacySettings.allowDirectMessages == 'none' (unless already accepted or sender is admin).
-    // Safe against missing user docs (never calls get() without exists()).
-    function canMessageRecipient(otherUid, channelId) {
-      return isAdmin() ||
+    function isProfileAdminDoc(userData) {
+      return userData != null && (
+        safeString(userData, 'role', 'user') in ['admin', 'super_admin', 'sub_admin', 'subadmin', 'moderator'] ||
+        safeBool(userData, 'isOwner', false) == true ||
+        (safeBool(userData, 'isSubAdmin', false) == true && safeBool(userData, 'isBot', false) != true)
+      );
+    }
+
+    function hasChannelChatHistory(channelData, otherUid) {
+      return channelData != null && (
+        otherUid in safeList(channelData, 'acceptedBy') ||
+        channelData.get('requestStatus', '') == 'accepted' ||
+        safeString(channelData, 'lastMessageAt', '') != '' ||
+        safeString(channelData, 'lastMessageText', '') != ''
+      );
+    }
+
+    function hasEitherFollowOrContactInDocs(myData, otherData, otherUid) {
+      return (
+        otherData != null && (
+          request.auth.uid in safeList(otherData, 'followingIds') ||
+          request.auth.uid in safeList(otherData, 'contactIds') ||
+          request.auth.uid in safeList(otherData, 'closeFriendIds')
+        )
+      ) || (
+        myData != null && (
+          otherUid in safeList(myData, 'followingIds') ||
+          otherUid in safeList(myData, 'contactIds') ||
+          otherUid in safeList(myData, 'closeFriendIds')
+        )
+      );
+    }
+
+    // Server-side DM privacy & mutual-block validator (optimized with let-cached reads):
+    //  1. Mutual block check (rejects if either user blocked the other, unless sender is admin).
+    //  2. Allows if recipient accepts 'everyone', OR users already have an existing conversation,
+    //     OR recipient accepts 'followers' and EITHER user follows/contacts the other (bidirectional).
+    //  3. Uses inline channel data (resource.data) on channel updates to avoid redundant get() calls.
+    function canNonClaimUserMessageRecipient(otherUid, channelId, hasInlineChannel, inlineChannelData) {
+      let myExists = exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      let myData = myExists ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data : null;
+      let otherExists = exists(/databases/$(database)/documents/users/$(otherUid));
+      let otherData = otherExists ? get(/databases/$(database)/documents/users/$(otherUid)).data : null;
+      let blocked = (myData != null && otherUid in safeList(myData, 'blockedUserIds')) ||
+        (otherData != null && request.auth.uid in safeList(otherData, 'blockedUserIds'));
+      let dmPref = otherData != null
+        ? safeMap(otherData, 'privacySettings').get('allowDirectMessages', 'everyone')
+        : 'everyone';
+      return isProfileAdminDoc(myData) || (
+        !blocked && (
+          !otherExists ||
+          dmPref == 'everyone' ||
+          (hasInlineChannel && hasChannelChatHistory(inlineChannelData, otherUid)) ||
+          (dmPref == 'followers' && hasEitherFollowOrContactInDocs(myData, otherData, otherUid)) ||
+          (
+            !hasInlineChannel &&
+            exists(/databases/$(database)/documents/channels/$(channelId)) &&
+            hasChannelChatHistory(get(/databases/$(database)/documents/channels/$(channelId)).data, otherUid)
+          ) ||
+          (dmPref == 'followers' && (
+            exists(/databases/$(database)/documents/follows/$(otherUid + '_' + request.auth.uid)) ||
+            exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + otherUid))
+          ))
+        )
+      );
+    }
+
+    function canMessageRecipientWithChannel(otherUid, channelId, hasInlineChannel, inlineChannelData) {
+      return hasAdminCustomClaim() ||
         otherUid == '' ||
         otherUid == request.auth.uid ||
         otherUid == 'wavelink_support_bot' ||
-        (
-          !isBlockedMutual(otherUid) && (
-            !exists(/databases/$(database)/documents/users/$(otherUid)) ||
-            (
-              safeMap(get(/databases/$(database)/documents/users/$(otherUid)).data, 'privacySettings').get('allowDirectMessages', 'everyone') == 'everyone'
-            ) ||
-            (
-              safeMap(get(/databases/$(database)/documents/users/$(otherUid)).data, 'privacySettings').get('allowDirectMessages', 'everyone') == 'followers' && (
-                request.auth.uid in safeList(get(/databases/$(database)/documents/users/$(otherUid)).data, 'followingIds') ||
-                request.auth.uid in safeList(get(/databases/$(database)/documents/users/$(otherUid)).data, 'contactIds') ||
-                request.auth.uid in safeList(get(/databases/$(database)/documents/users/$(otherUid)).data, 'closeFriendIds') ||
-                (hasUserDoc() && (
-                  otherUid in safeList(getUserDoc().data, 'contactIds') ||
-                  otherUid in safeList(getUserDoc().data, 'closeFriendIds')
-                )) ||
-                exists(/databases/$(database)/documents/follows/$(otherUid + '_' + request.auth.uid)) ||
-                (
-                  exists(/databases/$(database)/documents/channels/$(channelId)) && (
-                    otherUid in safeList(get(/databases/$(database)/documents/channels/$(channelId)).data, 'acceptedBy') ||
-                    get(/databases/$(database)/documents/channels/$(channelId)).data.get('requestStatus', '') == 'accepted' ||
-                    get(/databases/$(database)/documents/channels/$(channelId)).data.get('lastMessageAt', '') != ''
-                  )
-                )
-              )
-            ) ||
-            (
-              exists(/databases/$(database)/documents/channels/$(channelId)) && (
-                otherUid in safeList(get(/databases/$(database)/documents/channels/$(channelId)).data, 'acceptedBy') ||
-                get(/databases/$(database)/documents/channels/$(channelId)).data.get('requestStatus', '') == 'accepted'
-              )
-            )
-          )
-        );
+        canNonClaimUserMessageRecipient(otherUid, channelId, hasInlineChannel, inlineChannelData);
+    }
+
+    function canMessageRecipient(otherUid, channelId) {
+      return canMessageRecipientWithChannel(otherUid, channelId, false, null);
     }
 
     function isValidDmParticipantsList(participants, channelId) {
@@ -1808,12 +1849,20 @@ service cloud.firestore {
         );
     }
 
-    function canWriteDmChannelParticipants(participants, channelId) {
+    function canWriteDmChannelParticipantsWithChannel(participants, channelId, hasInlineChannel, inlineChannelData) {
       return isValidDmParticipantsList(participants, channelId) && (
         participants[0] == request.auth.uid
-          ? canMessageRecipient(participants[1], channelId)
-          : canMessageRecipient(participants[0], channelId)
+          ? canMessageRecipientWithChannel(participants[1], channelId, hasInlineChannel, inlineChannelData)
+          : canMessageRecipientWithChannel(participants[0], channelId, hasInlineChannel, inlineChannelData)
       );
+    }
+
+    function canWriteDmChannelParticipants(participants, channelId) {
+      return canWriteDmChannelParticipantsWithChannel(participants, channelId, false, null);
+    }
+
+    function isValidOptionalTimestampOrString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || data[field] is timestamp || (data[field] is string && data[field].size() <= maxLen);
     }
 
     function isValidDmChannelFieldValues(data) {
@@ -1824,11 +1873,11 @@ service cloud.firestore {
         isValidOptionalString(data, 'lastMessageSenderId', 160) &&
         isValidOptionalString(data, 'lastMessageSenderName', 120) &&
         isValidOptionalString(data, 'lastMessageSenderPhotoURL', 1024) &&
-        isValidOptionalString(data, 'lastMessageAt', 64) &&
-        isValidOptionalString(data, 'updatedAt', 64) &&
+        isValidOptionalTimestampOrString(data, 'lastMessageAt', 64) &&
+        isValidOptionalTimestampOrString(data, 'updatedAt', 64) &&
         (!('lastMessageMediaType' in data) || data.lastMessageMediaType in ['none', 'image', 'video', 'audio', 'file']) &&
         (!('requestStatus' in data) || data.requestStatus in ['accepted', 'pending']) &&
-        (!('disappearingHours' in data) || data.disappearingHours in [0, 24, 168, 720]);
+        (!('disappearingHours' in data) || data.disappearingHours == null || data.disappearingHours in [0, 24, 168, 720]);
     }
 
     function isValidDmChannelCreateFields(data) {
@@ -1849,13 +1898,15 @@ service cloud.firestore {
       allow create: if channelId == 'official_updates' ? isAdmin() : (
         isValidId(channelId) && isSignedIn() && isNotBanned() &&
         isValidDmChannelCreateFields(request.resource.data) &&
-        canWriteDmChannelParticipants(request.resource.data.get('participants', []), channelId) &&
+        canWriteDmChannelParticipantsWithChannel(request.resource.data.get('participants', []), channelId, true, null) &&
         (!('senderMessageCount' in request.resource.data) || request.resource.data.senderMessageCount <= 2 || request.resource.data.get('requestStatus', 'accepted') == 'accepted')
       );
       allow update: if channelId == 'official_updates' ? isAdmin() : (
-        isValidId(channelId) && isDmMember(channelId) && isNotBanned() &&
+        isValidId(channelId) && isSignedIn() &&
+        (request.auth.uid in resource.data.get('participants', []) || isDmParticipant(channelId)) &&
+        isNotBanned() &&
         isValidDmChannelFieldValues(request.resource.data) &&
-        // Protect immutable fields: participants set cannot change, createdAt/initiatedBy cannot be overwritten once set
+        // Protect immutable participants pair
         (
           !('participants' in request.resource.data.diff(resource.data).affectedKeys()) ||
           (
@@ -1867,8 +1918,15 @@ service cloud.firestore {
             )
           )
         ) &&
-        (!('createdAt' in resource.data) || !('createdAt' in request.resource.data.diff(resource.data).affectedKeys())) &&
-        (!('initiatedBy' in resource.data) || !('initiatedBy' in request.resource.data.diff(resource.data).affectedKeys())) &&
+        // Keep initiatedBy strictly immutable while a request is pending (prevents bypassing the 2-message cap)
+        (
+          !('initiatedBy' in resource.data) ||
+          !('initiatedBy' in request.resource.data.diff(resource.data).affectedKeys()) ||
+          (
+            resource.data.get('requestStatus', 'accepted') != 'pending' &&
+            request.resource.data.get('initiatedBy', '') in resource.data.get('participants', [])
+          )
+        ) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'id', 'conversationId', 'participants', 'initiatedBy', 'acceptedBy',
           'requestStatus', 'senderMessageCount', 'lastMessageText', 'lastMessageMediaType',
@@ -1878,14 +1936,18 @@ service cloud.firestore {
           'deletedAt', 'clearedAt', 'suggestedTheme', 'activeTheme', 'themeUpdatedAt', 'themeUpdatedBy'
         ]) &&
         (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastMessageText', 'lastMessageAt', 'lastMessageSenderId', 'participants']) ||
           !('participants' in request.resource.data) ||
-          canWriteDmChannelParticipants(request.resource.data.get('participants', []), channelId)
+          canWriteDmChannelParticipantsWithChannel(request.resource.data.get('participants', []), channelId, true, resource.data)
         ) &&
         (
-          request.resource.data.get('requestStatus', 'accepted') != 'pending' ||
-          request.resource.data.get('initiatedBy', '') != request.auth.uid ||
-          !('senderMessageCount' in request.resource.data) ||
-          request.resource.data.senderMessageCount <= 2
+          hasAdminCustomClaim() ||
+          resource.data.get('requestStatus', 'accepted') != 'pending' ||
+          resource.data.get('initiatedBy', '') != request.auth.uid ||
+          (
+            request.resource.data.get('requestStatus', 'pending') == 'pending' &&
+            (!('senderMessageCount' in request.resource.data) || request.resource.data.senderMessageCount <= 2)
+          )
         )
       );
       allow delete: if isAdmin();
@@ -1901,12 +1963,26 @@ service cloud.firestore {
         );
         allow create: if isValidId(channelId) && isValidId(messageId) &&
           isSignedIn() && isNotBanned() &&
-          (isDmMember(channelId) || (isAdmin() && channelId.matches('.*wavelink_support_bot.*'))) && (
+          (
+            (channelId == 'official_updates' && isAdmin()) ||
+            isValidDmParticipantsList(request.resource.data.get('participants', []), channelId) ||
+            isDmMember(channelId) ||
+            (isAdmin() && channelId.matches('.*wavelink_support_bot.*'))
+          ) && (
             (request.resource.data.senderId == request.auth.uid && (channelId != 'official_updates' || isAdmin())) ||
             (request.resource.data.senderId == 'wavelink_support_bot' && channelId.matches('.*wavelink_support_bot.*'))
           ) &&
           isValidChatMessageCreate(request.resource.data, channelId) &&
-          (!('receiverId' in request.resource.data) || canMessageRecipient(request.resource.data.get('receiverId', ''), channelId));
+          (
+            channelId == 'official_updates' ||
+            (
+              'participants' in request.resource.data &&
+              request.resource.data.participants is list &&
+              request.resource.data.participants.size() == 2
+                ? canWriteDmChannelParticipants(request.resource.data.participants, channelId)
+                : (!('receiverId' in request.resource.data) || canMessageRecipient(request.resource.data.get('receiverId', ''), channelId))
+            )
+          );
         allow update: if isDmMember(channelId) && (
           resource.data.senderId == request.auth.uid ||
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'lastSeenAt', 'reportedBadReply', 'reactions', 'reportedBy', 'reportCount', 'isHidden', 'deletedFor'])

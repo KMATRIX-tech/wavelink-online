@@ -404,52 +404,115 @@ const serializeForChatDebug = (obj: Record<string, any>): Record<string, any> =>
   return out;
 };
 
+interface ChatSendErrorContext {
+  recipientName?: string;
+  isDirectMessage?: boolean;
+  isRecipientBlocked?: boolean;
+  isBlockedByRecipient?: boolean;
+  dmPref?: 'everyone' | 'followers' | 'none';
+  eitherFollowsOrContacts?: boolean;
+  hasExistingChat?: boolean;
+  isPendingRequestLimitReached?: boolean;
+  isSelfRestricted?: boolean;
+}
+
 const formatFriendlyChatSendError = (
-  err: any
+  err: any,
+  ctx?: ChatSendErrorContext
 ): { errorCode: string; errorMessage: string; friendlyReason: string } => {
   const errorCode = String(err?.code || 'unknown');
   const errorMessage = String(err?.message || err || 'Unknown error');
   const lower = `${errorCode} ${errorMessage}`.toLowerCase();
+  const recipientLabel = (ctx?.recipientName || '').trim() || 'this person';
 
   if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+    if (ctx?.isSelfRestricted) {
+      return {
+        errorCode,
+        errorMessage,
+        friendlyReason: "Your account can't send messages right now."
+      };
+    }
+    if (ctx?.isDirectMessage) {
+      if (ctx.isRecipientBlocked) {
+        return {
+          errorCode,
+          errorMessage,
+          friendlyReason: `You blocked ${recipientLabel}. Unblock them to send a message.`
+        };
+      }
+      if (ctx.isBlockedByRecipient) {
+        return {
+          errorCode,
+          errorMessage,
+          friendlyReason: `You can't send messages to ${recipientLabel} right now.`
+        };
+      }
+      if (ctx.isPendingRequestLimitReached) {
+        return {
+          errorCode,
+          errorMessage,
+          friendlyReason: `Waiting for ${recipientLabel} to accept your request.`
+        };
+      }
+      if (ctx.dmPref === 'none' && !ctx.hasExistingChat) {
+        return {
+          errorCode,
+          errorMessage,
+          friendlyReason: `${recipientLabel} isn't accepting new messages right now.`
+        };
+      }
+      if (ctx.dmPref === 'followers' && !ctx.eitherFollowsOrContacts && !ctx.hasExistingChat) {
+        return {
+          errorCode,
+          errorMessage,
+          friendlyReason: `${recipientLabel} only accepts messages from people they follow.`
+        };
+      }
+      return {
+        errorCode,
+        errorMessage,
+        friendlyReason: `Couldn't send your message to ${recipientLabel} right now. Tap to retry.`
+      };
+    }
     return {
       errorCode,
       errorMessage,
-      friendlyReason: 'Blocked by Firestore rules or recipient privacy settings.'
+      friendlyReason: "You can't send messages in this group right now."
     };
   }
   if (lower.includes('resource-exhausted') || lower.includes('quota')) {
     return {
       errorCode,
       errorMessage,
-      friendlyReason: 'Firestore quota limit reached. Please try again later.'
+      friendlyReason: 'WaveLink is busy right now. Please try again in a moment.'
     };
   }
   if (lower.includes('deadline-exceeded') || lower.includes('timeout')) {
     return {
       errorCode,
       errorMessage,
-      friendlyReason: 'Timed out after 15s waiting for server confirmation.'
+      friendlyReason: 'Taking too long to connect. Tap to retry.'
     };
   }
   if (lower.includes('unavailable') || lower.includes('network') || lower.includes('offline')) {
     return {
       errorCode,
       errorMessage,
-      friendlyReason: 'Network issue — could not reach the server.'
+      friendlyReason: 'No internet connection. Check your connection and tap to retry.'
     };
   }
   if (lower.includes('unauthenticated')) {
     return {
       errorCode,
       errorMessage,
-      friendlyReason: 'Your session expired. Please sign in again.'
+      friendlyReason: 'Your sign-in expired. Please sign in again.'
     };
   }
   return {
     errorCode,
     errorMessage,
-    friendlyReason: 'Server rejected this message. Tap to retry.'
+    friendlyReason: "Couldn't send this message right now. Tap to retry."
   };
 };
 
@@ -825,6 +888,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       ? getOtherDmParticipantId(activeChannel, currentUser.uid)
       : '';
   const [messages, setMessages] = useState<ChannelMessage[]>([]);
+  const [pendingOutgoingByChannel, setPendingOutgoingByChannel] = useState<
+    Record<string, ChannelMessage[]>
+  >({});
   const [failedMessagesByChannel, setFailedMessagesByChannel] = useState<
     Record<string, FailedOutgoingMessage[]>
   >({});
@@ -832,6 +898,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     typeof navigator === 'undefined' ? true : navigator.onLine !== false
   );
   const pendingSendTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const lastMarkedSeenKeyRef = useRef<string>('');
   const [chatLoadError, setChatLoadError] = useState<string | null>(null);
   const [retryTrigger, setRetryTrigger] = useState<number>(0);
 
@@ -975,8 +1042,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     return userProfile?.chatThemes || {};
   });
 
+  const localChatThemesOverrideRef = useRef<boolean>(false);
+
   useEffect(() => {
     if (!currentUser?.uid) return;
+    if (localChatThemesOverrideRef.current) return;
     if (userProfile?.chatThemes && typeof userProfile.chatThemes === 'object') {
       setLocalChatThemes(userProfile.chatThemes);
       try {
@@ -1890,7 +1960,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     directRecipient &&
       (followingMap[directRecipient.id] ||
         (userProfile?.followingIds || []).includes(directRecipient.id) ||
-        (userProfile?.contactIds || []).includes(directRecipient.id))
+        (userProfile?.contactIds || []).includes(directRecipient.id) ||
+        (userProfile?.closeFriendIds || []).includes(directRecipient.id))
+  );
+  const recipientFollowsOrContactsMe = Boolean(
+    directRecipient &&
+      currentUser?.uid &&
+      ((directRecipient.followingIds || []).includes(currentUser.uid) ||
+        (directRecipient.contactIds || []).includes(currentUser.uid) ||
+        (directRecipient.closeFriendIds || []).includes(currentUser.uid))
   );
   const hasExistingDmHistoryWithRecipient = Boolean(
     isDirectMessage &&
@@ -1898,10 +1976,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       currentUser?.uid &&
       (() => {
         const dmId = computeDmConversationId(currentUser.uid, directRecipient.id);
+        const meta = channelMetaMap[dmId];
         return Boolean(
           latestMessageByChannel[dmId]?.text ||
-            channelMetaMap[dmId]?.lastMessageText ||
-            channelMetaMap[dmId]?.lastMessageAt ||
+            meta?.lastMessageText ||
+            meta?.lastMessageAt ||
+            meta?.requestStatus === 'accepted' ||
+            (meta?.acceptedBy || []).includes(directRecipient.id) ||
             messages.length > 0
         );
       })()
@@ -1910,22 +1991,21 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     directRecipient &&
       (isChattingWithSupportBot ||
         isFollowingRecipient ||
+        recipientFollowsOrContactsMe ||
         hasExistingDmHistoryWithRecipient ||
         searchedAllowedUserIds.includes(directRecipient.id))
   );
   const dmPrivacyBlockReason = (() => {
     if (!isDirectMessage || !directRecipient || isChattingWithSupportBot) return null;
+    const recipientLabel = directRecipient.displayName || 'This person';
     if (isRecipientBlocked) {
-      return 'You have blocked this user. Unblock them first to send a message.';
+      return `You blocked ${recipientLabel}. Unblock them to send a message.`;
     }
     if (isBlockedByRecipient && !isAdmin) {
-      return 'You cannot message this user.';
+      return `You can't send messages to ${recipientLabel} right now.`;
     }
     const selfTeen = getTeenRestrictionState(userProfile);
     const targetTeen = getTeenRestrictionState(directRecipient);
-    const recipientFollowsOrContactsMe =
-      (directRecipient.followingIds || []).includes(currentUser?.uid || '') ||
-      (directRecipient.contactIds || []).includes(currentUser?.uid || '');
     const areMutualFriends = recipientFollowsOrContactsMe && isFollowingRecipient;
 
     if (selfTeen.isTeen) {
@@ -1947,13 +2027,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     }
 
     if (!isAdmin) {
-      const dmPref = directRecipient.privacySettings?.allowDirectMessages || 'everyone';
-      if (dmPref === 'none') {
-        return 'This person only accepts messages from friends';
-      }
-      if (dmPref === 'followers' && !recipientFollowsOrContactsMe && !isFollowingRecipient) {
-        return 'This person only accepts messages from friends';
-      }
       const activeMeta = channelMetaMap[activeChannel];
       if (
         activeMeta &&
@@ -1962,11 +2035,23 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         !(activeMeta.acceptedBy || []).includes(directRecipient.id) &&
         (activeMeta.senderMessageCount || 0) >= 2
       ) {
-        return `You have sent 2 messages. Wait for ${directRecipient.displayName} to accept your request.`;
+        return `Waiting for ${recipientLabel} to accept your request.`;
+      }
+      const dmPref = directRecipient.privacySettings?.allowDirectMessages || 'everyone';
+      if (dmPref === 'none' && !hasExistingDmHistoryWithRecipient) {
+        return `${recipientLabel} isn't accepting new messages right now.`;
+      }
+      if (
+        dmPref === 'followers' &&
+        !hasExistingDmHistoryWithRecipient &&
+        !recipientFollowsOrContactsMe &&
+        !isFollowingRecipient
+      ) {
+        return `${recipientLabel} only accepts messages from people they follow.`;
       }
     }
     if (!isAdmin && !isRecipientSearchedOrFollowed) {
-      return `Follow ${directRecipient.displayName} or search for them in New Chat to start texting.`;
+      return `Follow ${recipientLabel} or search for them in New Chat to start texting.`;
     }
     return null;
   })();
@@ -2369,8 +2454,12 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     };
   }, [currentUser?.uid]);
 
-  // Broadcast typing state to both WebSocket and Firestore
-  const broadcastTypingStatus = (isTyping: boolean, targetChannel?: string) => {
+  // Broadcast typing state to WebSocket, RTDB, and (when not skipped for an imminent message batch) Firestore
+  const broadcastTypingStatus = (
+    isTyping: boolean,
+    targetChannel?: string,
+    skipFirestoreWrite = false
+  ) => {
     const channelId = targetChannel || activeChannel;
     if (!channelId || !currentUser?.uid) return;
 
@@ -2412,7 +2501,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     // 2. Real-time RTDB ephemeral typing indicator (/typing/{conversationId}/{uid})
     setRtdbTyping(channelId, isTyping).catch(() => {});
 
-    // 3. Real-time Firestore channel/group typing map sync
+    // 3. Skip redundant Firestore channel doc write when the atomic message batch is about to write the same doc
+    if (skipFirestoreWrite) return;
+
+    // 4. Real-time Firestore channel/group typing map sync
     const typingEntry: TypingStatusEntry = {
       userId: currentUser.uid,
       name: senderName,
@@ -2821,12 +2913,43 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
     const markConversationAsSeen = async () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const nowIso = new Date().toISOString();
 
       // Clear local unread badge immediately when the receiver opens the chat
       setUnreadCountsByChannel((prev) =>
         prev[activeChannel] === 0 ? prev : { ...prev, [activeChannel]: 0 }
       );
+
+      const unreadIncoming = messages.filter(
+        (m) =>
+          m.senderId !== currentUser.uid &&
+          !m.isDeleted &&
+          !(m.readBy || []).includes(currentUser.uid)
+      );
+      const latestIncomingId =
+        unreadIncoming.length > 0 ? unreadIncoming[unreadIncoming.length - 1].id : '';
+      const activeMeta = channelMetaMap[activeChannel];
+      const serverUnread = Number(
+        activeMeta?.unreadCounts?.[currentUser.uid] ?? activeMeta?.unread?.[currentUser.uid] ?? 0
+      );
+      const seenKey = `${activeChannel}:${latestIncomingId}:${serverUnread > 0 ? 'u' : 'r'}`;
+
+      // Avoid firing redundant Firestore channel/user writes every time the current user sends their own message
+      // (commitChatMessageBatch already sets lastSeen & unread: 0 atomically in the message batch)
+      if (unreadIncoming.length === 0 && serverUnread <= 0 && lastMarkedSeenKeyRef.current === seenKey) {
+        return;
+      }
+      if (
+        unreadIncoming.length === 0 &&
+        serverUnread <= 0 &&
+        messages.length > 0 &&
+        messages[messages.length - 1]?.senderId === currentUser.uid
+      ) {
+        lastMarkedSeenKeyRef.current = seenKey;
+        return;
+      }
+      lastMarkedSeenKeyRef.current = seenKey;
+
+      const nowIso = new Date().toISOString();
 
       try {
         // Update channel or group lastSeen and reset unread count for current user to 0
@@ -2837,7 +2960,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           const hasAtLeastOneMessage = Boolean(
             existingMeta?.lastMessageText || existingMeta?.lastMessageAt || messages.length > 0
           );
-          if (hasAtLeastOneMessage) {
+          if (hasAtLeastOneMessage && (unreadIncoming.length > 0 || serverUnread > 0)) {
             const otherUid = getOtherDmParticipantId(activeChannel, currentUser.uid);
             const participants = Array.from(new Set([currentUser.uid, otherUid].filter(Boolean))).sort();
             await setDoc(
@@ -2854,7 +2977,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               { merge: true }
             );
           }
-        } else if (isCurrentUserMember) {
+        } else if (isCurrentUserMember && (unreadIncoming.length > 0 || serverUnread > 0)) {
           await setDoc(
             doc(db, 'groups', activeChannel),
             {
@@ -2864,21 +2987,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           );
         }
 
-        // Update current user's global lastSeen timestamp
-        await setDoc(
-          doc(db, 'users', currentUser.uid),
-          {
-            lastSeen: nowIso,
-            lastSeenAt: nowIso,
-            isOnline: true
-          },
-          { merge: true }
-        );
-
         // Respect user privacy preference for sending read receipts (defaults to true)
         const allowSendingReadReceipts = userProfile?.privacySettings?.showReadReceipts !== false;
 
-        if (allowSendingReadReceipts) {
+        if (allowSendingReadReceipts && unreadIncoming.length > 0) {
           // Broadcast instant WebSocket read receipt to active participants
           if (chatWsRef.current && chatWsRef.current.readyState === WebSocket.OPEN) {
             try {
@@ -2896,13 +3008,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           }
 
           // Also stamp unread incoming messages with currentUser.uid in readBy
-          const unreadIncoming = messages.filter(
-            (m) =>
-              m.senderId !== currentUser.uid &&
-              !m.isDeleted &&
-              !(m.readBy || []).includes(currentUser.uid)
-          );
-
           for (const msg of unreadIncoming) {
             const msgRef = isDirectMessage
               ? doc(db, 'channels', activeChannel, 'messages', msg.id)
@@ -3446,6 +3551,26 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       createdAt: serverTimestamp()
     });
 
+    // Show optimistic clock bubble synchronously on frame 0 before Firestore round-trip finishes
+    setPendingOutgoingByChannel((prev) => {
+      const existing = prev[entry.targetChannel] || [];
+      const filtered = existing.filter((m) => m.id !== entry.id);
+      return {
+        ...prev,
+        [entry.targetChannel]: [...filtered, { ...entry.message, _hasPendingWrites: true }]
+      };
+    });
+
+    const clearPendingOutgoing = () => {
+      setPendingOutgoingByChannel((prev) => {
+        const list = prev[entry.targetChannel];
+        if (!list || list.length === 0) return prev;
+        const remaining = list.filter((m) => m.id !== entry.id);
+        if (remaining.length === list.length) return prev;
+        return { ...prev, [entry.targetChannel]: remaining };
+      });
+    };
+
     const batch = writeBatch(db);
     const msgRef = entry.isDirectMessage
       ? doc(db, 'channels', entry.targetChannel, 'messages', entry.id)
@@ -3465,6 +3590,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         lastSeen: { [currentUser.uid]: nowIso },
         unread: unreadPatch,
         unreadCounts: unreadPatch,
+        typing: {
+          [currentUser.uid]: {
+            userId: currentUser.uid,
+            name: entry.senderDisplayName,
+            photoURL: entry.messageWriteBase?.senderPhotoURL || '',
+            isTyping: false,
+            updatedAt: nowIso
+          }
+        },
         timestamp: serverTimestamp(),
         updatedAt: nowIso
       });
@@ -3496,8 +3630,67 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       pendingSendTimersRef.current.delete(entry.id);
     }
 
+    const buildErrorContext = (): ChatSendErrorContext => {
+      const recipientProfile =
+        directRecipient && directRecipient.id === entry.rawOtherId
+          ? directRecipient
+          : members.find((m) => m.id === entry.rawOtherId);
+      const activeMeta = channelMetaMap[entry.targetChannel];
+      const nowMs = Date.now();
+      const selfRestricted = Boolean(
+        userProfile?.isBanned ||
+          (typeof (userProfile as any)?.suspendedUntilMs === 'number' &&
+            (userProfile as any).suspendedUntilMs > nowMs) ||
+          (typeof (userProfile as any)?.mutedUntilMs === 'number' &&
+            (userProfile as any).mutedUntilMs > nowMs)
+      );
+      const senderBlockedRecipient = Boolean(
+        entry.rawOtherId && (userProfile?.blockedUserIds || []).includes(entry.rawOtherId)
+      );
+      const recipientBlockedSender = Boolean(
+        recipientProfile && (recipientProfile.blockedUserIds || []).includes(currentUser.uid)
+      );
+      const eitherFollows = Boolean(
+        entry.rawOtherId &&
+          ((userProfile?.followingIds || []).includes(entry.rawOtherId) ||
+            (userProfile?.contactIds || []).includes(entry.rawOtherId) ||
+            (userProfile?.closeFriendIds || []).includes(entry.rawOtherId) ||
+            (recipientProfile?.followingIds || []).includes(currentUser.uid) ||
+            (recipientProfile?.contactIds || []).includes(currentUser.uid) ||
+            (recipientProfile?.closeFriendIds || []).includes(currentUser.uid))
+      );
+      const hasExistingChat = Boolean(
+        activeMeta?.lastMessageAt ||
+          activeMeta?.lastMessageText ||
+          activeMeta?.requestStatus === 'accepted' ||
+          (entry.rawOtherId && (activeMeta?.acceptedBy || []).includes(entry.rawOtherId))
+      );
+      const pendingLimitReached = Boolean(
+        activeMeta &&
+          activeMeta.requestStatus === 'pending' &&
+          activeMeta.initiatedBy === currentUser.uid &&
+          (!entry.rawOtherId || !(activeMeta.acceptedBy || []).includes(entry.rawOtherId)) &&
+          (activeMeta.senderMessageCount || 0) >= 2
+      );
+      return {
+        recipientName: recipientProfile?.displayName || directRecipient?.displayName || 'this person',
+        isDirectMessage: entry.isDirectMessage,
+        isRecipientBlocked: senderBlockedRecipient,
+        isBlockedByRecipient: recipientBlockedSender,
+        dmPref: recipientProfile?.privacySettings?.allowDirectMessages || 'everyone',
+        eitherFollowsOrContacts: eitherFollows,
+        hasExistingChat,
+        isPendingRequestLimitReached: pendingLimitReached,
+        isSelfRestricted: selfRestricted
+      };
+    };
+
     const recordFailure = (err: any) => {
-      const { errorCode, errorMessage, friendlyReason } = formatFriendlyChatSendError(err);
+      clearPendingOutgoing();
+      const { errorCode, errorMessage, friendlyReason } = formatFriendlyChatSendError(
+        err,
+        buildErrorContext()
+      );
       if (isFirestoreQuotaError(err)) {
         notifyQuotaExceeded(err);
       }
@@ -3537,6 +3730,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       // Offline: keep showing Clock ("Waiting for connection...") so Firestore delivers automatically on reconnect
       commitPromise
         .then(() => {
+          clearPendingOutgoing();
           setFailedMessagesByChannel((prev) => {
             const list = prev[entry.targetChannel];
             if (!list || list.length === 0) return prev;
@@ -3576,6 +3770,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             clearTimeout(t);
             pendingSendTimersRef.current.delete(entry.id);
           }
+          clearPendingOutgoing();
           setFailedMessagesByChannel((prev) => {
             const list = prev[entry.targetChannel];
             if (!list || list.length === 0) return prev;
@@ -3622,12 +3817,23 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           ? 'photo'
           : 'message';
       const retryRecipientUid = directRecipient?.id || failedEntry.rawOtherId;
-      if (failedEntry.isDirectMessage && retryRecipientUid && !failedEntry.isBotConvo) {
+      if (failedEntry.isDirectMessage && retryRecipientUid && !failedEntry.isBotConvo && retryRecipientUid !== currentUser.uid) {
         triggerOneSignalNotifyNonBlocking({
           type: retryPushType,
           conversationId: failedEntry.targetChannel,
           recipientUid: retryRecipientUid
         });
+      } else if (!failedEntry.isDirectMessage && failedEntry.participants?.length) {
+        failedEntry.participants
+          .filter((mId) => mId && mId !== currentUser.uid)
+          .slice(0, 10)
+          .forEach((memberId) => {
+            triggerOneSignalNotifyNonBlocking({
+              type: retryPushType,
+              conversationId: failedEntry.targetChannel,
+              recipientUid: memberId
+            });
+          });
       }
       if (failedEntry.isDirectMessage && directRecipient && !failedEntry.isBotConvo) {
         sendNotification({
@@ -3764,7 +3970,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
     if (isDirectMessage) {
       const existingMeta = channelMetaMap[targetChannel];
-      const recipientFollowsOrContactsMe =
+      const eitherFollowsOrContacts =
         isBotConvo ||
         Boolean(
           directRecipient &&
@@ -3773,26 +3979,28 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               (directRecipient.closeFriendIds || []).includes(currentUser.uid))
         ) ||
         Boolean(
-          (userProfile?.contactIds || []).includes(rawOtherId) ||
-            (userProfile?.closeFriendIds || []).includes(rawOtherId)
+          rawOtherId &&
+            (followingMap[rawOtherId] ||
+              (userProfile?.followingIds || []).includes(rawOtherId) ||
+              (userProfile?.contactIds || []).includes(rawOtherId) ||
+              (userProfile?.closeFriendIds || []).includes(rawOtherId))
         );
       const isReplyingToOther = Boolean(
         existingMeta &&
           ((existingMeta.initiatedBy && existingMeta.initiatedBy === rawOtherId) ||
             existingMeta.lastMessageSenderId === rawOtherId)
       );
-      const hasPreviouslyChatted = Boolean(
-        existingMeta?.lastMessageAt ||
-          existingMeta?.lastMessageText ||
-          messages.some((m) => m.senderId === rawOtherId)
+      const hasAcceptedOrTwoWayHistory = Boolean(
+        existingMeta?.requestStatus === 'accepted' ||
+          (rawOtherId && (existingMeta?.acceptedBy || []).includes(rawOtherId)) ||
+          messages.some((m) => m.senderId === rawOtherId) ||
+          (!existingMeta?.requestStatus && Boolean(existingMeta?.lastMessageAt || existingMeta?.lastMessageText))
       );
       const isAlreadyAccepted =
         isBotConvo ||
-        recipientFollowsOrContactsMe ||
+        eitherFollowsOrContacts ||
         isReplyingToOther ||
-        hasPreviouslyChatted ||
-        existingMeta?.requestStatus === 'accepted' ||
-        (existingMeta?.acceptedBy || []).includes(rawOtherId);
+        hasAcceptedOrTwoWayHistory;
 
       const nextAcceptedBy = isAlreadyAccepted
         ? Array.from(
@@ -3823,13 +4031,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         });
       }
 
-      // Only set immutable `createdAt` / `initiatedBy` if not already present on existingMeta
+      // Only set `createdAt` / `initiatedBy` on a genuinely new conversation (never overwrite existing doc metadata)
+      const isLikelyNewChannel = !existingMeta && messages.length === 0;
       channelMetaBase = {
         id: targetChannel,
         conversationId: targetChannel,
         participants,
-        ...(!existingMeta?.initiatedBy ? { initiatedBy: currentUser.uid } : {}),
-        ...(!existingMeta?.createdAt ? { createdAt: nowIso } : {}),
+        ...(isLikelyNewChannel ? { initiatedBy: currentUser.uid, createdAt: nowIso } : {}),
         acceptedBy: nextAcceptedBy,
         requestStatus: nextRequestStatus,
         senderMessageCount: nextSenderMessageCount,
@@ -3877,7 +4085,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       clearTimeout(typingStopTimeoutRef.current);
       typingStopTimeoutRef.current = null;
     }
-    broadcastTypingStatus(false);
+    // Clear typing over WS + RTDB only; the atomic message batch clears Firestore typing in the same write (0 extra round trips)
+    broadcastTypingStatus(false, undefined, true);
 
     const localDisplayMsg: ChannelMessage = {
       ...(messageWriteBase as ChannelMessage),
@@ -4624,6 +4833,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
   const persistUserChatThemesMap = async (nextMap: Record<string, ChatThemePreference>) => {
     if (!currentUser?.uid) return;
+    localChatThemesOverrideRef.current = true;
     setLocalChatThemes(nextMap);
     try {
       localStorage.setItem(
@@ -4633,7 +4843,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     } catch {
       // ignore storage quota errors
     }
-    await updateUserProfile({ chatThemes: nextMap });
+    try {
+      await updateUserProfile({ chatThemes: nextMap });
+      localChatThemesOverrideRef.current = false;
+    } catch (err) {
+      // Bypass Firestore sync errors so the chosen chat theme always applies immediately
+      console.warn('[WaveLink Chat] Cloud chatThemes sync skipped (applied locally):', err);
+    }
   };
 
   const handleSaveChatTheme = async (params: {
@@ -4646,12 +4862,16 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
     let finalPhotoUrl = preference.customBgUrl;
     if (customPhotoFile) {
-      const uploaded = await compressAndUploadChatThemePhoto({
-        uid: currentUser.uid,
-        conversationId: activeChannel,
-        file: customPhotoFile
-      });
-      finalPhotoUrl = uploaded.downloadUrl;
+      try {
+        const uploaded = await compressAndUploadChatThemePhoto({
+          uid: currentUser.uid,
+          conversationId: activeChannel,
+          file: customPhotoFile
+        });
+        finalPhotoUrl = uploaded.downloadUrl;
+      } catch (uploadErr) {
+        console.warn('[WaveLink Chat] Custom chat photo upload skipped:', uploadErr);
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -4693,28 +4913,32 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         declinedBy: []
       };
 
-      if (isDirectMessage) {
-        const otherUid =
-          directRecipient?.id || getOtherDmParticipantId(activeChannel, currentUser.uid);
-        const participants = Array.from(
-          new Set([currentUser.uid, otherUid].filter(Boolean))
-        ).sort();
-        await setDoc(
-          doc(db, 'channels', activeChannel),
-          cleanFirestoreData({
-            id: activeChannel,
-            conversationId: activeChannel,
-            participants,
+      try {
+        if (isDirectMessage) {
+          const otherUid =
+            directRecipient?.id || getOtherDmParticipantId(activeChannel, currentUser.uid);
+          const participants = Array.from(
+            new Set([currentUser.uid, otherUid].filter(Boolean))
+          ).sort();
+          await setDoc(
+            doc(db, 'channels', activeChannel),
+            cleanFirestoreData({
+              id: activeChannel,
+              conversationId: activeChannel,
+              participants,
+              suggestedTheme: suggestion,
+              updatedAt: nowIso
+            }),
+            { merge: true }
+          );
+        } else if (activeGroup && isCurrentUserGroupAdmin) {
+          await updateDoc(doc(db, 'groups', activeChannel), cleanFirestoreData({
             suggestedTheme: suggestion,
             updatedAt: nowIso
-          }),
-          { merge: true }
-        );
-      } else if (activeGroup && isCurrentUserGroupAdmin) {
-        await updateDoc(doc(db, 'groups', activeChannel), cleanFirestoreData({
-          suggestedTheme: suggestion,
-          updatedAt: nowIso
-        }));
+          }));
+        }
+      } catch (shareErr) {
+        console.warn('[WaveLink Chat] Shared theme suggestion sync skipped:', shareErr);
       }
     }
 
@@ -4723,13 +4947,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       ? 'You reset the theme to Default'
       : `You changed the theme to ${themeLabel}`;
 
-    await writeChatThemeSystemLine(
+    writeChatThemeSystemLine(
       activeChannel,
       shareWithOthers && !isChattingWithSupportBot
         ? `${userProfile?.displayName?.split(' ')[0] || 'Someone'} suggested the ${themeLabel} theme`
         : systemText,
       shareWithOthers && !isChattingWithSupportBot ? undefined : currentUser.uid
-    );
+    ).catch(() => {});
 
     showGlobalToast(
       shareWithOthers
@@ -4743,11 +4967,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     const nextMap = { ...localChatThemes };
     delete nextMap[activeChannel];
     await persistUserChatThemesMap(nextMap);
-    await writeChatThemeSystemLine(
+    writeChatThemeSystemLine(
       activeChannel,
       'You reset the theme to Default',
       currentUser.uid
-    );
+    ).catch(() => {});
     showGlobalToast('Chat theme reset to default.');
   };
 
@@ -4789,25 +5013,29 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       )
     };
 
-    if (isDirectMessage) {
-      await setDoc(
-        doc(db, 'channels', activeChannel),
-        cleanFirestoreData({ suggestedTheme: updatedSuggestion, updatedAt: nowIso }),
-        { merge: true }
-      );
-    } else if (activeGroup) {
-      await updateDoc(
-        doc(db, 'groups', activeChannel),
-        cleanFirestoreData({ suggestedTheme: updatedSuggestion, updatedAt: nowIso })
-      );
+    try {
+      if (isDirectMessage) {
+        await setDoc(
+          doc(db, 'channels', activeChannel),
+          cleanFirestoreData({ suggestedTheme: updatedSuggestion, updatedAt: nowIso }),
+          { merge: true }
+        );
+      } else if (activeGroup) {
+        await updateDoc(
+          doc(db, 'groups', activeChannel),
+          cleanFirestoreData({ suggestedTheme: updatedSuggestion, updatedAt: nowIso })
+        );
+      }
+    } catch (acceptErr) {
+      console.warn('[WaveLink Chat] Accept theme sync skipped:', acceptErr);
     }
 
     const themeLabel = getChatThemeDisplayName(activeSuggestedTheme.themeId);
-    await writeChatThemeSystemLine(
+    writeChatThemeSystemLine(
       activeChannel,
       `You changed the theme to ${themeLabel}`,
       currentUser.uid
-    );
+    ).catch(() => {});
     showGlobalToast(`Applied ${themeLabel} chat theme.`);
   };
 
@@ -4821,17 +5049,21 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       )
     };
 
-    if (isDirectMessage) {
-      await setDoc(
-        doc(db, 'channels', activeChannel),
-        cleanFirestoreData({ suggestedTheme: updatedSuggestion, updatedAt: nowIso }),
-        { merge: true }
-      );
-    } else if (activeGroup) {
-      await updateDoc(
-        doc(db, 'groups', activeChannel),
-        cleanFirestoreData({ suggestedTheme: updatedSuggestion, updatedAt: nowIso })
-      );
+    try {
+      if (isDirectMessage) {
+        await setDoc(
+          doc(db, 'channels', activeChannel),
+          cleanFirestoreData({ suggestedTheme: updatedSuggestion, updatedAt: nowIso }),
+          { merge: true }
+        );
+      } else if (activeGroup) {
+        await updateDoc(
+          doc(db, 'groups', activeChannel),
+          cleanFirestoreData({ suggestedTheme: updatedSuggestion, updatedAt: nowIso })
+        );
+      }
+    } catch (declineErr) {
+      console.warn('[WaveLink Chat] Decline theme sync skipped:', declineErr);
     }
   };
 
@@ -8432,7 +8664,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   </div>
                 ))}
               </div>
-            ) : messages.length === 0 && (failedMessagesByChannel[activeChannel] || []).length === 0 ? (
+            ) : messages.length === 0 &&
+              (pendingOutgoingByChannel[activeChannel] || []).length === 0 &&
+              (failedMessagesByChannel[activeChannel] || []).length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-6 text-[var(--text-secondary)]">
                 <div
                   className="w-16 h-16 rounded-3xl flex items-center justify-center text-white mb-3 shadow-md"
@@ -8457,12 +8691,16 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             ) : (
               (() => {
                 const failedForActive = failedMessagesByChannel[activeChannel] || [];
+                const pendingForActive = pendingOutgoingByChannel[activeChannel] || [];
                 const failedById = new Map<string, FailedOutgoingMessage>(
                   failedForActive.map((item) => [item.id, item])
                 );
                 const liveMessageIds = new Set(messages.map((m) => m.id));
                 const renderedMessages: ChannelMessage[] = [
                   ...messages,
+                  ...pendingForActive.filter(
+                    (item) => !liveMessageIds.has(item.id) && !failedById.has(item.id)
+                  ),
                   ...failedForActive
                     .filter((item) => !liveMessageIds.has(item.id))
                     .map((item) => item.message)
@@ -8910,84 +9148,99 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                             {timeString}
                           </span>
 
-                          {isOwn && !msg.isDeleted && (
-                            <span
-                              className="inline-flex items-center gap-0.5 font-bold"
-                              title={
-                                failedEntry
-                                  ? 'Not sent'
-                                  : msg._hasPendingWrites
-                                  ? isBrowserOnline
-                                    ? 'Sending...'
-                                    : 'Waiting for connection...'
-                                  : receipt?.isSeen
-                                  ? 'Read'
-                                  : isChattingWithSupportBot ||
-                                    (!isDirectMessage && (activeGroup?.memberIds?.length || 0) > 1) ||
-                                    directRecipientPresence.status === 'online'
-                                  ? 'Delivered'
-                                  : 'Sent'
-                              }
-                            >
-                              {failedEntry ? (
-                                <AlertTriangle
-                                  size={13}
-                                  className="text-rose-500 stroke-[2.25] shrink-0"
-                                />
-                              ) : msg._hasPendingWrites ? (
-                                <Clock
-                                  size={12}
-                                  className="text-[var(--text-secondary)] animate-pulse shrink-0"
-                                />
-                              ) : receipt?.isSeen ? (
-                                <CheckCheck
-                                  size={14}
-                                  className="text-sky-500 stroke-[2.5] shrink-0"
-                                />
-                              ) : isChattingWithSupportBot ||
-                                (!isDirectMessage && (activeGroup?.memberIds?.length || 0) > 1) ||
-                                directRecipientPresence.status === 'online' ? (
-                                <CheckCheck
-                                  size={14}
-                                  className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
-                                />
-                              ) : (
-                                <Check
-                                  size={13}
-                                  className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
-                                />
-                              )}
-                            </span>
-                          )}
+                          {isOwn && !msg.isDeleted && (() => {
+                            const recipientLastSeenMs = directRecipient?.lastSeenAt
+                              ? Date.parse(String(directRecipient.lastSeenAt)) || 0
+                              : 0;
+                            const isRecipientRecentlyOnline = Boolean(
+                              directRecipient?.isOnline &&
+                                recipientLastSeenMs > 0 &&
+                                Date.now() - recipientLastSeenMs < 120000
+                            );
+                            const isDelivered = Boolean(
+                              !msg._hasPendingWrites &&
+                                !failedEntry &&
+                                (isChattingWithSupportBot ||
+                                  (!isDirectMessage && (activeGroup?.memberIds?.length || 0) > 1) ||
+                                  directRecipientPresence.status === 'online' ||
+                                  isRecipientRecentlyOnline)
+                            );
+                            const tickTitle = failedEntry
+                              ? 'Not sent'
+                              : msg._hasPendingWrites
+                              ? isBrowserOnline
+                                ? 'Sending...'
+                                : 'Waiting for connection...'
+                              : receipt?.isSeen
+                              ? 'Read'
+                              : isDelivered
+                              ? 'Delivered'
+                              : 'Sent';
+
+                            return (
+                              <span
+                                className="inline-flex items-center gap-0.5 font-bold"
+                                title={tickTitle}
+                                aria-label={tickTitle}
+                              >
+                                {failedEntry ? (
+                                  <AlertTriangle
+                                    size={13}
+                                    className="text-rose-500 stroke-[2.25] shrink-0"
+                                  />
+                                ) : msg._hasPendingWrites ? (
+                                  <Clock
+                                    size={12}
+                                    className="text-[var(--text-secondary)] animate-pulse shrink-0"
+                                  />
+                                ) : receipt?.isSeen ? (
+                                  <CheckCheck
+                                    size={14}
+                                    className="text-sky-500 stroke-[2.5] shrink-0"
+                                  />
+                                ) : isDelivered ? (
+                                  <CheckCheck
+                                    size={14}
+                                    className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
+                                  />
+                                ) : (
+                                  <Check
+                                    size={13}
+                                    className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
+                                  />
+                                )}
+                              </span>
+                            );
+                          })()}
 
                           {/* Message actions (React, Reply, Copy, Edit, Delete, Report) open via long-press or right-click */}
                         </div>
 
-                        {/* Failed message retry + friendly reason + expandable Details */}
+                        {/* Failed message retry + plain-language reason + collapsible Technical details */}
                         {isOwn && failedEntry && (
-                          <div className="mt-1.5 flex flex-col items-end gap-1 px-1 max-w-[280px] sm:max-w-[340px] ml-auto">
-                            <button
-                              type="button"
-                              onClick={() => handleRetryFailedMessage(failedEntry)}
-                              disabled={Boolean(failedEntry.retrying)}
-                              className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-rose-500 hover:text-rose-600 transition cursor-pointer disabled:opacity-60"
-                            >
-                              <RefreshCw
-                                size={12}
-                                className={failedEntry.retrying ? 'animate-spin shrink-0' : 'shrink-0'}
-                              />
-                              <span>
-                                {failedEntry.retrying
-                                  ? 'Retrying...'
-                                  : 'Not sent - Tap to retry'}
-                              </span>
-                            </button>
-                            <p className="text-[10px] text-rose-500/90 text-right leading-snug">
+                          <div className="mt-1.5 flex flex-col items-end gap-1.5 px-1 max-w-[280px] sm:max-w-[340px] ml-auto">
+                            <p className="text-[11px] font-semibold text-rose-500 text-right leading-snug">
                               {failedEntry.friendlyReason}
                             </p>
-                            <details className="w-full text-left rounded-xl bg-rose-500/10 border border-rose-500/25 px-2 py-1">
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleRetryFailedMessage(failedEntry)}
+                                disabled={Boolean(failedEntry.retrying)}
+                                className="inline-flex items-center gap-1 text-[11px] font-extrabold text-rose-500 hover:text-rose-600 transition cursor-pointer disabled:opacity-60"
+                              >
+                                <RefreshCw
+                                  size={12}
+                                  className={failedEntry.retrying ? 'animate-spin shrink-0' : 'shrink-0'}
+                                />
+                                <span>
+                                  {failedEntry.retrying ? 'Retrying...' : 'Tap to retry'}
+                                </span>
+                              </button>
+                            </div>
+                            <details className="w-full text-left rounded-xl bg-rose-500/10 border border-rose-500/20 px-2.5 py-1">
                               <summary className="cursor-pointer text-[10px] font-bold text-rose-600 dark:text-rose-300 select-none">
-                                Details
+                                Technical details
                               </summary>
                               <pre className="mt-1 text-[9px] font-mono whitespace-pre-wrap break-all max-h-44 overflow-y-auto text-[var(--text-primary)]">
                                 {JSON.stringify(failedEntry.debugDetails, null, 2)}

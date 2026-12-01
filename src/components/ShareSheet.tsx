@@ -36,6 +36,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { COMMUNITY_REPORT_CATEGORIES } from '../utils/africanCultureConfig';
 import { sendNotification } from '../services/notificationService';
+import { triggerOneSignalNotifyNonBlocking } from '../services/oneSignalService';
 import { cleanCaption } from '../utils/cleanCaption';
 import { Avatar } from './Avatar';
 import { useBottomSheetLock } from '../utils/sheetLock';
@@ -387,6 +388,14 @@ export const ShareSheet: React.FC<ShareSheetProps> = ({
         { merge: true }
       );
       await batch.commit();
+
+      if (friend.id && friend.id !== currentUser.uid) {
+        triggerOneSignalNotifyNonBlocking({
+          type: 'message',
+          conversationId: dmChannelId,
+          recipientUid: friend.id
+        });
+      }
 
       sendNotification({
         recipientId: friend.id,

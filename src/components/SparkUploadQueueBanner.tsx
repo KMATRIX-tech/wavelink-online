@@ -130,12 +130,12 @@ export const SparkUploadQueueBanner: React.FC<SparkUploadQueueBannerProps> = ({
         return (
           <div
             key={job.id}
-            className={`pointer-events-auto p-3 rounded-2xl border shadow-lg backdrop-blur-md transition-all animate-in fade-in slide-in-from-bottom-2 duration-200 ${
+            className={`pointer-events-auto p-3 rounded-2xl border shadow-lg transition-all animate-in fade-in slide-in-from-bottom-2 duration-200 ${
               isFailed
-                ? 'bg-white/95 border-rose-200 text-rose-950'
+                ? 'bg-white border-rose-200 text-rose-950'
                 : isCompleted
-                ? 'bg-white/95 border-emerald-200 text-[#1C1917]'
-                : 'bg-white/95 border-blue-200/90 text-[#1C1917]'
+                ? 'bg-white border-emerald-200 text-[#1C1917]'
+                : 'bg-white border-blue-200/90 text-[#1C1917]'
             }`}
           >
             <div className="flex items-center justify-between gap-2.5">

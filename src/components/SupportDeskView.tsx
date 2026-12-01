@@ -24,6 +24,7 @@ import {
   searchHelpCenterArticles
 } from '../utils/helpCenterData';
 import { redactEmailIfSupportHelper, sanitizeUserFacingError } from '../utils/safetyFilters';
+import { triggerOneSignalNotifyNonBlocking } from '../services/oneSignalService';
 import {
   HelpCircle,
   Inbox,
@@ -647,6 +648,14 @@ export const SupportDeskView: React.FC = () => {
           createdAt: serverTimestamp(),
           clientCreatedAt: followUpIso
         }).catch(() => {});
+
+        if (ticket.userId && ticket.userId !== currentUser.uid) {
+          triggerOneSignalNotifyNonBlocking({
+            type: 'message',
+            conversationId: ticket.botConversationId,
+            recipientUid: ticket.userId
+          });
+        }
       }
 
       setReplyText('');

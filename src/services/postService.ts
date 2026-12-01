@@ -881,15 +881,27 @@ export async function saveSparkDocument(
     sparkPayload.thumbUrl ||
     sparkPayload.thumbnailUrl ||
     (resolvedType !== 'video' ? safeMediaUrl : '');
-  const safeThumbUrl = rawThumb ? ensureHttpsMediaUrl(rawThumb, 'thumbUrl') : '';
+  let safeThumbUrl = '';
+  if (rawThumb && !rawThumb.startsWith('data:') && !rawThumb.startsWith('blob:')) {
+    try {
+      safeThumbUrl = ensureHttpsMediaUrl(rawThumb, 'thumbUrl');
+    } catch {
+      safeThumbUrl = resolvedType !== 'video' ? safeMediaUrl : '';
+    }
+  }
 
-  const safeAuthorPhoto = ensureHttpsMediaUrl(
-    sanitizeAvatarUrlForFirestore(
-      sparkPayload.authorPhoto || sparkPayload.authorPhotoURL || auth.currentUser?.photoURL,
-      authorId
-    ),
-    'authorPhoto'
-  );
+  let safeAuthorPhoto = '';
+  try {
+    safeAuthorPhoto = ensureHttpsMediaUrl(
+      sanitizeAvatarUrlForFirestore(
+        sparkPayload.authorPhoto || sparkPayload.authorPhotoURL || auth.currentUser?.photoURL,
+        authorId
+      ),
+      'authorPhoto'
+    );
+  } catch {
+    safeAuthorPhoto = `https://api.dicebear.com/7.x/shapes/svg?seed=${encodeURIComponent(authorId)}`;
+  }
 
   const rawDuration =
     typeof sparkPayload.duration === 'number'

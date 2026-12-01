@@ -18,6 +18,7 @@ import { Spark, SparkViewerEntry, SparkLikeEntry } from '../types';
 import { CrystalBadge } from './CrystalBadge';
 import { Avatar } from './Avatar';
 import { sendNotification, toggleFollowUser } from '../services/notificationService';
+import { triggerOneSignalNotifyNonBlocking } from '../services/oneSignalService';
 import {
   resolveVideoUrl,
   deleteSparkAndStorageFile
@@ -608,6 +609,12 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
           { merge: true }
         );
         await batch.commit();
+
+        triggerOneSignalNotifyNonBlocking({
+          type: 'message',
+          conversationId: dmChannelId,
+          recipientUid: currentSpark.authorId
+        });
 
         sendNotification({
           recipientId: currentSpark.authorId,

@@ -38,6 +38,76 @@ interface SparkTrayProps {
   onStartChat?: (userId: string) => void;
 }
 
+interface YourStoryButtonProps {
+  currentUser: ReturnType<typeof useAuth>['currentUser'];
+  userProfile: ReturnType<typeof useAuth>['userProfile'];
+  language: string;
+  onOpenPoster: () => void;
+}
+
+const YourStoryButton: React.FC<YourStoryButtonProps> = React.memo(
+  ({ currentUser, userProfile, language, onOpenPoster }) => {
+    const { isUploadingAny, overallProgress } = useSparkUploadQueue();
+    return (
+      <button
+        type="button"
+        onClick={onOpenPoster}
+        className="flex flex-col items-center gap-1.5 shrink-0 group focus:outline-none min-w-[64px] min-h-[44px] cursor-pointer transition-transform active:scale-95"
+        aria-label={language === 'sw' ? 'Ongeza hadithi' : 'Add your story'}
+      >
+        <div
+          className={`relative w-15 h-15 rounded-full p-[2.5px] bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316] transition-transform duration-200 group-hover:scale-105 shadow-xs ${
+            isUploadingAny ? 'ring-2 ring-[var(--accent-primary)] ring-offset-1' : ''
+          }`}
+        >
+          <div className="w-full h-full rounded-full bg-[var(--bg-surface)] flex items-center justify-center overflow-hidden relative">
+            {userProfile?.photoURL || currentUser?.photoURL ? (
+              <>
+                <Avatar
+                  uid={currentUser?.uid}
+                  src={userProfile?.photoURL || currentUser?.photoURL || undefined}
+                  alt="You"
+                  fallbackName={userProfile?.displayName || currentUser?.displayName || 'You'}
+                  size={52}
+                  showStatus={true}
+                  onlyWhenVisible={false}
+                  targetProfile={userProfile}
+                  imageClassName="opacity-85"
+                />
+                <span className="absolute bottom-0 right-0 w-5 h-5 rounded-full bg-[var(--accent-primary)] text-white ring-2 ring-[var(--bg-surface)] flex items-center justify-center shadow-xs z-20">
+                  {isUploadingAny ? (
+                    <Loader2 size={11} className="animate-spin" />
+                  ) : (
+                    <Plus size={12} strokeWidth={3} />
+                  )}
+                </span>
+              </>
+            ) : isUploadingAny ? (
+              <div className="flex flex-col items-center justify-center text-[var(--text-primary)]">
+                <Loader2 size={16} className="animate-spin text-[var(--accent-primary)]" />
+                <span className="text-[9px] font-extrabold font-mono tabular-nums">{overallProgress}%</span>
+              </div>
+            ) : (
+              <Plus
+                size={22}
+                strokeWidth={2.5}
+                className="text-[var(--text-primary)] group-hover:scale-110 transition-transform"
+              />
+            )}
+          </div>
+        </div>
+        <span className="text-xs font-bold text-[var(--text-primary)] max-w-[68px] truncate">
+          {isUploadingAny
+            ? `${overallProgress}%`
+            : language === 'sw'
+            ? 'Yako +'
+            : 'Your story'}
+        </span>
+      </button>
+    );
+  }
+);
+
 export const SparkTray: React.FC<SparkTrayProps> = ({
   externalPostsToShare,
   onClearExternalPosts,
@@ -45,7 +115,6 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
 }) => {
   const { currentUser, userProfile } = useAuth();
   const { language } = useLanguage();
-  const { isUploadingAny, overallProgress } = useSparkUploadQueue();
   const [activeSparks, setActiveSparks] = useState<Spark[]>([]);
   const [viewingGroup, setViewingGroup] = useState<UserSparkGroup | null>(null);
   const [isMultiPosterOpen, setIsMultiPosterOpen] = useState(false);
@@ -92,8 +161,20 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
 
   useEffect(() => {
     const handleOpenSparkPoster = () => setIsMultiPosterOpen(true);
+    const handleSparkCreated = (e: Event) => {
+      const created = (e as CustomEvent<Spark>).detail;
+      if (!created || !created.id) return;
+      setActiveSparks((prev) => {
+        if (prev.some((s) => s.id === created.id)) return prev;
+        return [created, ...prev];
+      });
+    };
     window.addEventListener('wavelink:open-spark-poster', handleOpenSparkPoster);
-    return () => window.removeEventListener('wavelink:open-spark-poster', handleOpenSparkPoster);
+    window.addEventListener('wavelink:spark-created', handleSparkCreated);
+    return () => {
+      window.removeEventListener('wavelink:open-spark-poster', handleOpenSparkPoster);
+      window.removeEventListener('wavelink:spark-created', handleSparkCreated);
+    };
   }, []);
 
   // Single limited query (limit 10) for stories/Sparks, detached when leaving screen
@@ -221,62 +302,13 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
 
         {/* Horizontal scroll of round story avatars: "+" own story first, bright gradient ring (unseen) or grey ring (seen), name under each, online green dot */}
         <div className="flex items-center gap-3.5 overflow-x-auto pt-0.5 pb-1 scrollbar-none max-w-full">
-          {/* 1. "+" for my own story first */}
-          <button
-            type="button"
-            onClick={() => setIsMultiPosterOpen(true)}
-            className="flex flex-col items-center gap-1.5 shrink-0 group focus:outline-none min-w-[64px] min-h-[44px] cursor-pointer transition-transform active:scale-95"
-            aria-label={language === 'sw' ? 'Ongeza hadithi' : 'Add your story'}
-          >
-            <div
-              className={`relative w-15 h-15 rounded-full p-[2.5px] bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316] transition-transform duration-200 group-hover:scale-105 shadow-xs ${
-                isUploadingAny ? 'ring-2 ring-[var(--accent-primary)] ring-offset-1' : ''
-              }`}
-            >
-              <div className="w-full h-full rounded-full bg-[var(--bg-surface)] flex items-center justify-center overflow-hidden relative">
-                {userProfile?.photoURL || currentUser?.photoURL ? (
-                  <>
-                    <Avatar
-                      uid={currentUser?.uid}
-                      src={userProfile?.photoURL || currentUser?.photoURL || undefined}
-                      alt="You"
-                      fallbackName={userProfile?.displayName || currentUser?.displayName || 'You'}
-                      size={52}
-                      showStatus={true}
-                      onlyWhenVisible={false}
-                      targetProfile={userProfile}
-                      imageClassName="opacity-85"
-                    />
-                    <span className="absolute bottom-0 right-0 w-5 h-5 rounded-full bg-[var(--accent-primary)] text-white ring-2 ring-[var(--bg-surface)] flex items-center justify-center shadow-xs z-20">
-                      {isUploadingAny ? (
-                        <Loader2 size={11} className="animate-spin" />
-                      ) : (
-                        <Plus size={12} strokeWidth={3} />
-                      )}
-                    </span>
-                  </>
-                ) : isUploadingAny ? (
-                  <div className="flex flex-col items-center justify-center text-[var(--text-primary)]">
-                    <Loader2 size={16} className="animate-spin text-[var(--accent-primary)]" />
-                    <span className="text-[9px] font-extrabold font-mono tabular-nums">{overallProgress}%</span>
-                  </div>
-                ) : (
-                  <Plus
-                    size={22}
-                    strokeWidth={2.5}
-                    className="text-[var(--text-primary)] group-hover:scale-110 transition-transform"
-                  />
-                )}
-              </div>
-            </div>
-            <span className="text-xs font-bold text-[var(--text-primary)] max-w-[68px] truncate">
-              {isUploadingAny
-                ? `${overallProgress}%`
-                : language === 'sw'
-                ? 'Yako +'
-                : 'Your story'}
-            </span>
-          </button>
+          {/* 1. "+" for my own story first (isolated progress subscription prevents re-rendering all stories) */}
+          <YourStoryButton
+            currentUser={currentUser}
+            userProfile={userProfile}
+            language={language}
+            onOpenPoster={() => setIsMultiPosterOpen(true)}
+          />
 
           {/* 2. Active Stories with Bright Gradient Ring (Unseen) or Grey Ring (Seen) & Online Green Dot */}
           {userSparkGroups.map((group) => {
