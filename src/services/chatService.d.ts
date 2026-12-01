@@ -1,0 +1,23 @@
+import { DocumentReference, DocumentData, QuerySnapshot } from 'firebase/firestore';
+
+export function getChatId(a: string, b: string): string;
+
+export function sendMessage(
+  fromUid: string,
+  toUid: string,
+  text: string,
+  extraFields?: Record<string, any>
+): Promise<DocumentReference<DocumentData> | null>;
+
+export function listenMessages(
+  uidA: string,
+  uidB: string,
+  callback: (messages: Array<Record<string, any>>, snapshot: QuerySnapshot<DocumentData> | null) => void,
+  onError?: (error: any) => void
+): () => void;
+
+export function listenUserChats(
+  uid: string,
+  callback: (chats: Array<Record<string, any>>, snapshot: QuerySnapshot<DocumentData>) => void,
+  onError?: (error: any) => void
+): () => void;

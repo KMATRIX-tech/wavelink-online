@@ -462,7 +462,7 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
                     onClick={handleEnablePushFromPopover}
                     className="px-2.5 py-1.5 rounded-xl bg-[#3B82F6] hover:bg-blue-700 text-white text-[11px] font-bold transition active:scale-95 cursor-pointer"
                   >
-                    {isEnablingPush ? 'Enabling...' : 'Enable'}
+                    {isEnablingPush ? 'Enabling...' : 'Enable notifications'}
                   </button>
                 )}
                 <button

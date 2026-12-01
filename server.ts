@@ -7698,6 +7698,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     return `${prefix}_${digest}`.slice(0, 32);
   };
 
+  const ONESIGNAL_SITE_URL = 'https://wavelink-online.onrender.com';
+
   const resolvePublicAppOrigin = (req: express.Request): string => {
     const configured = String(process.env.APP_BASE_URL || process.env.APP_URL || '').trim();
     if (configured) {
@@ -7707,19 +7709,16 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         // ignore invalid env URL
       }
     }
-    const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
-      .split(',')[0]
-      .trim();
     const hostHeader = String(req.headers['x-forwarded-host'] || req.get('host') || '')
       .split(',')[0]
       .trim();
-    if (hostHeader) {
-      const proto = /^localhost(:\d+)?$|^127\.0\.0\.1(:\d+)?$/i.test(hostHeader)
-        ? protoHeader || 'http'
-        : 'https';
-      return `${proto}://${hostHeader}`;
+    if (/^localhost(:\d+)?$|^127\.0\.0\.1(:\d+)?$/i.test(hostHeader)) {
+      const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+        .split(',')[0]
+        .trim();
+      return `${protoHeader || 'http'}://${hostHeader}`;
     }
-    return 'https://wavelink-online.onrender.com';
+    return ONESIGNAL_SITE_URL;
   };
 
   const resolveVerifiedSenderName = async (authUser: {
@@ -8027,6 +8026,13 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       });
 
       const osJson: any = await osResponse.json().catch(() => ({}));
+      console.log('[WaveLink OneSignal /api/notify]', {
+        type: notifyType,
+        status: osResponse.status,
+        id: typeof osJson?.id === 'string' ? osJson.id : '',
+        recipients: typeof osJson?.recipients === 'number' ? osJson.recipients : undefined,
+        errors: osJson?.errors || undefined,
+      });
 
       if (!osResponse.ok) {
         const errList = Array.isArray(osJson?.errors)

@@ -577,12 +577,12 @@ export const NotificationSettingsPanel: React.FC = () => {
                 {isRequestingPermission ? (
                   <>
                     <Loader2 size={15} className="animate-spin" />
-                    <span>{language === 'sw' ? 'Inawasha...' : 'Turning on...'}</span>
+                    <span>{language === 'sw' ? 'Inawasha...' : 'Enabling...'}</span>
                   </>
                 ) : (
                   <>
                     <Bell size={15} />
-                    <span>{language === 'sw' ? 'Washa arifa' : 'Turn on notifications'}</span>
+                    <span>{language === 'sw' ? 'Washa arifa' : 'Enable notifications'}</span>
                   </>
                 )}
               </button>

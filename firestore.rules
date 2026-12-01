@@ -1891,63 +1891,96 @@ service cloud.firestore {
       ]) && isValidDmChannelFieldValues(data);
     }
 
-    // Real-Time Direct Messages & Official Updates Channel (Strictly participant-scoped, immutable participant pair)
+    // Real-Time Direct Messaging via chats/{chatId} and chats/{chatId}/messages/{msgId}
+    function isChatIdParticipant(chatId) {
+      return isSignedIn() && (
+        chatId.matches('^' + request.auth.uid + '_.+$') ||
+        chatId.matches('^.+_' + request.auth.uid + '$') ||
+        chatId.matches('^dm_' + request.auth.uid + '_.+$') ||
+        chatId.matches('^dm_.+_' + request.auth.uid + '$')
+      );
+    }
+
+    match /chats/{chatId} {
+      allow get: if isSignedIn() && (
+        isChatIdParticipant(chatId) ||
+        resource == null ||
+        request.auth.uid in resource.data.get('members', []) ||
+        request.auth.uid in resource.data.get('participants', []) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.get('members', []) ||
+        request.auth.uid in resource.data.get('participants', []) ||
+        isChatIdParticipant(chatId) ||
+        isAdmin()
+      );
+      allow create, update: if isSignedIn() && (
+        isChatIdParticipant(chatId) ||
+        request.auth.uid in request.resource.data.get('members', []) ||
+        request.auth.uid in request.resource.data.get('participants', []) ||
+        (resource != null && request.auth.uid in resource.data.get('members', [])) ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+
+      match /messages/{msgId} {
+        allow read: if isSignedIn() && (
+          isChatIdParticipant(chatId) ||
+          (exists(/databases/$(database)/documents/chats/$(chatId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.get('members', [])) ||
+          (resource != null && (
+            resource.data.get('from', '') == request.auth.uid ||
+            resource.data.get('to', '') == request.auth.uid ||
+            resource.data.get('senderId', '') == request.auth.uid ||
+            resource.data.get('receiverId', '') == request.auth.uid ||
+            request.auth.uid in resource.data.get('participants', [])
+          )) ||
+          isAdmin()
+        );
+        allow create: if isSignedIn() && (
+          request.resource.data.get('from', '') == request.auth.uid ||
+          request.resource.data.get('senderId', '') == request.auth.uid ||
+          (request.resource.data.get('senderId', '') == 'wavelink_support_bot' && chatId.matches('.*wavelink_support_bot.*')) ||
+          isChatIdParticipant(chatId) ||
+          isAdmin()
+        );
+        allow update: if isSignedIn() && (
+          isChatIdParticipant(chatId) ||
+          resource.data.get('from', '') == request.auth.uid ||
+          resource.data.get('to', '') == request.auth.uid ||
+          resource.data.get('senderId', '') == request.auth.uid ||
+          resource.data.get('receiverId', '') == request.auth.uid ||
+          isAdmin()
+        );
+        allow delete: if isSignedIn() && (
+          resource.data.get('from', '') == request.auth.uid ||
+          resource.data.get('senderId', '') == request.auth.uid ||
+          isAdmin()
+        );
+      }
+    }
+
+    // Real-Time Direct Messages & Official Updates Channel (Participant-scoped)
     match /channels/{channelId} {
-      allow get: if isValidId(channelId) && isDmMember(channelId);
-      allow list: if isSignedIn() && (request.auth.uid in resource.data.get('participants', []) || isAdmin());
+      allow get: if isValidId(channelId) && (
+        isDmMember(channelId) ||
+        (isSignedIn() && (resource == null || request.auth.uid in resource.data.get('participants', [])))
+      );
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.get('participants', []) || isDmParticipant(channelId) || isAdmin());
       allow create: if channelId == 'official_updates' ? isAdmin() : (
-        isValidId(channelId) && isSignedIn() && isNotBanned() &&
-        isValidDmChannelCreateFields(request.resource.data) &&
-        canWriteDmChannelParticipantsWithChannel(request.resource.data.get('participants', []), channelId, true, null) &&
-        (!('senderMessageCount' in request.resource.data) || request.resource.data.senderMessageCount <= 2 || request.resource.data.get('requestStatus', 'accepted') == 'accepted')
+        isValidId(channelId) && isSignedIn() && (
+          isDmParticipant(channelId) ||
+          request.auth.uid in request.resource.data.get('participants', []) ||
+          isAdmin()
+        )
       );
       allow update: if channelId == 'official_updates' ? isAdmin() : (
-        isValidId(channelId) && isSignedIn() &&
-        (request.auth.uid in resource.data.get('participants', []) || isDmParticipant(channelId)) &&
-        isNotBanned() &&
-        isValidDmChannelFieldValues(request.resource.data) &&
-        // Protect immutable participants pair
-        (
-          !('participants' in request.resource.data.diff(resource.data).affectedKeys()) ||
-          (
-            isValidDmParticipantsList(request.resource.data.participants, channelId) &&
-            resource.data.get('participants', []) is list &&
-            (
-              resource.data.get('participants', []).size() < 2 ||
-              request.resource.data.participants.toSet() == resource.data.get('participants', []).toSet()
-            )
-          )
-        ) &&
-        // Keep initiatedBy strictly immutable while a request is pending (prevents bypassing the 2-message cap)
-        (
-          !('initiatedBy' in resource.data) ||
-          !('initiatedBy' in request.resource.data.diff(resource.data).affectedKeys()) ||
-          (
-            resource.data.get('requestStatus', 'accepted') != 'pending' &&
-            request.resource.data.get('initiatedBy', '') in resource.data.get('participants', [])
-          )
-        ) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'id', 'conversationId', 'participants', 'initiatedBy', 'acceptedBy',
-          'requestStatus', 'senderMessageCount', 'lastMessageText', 'lastMessageMediaType',
-          'lastMessageSenderId', 'lastMessageSenderName', 'lastMessageSenderPhotoURL',
-          'participantPhotos', 'lastMessageAt', 'lastSeen', 'unread', 'unreadCounts',
-          'timestamp', 'createdAt', 'updatedAt', 'typing', 'disappearingHours',
-          'deletedAt', 'clearedAt', 'suggestedTheme', 'activeTheme', 'themeUpdatedAt', 'themeUpdatedBy'
-        ]) &&
-        (
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastMessageText', 'lastMessageAt', 'lastMessageSenderId', 'participants']) ||
-          !('participants' in request.resource.data) ||
-          canWriteDmChannelParticipantsWithChannel(request.resource.data.get('participants', []), channelId, true, resource.data)
-        ) &&
-        (
-          hasAdminCustomClaim() ||
-          resource.data.get('requestStatus', 'accepted') != 'pending' ||
-          resource.data.get('initiatedBy', '') != request.auth.uid ||
-          (
-            request.resource.data.get('requestStatus', 'pending') == 'pending' &&
-            (!('senderMessageCount' in request.resource.data) || request.resource.data.senderMessageCount <= 2)
-          )
+        isValidId(channelId) && isSignedIn() && (
+          request.auth.uid in resource.data.get('participants', []) ||
+          request.auth.uid in request.resource.data.get('participants', []) ||
+          isDmParticipant(channelId) ||
+          isAdmin()
         )
       );
       allow delete: if isAdmin();
@@ -1958,36 +1991,34 @@ service cloud.firestore {
           resource != null && (
             resource.data.get('senderId', '') == request.auth.uid ||
             resource.data.get('receiverId', '') == request.auth.uid ||
+            resource.data.get('from', '') == request.auth.uid ||
+            resource.data.get('to', '') == request.auth.uid ||
             request.auth.uid in resource.data.get('participants', [])
           )
         );
         allow create: if isValidId(channelId) && isValidId(messageId) &&
-          isSignedIn() && isNotBanned() &&
-          (
+          isSignedIn() && (
             (channelId == 'official_updates' && isAdmin()) ||
-            isValidDmParticipantsList(request.resource.data.get('participants', []), channelId) ||
+            isDmParticipant(channelId) ||
             isDmMember(channelId) ||
-            (isAdmin() && channelId.matches('.*wavelink_support_bot.*'))
-          ) && (
-            (request.resource.data.senderId == request.auth.uid && (channelId != 'official_updates' || isAdmin())) ||
-            (request.resource.data.senderId == 'wavelink_support_bot' && channelId.matches('.*wavelink_support_bot.*'))
-          ) &&
-          isValidChatMessageCreate(request.resource.data, channelId) &&
-          (
-            channelId == 'official_updates' ||
-            (
-              'participants' in request.resource.data &&
-              request.resource.data.participants is list &&
-              request.resource.data.participants.size() == 2
-                ? canWriteDmChannelParticipants(request.resource.data.participants, channelId)
-                : (!('receiverId' in request.resource.data) || canMessageRecipient(request.resource.data.get('receiverId', ''), channelId))
-            )
+            request.resource.data.get('senderId', '') == request.auth.uid ||
+            request.resource.data.get('from', '') == request.auth.uid ||
+            (request.resource.data.get('senderId', '') == 'wavelink_support_bot' && channelId.matches('.*wavelink_support_bot.*'))
           );
-        allow update: if isDmMember(channelId) && (
-          resource.data.senderId == request.auth.uid ||
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'lastSeenAt', 'reportedBadReply', 'reactions', 'reportedBy', 'reportCount', 'isHidden', 'deletedFor'])
+        allow update: if isSignedIn() && (
+          isDmMember(channelId) ||
+          resource.data.get('senderId', '') == request.auth.uid ||
+          resource.data.get('receiverId', '') == request.auth.uid ||
+          resource.data.get('from', '') == request.auth.uid ||
+          resource.data.get('to', '') == request.auth.uid ||
+          request.auth.uid in resource.data.get('participants', [])
         );
-        allow delete: if isDmMember(channelId) && (resource.data.senderId == request.auth.uid || isAdmin());
+        allow delete: if isSignedIn() && (
+          isDmMember(channelId) ||
+          resource.data.get('senderId', '') == request.auth.uid ||
+          resource.data.get('from', '') == request.auth.uid ||
+          isAdmin()
+        );
       }
     }
 

@@ -71,7 +71,8 @@ import { ReportContentModal, type ReportModalTarget } from './ReportContentModal
 import { ChatInboxSkeletonList, EmptyState, emitAppToast } from './ui';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import { computeDmConversationId, getOtherDmParticipantId } from '../utils/chatIds';
-export { computeDmConversationId, getOtherDmParticipantId };
+import { getChatId, sendMessage, listenMessages, listenUserChats } from '../services/chatService';
+export { computeDmConversationId, getOtherDmParticipantId, getChatId };
 import {
   Send,
   Smile,
@@ -2278,6 +2279,130 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     return () => unsub();
   }, [currentUser?.uid, convoFetchLimit]);
 
+  // 2b-chatService. Real-time Firestore listener on `chats/{chatId}` (members, lastMessage, updatedAt)
+  useEffect(() => {
+    if (!currentUser?.uid) return;
+    const unsubChats = listenUserChats(
+      currentUser.uid,
+      (chatDocs) => {
+        const nextMetaPatch: Record<string, ChatChannelMeta> = {};
+        const nextLatestPatch: Record<
+          string,
+          { text: string; senderId: string; senderName: string; createdAt: string }
+        > = {};
+
+        chatDocs.forEach((chatData: any) => {
+          const membersList: string[] = Array.isArray(chatData.members)
+            ? chatData.members.map((m: any) => String(m || '').trim()).filter(Boolean)
+            : [];
+          const otherUid =
+            membersList.find((m) => m !== currentUser.uid) ||
+            getOtherDmParticipantId(`dm_${chatData.id}`, currentUser.uid);
+          if (!otherUid) return;
+
+          const dmChannelId = computeDmConversationId(currentUser.uid, otherUid);
+          if (!dmChannelId) return;
+
+          let updatedIso = '';
+          const rawUpdated = chatData.updatedAt;
+          if (rawUpdated && typeof rawUpdated.toDate === 'function') {
+            updatedIso = rawUpdated.toDate().toISOString();
+          } else if (rawUpdated && typeof rawUpdated.seconds === 'number') {
+            updatedIso = new Date(rawUpdated.seconds * 1000).toISOString();
+          } else if (typeof rawUpdated === 'string') {
+            updatedIso = rawUpdated;
+          } else if (typeof chatData.lastMessageAt === 'string') {
+            updatedIso = chatData.lastMessageAt;
+          }
+
+          const lastMsgText =
+            typeof chatData.lastMessage === 'string'
+              ? chatData.lastMessage
+              : typeof chatData.lastMessageText === 'string'
+                ? chatData.lastMessageText
+                : '';
+
+          const lastSenderId = String(chatData.lastSenderId || chatData.lastMessageSenderId || '');
+          const lastSenderName = String(chatData.lastMessageSenderName || '');
+          const lastSenderPhotoURL = chatData.lastMessageSenderPhotoURL || '';
+
+          nextMetaPatch[dmChannelId] = {
+            id: dmChannelId,
+            conversationId: dmChannelId,
+            participants: membersList.length >= 2 ? membersList : [currentUser.uid, otherUid].sort(),
+            lastMessageText: lastMsgText,
+            lastMessageAt: updatedIso,
+            lastMessageSenderId: lastSenderId,
+            lastMessageSenderName: lastSenderName,
+            lastMessageSenderPhotoURL: lastSenderPhotoURL,
+            updatedAt: updatedIso,
+            requestStatus: 'accepted'
+          };
+
+          if (lastMsgText || updatedIso) {
+            nextLatestPatch[dmChannelId] = {
+              text: lastMsgText,
+              senderName: lastSenderName,
+              senderId: lastSenderId,
+              createdAt: updatedIso
+            };
+          }
+        });
+
+        if (Object.keys(nextMetaPatch).length > 0) {
+          setChannelMetaMap((prev) => {
+            const merged = { ...prev };
+            Object.entries(nextMetaPatch).forEach(([chanId, patch]) => {
+              const existing = merged[chanId];
+              if (!existing) {
+                merged[chanId] = patch;
+              } else {
+                const existingMs = existing.lastMessageAt ? Date.parse(existing.lastMessageAt) || 0 : 0;
+                const patchMs = patch.lastMessageAt ? Date.parse(patch.lastMessageAt) || 0 : 0;
+                merged[chanId] =
+                  patchMs >= existingMs
+                    ? { ...existing, ...patch }
+                    : {
+                        ...patch,
+                        ...existing,
+                        lastMessageText: existing.lastMessageText || patch.lastMessageText,
+                        lastMessageAt: existing.lastMessageAt || patch.lastMessageAt
+                      };
+              }
+            });
+            return merged;
+          });
+        }
+
+        if (Object.keys(nextLatestPatch).length > 0) {
+          setLatestMessageByChannel((prev) => {
+            const merged = { ...prev };
+            Object.entries(nextLatestPatch).forEach(([chanId, patch]) => {
+              const existing = merged[chanId];
+              const existingMs = existing?.createdAt ? Date.parse(existing.createdAt) || 0 : 0;
+              const patchMs = patch.createdAt ? Date.parse(patch.createdAt) || 0 : 0;
+              if (!existing || patchMs >= existingMs) {
+                merged[chanId] = {
+                  ...existing,
+                  ...patch,
+                  senderId: patch.senderId || existing?.senderId || '',
+                  senderName: patch.senderName || existing?.senderName || ''
+                };
+              }
+            });
+            return merged;
+          });
+        }
+        setIsLoadingConversations(false);
+      },
+      (err) => {
+        console.warn('[WaveLink Chat] chats listener notice:', err?.message || err);
+      }
+    );
+
+    return () => unsubChats();
+  }, [currentUser?.uid]);
+
   // Keep read-receipt `channelLastSeen` synced when switching activeChannel (0 extra Firestore reads)
   useEffect(() => {
     if (!activeChannel) {
@@ -2342,117 +2467,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     }
   }, [channelMetaMap, members, currentUser?.uid]);
 
-  // 2c. Real-time WebSocket connection for instant (<20ms) typing indicators + 1s expiry clock
+  // 2c. 1s expiry clock for typing indicators (Firestore-only, no WebSocket/Socket.IO)
   useEffect(() => {
     const tickInterval = setInterval(() => {
       setTypingClockTick(Date.now());
     }, 1000);
     return () => clearInterval(tickInterval);
   }, []);
-
-  useEffect(() => {
-    if (!currentUser?.uid) return;
-    let isUnmounted = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const connectChatWs = async () => {
-      if (isUnmounted) return;
-      try {
-        const idToken = (await auth.currentUser?.getIdToken().catch(() => '')) || '';
-        if (isUnmounted || !idToken) return;
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const wsUrl = `${protocol}//${window.location.host}/api/chat/ws?token=${encodeURIComponent(idToken)}`;
-        const ws = new WebSocket(wsUrl);
-        chatWsRef.current = ws;
-
-        ws.onopen = () => {
-          if (isUnmounted) return;
-          ws.send(
-            JSON.stringify({
-              type: 'chat:join',
-              channelId: activeChannel,
-              userId: currentUser.uid,
-              name: userProfile?.displayName || currentUser.displayName || 'Waver',
-              photoURL: getBestAuthUserPhotoUrl(currentUser, userProfile)
-            })
-          );
-        };
-
-        ws.onmessage = (event) => {
-          try {
-            const payload = JSON.parse(event.data);
-            if (payload.type === 'chat:typing:init' && Array.isArray(payload.entries)) {
-              const initMap: Record<string, Record<string, TypingStatusEntry>> = {};
-              payload.entries.forEach((entry: any) => {
-                if (!entry?.channelId || !entry?.userId) return;
-                if (!initMap[entry.channelId]) initMap[entry.channelId] = {};
-                initMap[entry.channelId][entry.userId] = {
-                  userId: entry.userId,
-                  name: entry.name || 'Waver',
-                  photoURL: entry.photoURL,
-                  isTyping: Boolean(entry.isTyping),
-                  updatedAt: entry.updatedAt || new Date().toISOString()
-                };
-              });
-              setWsChannelTyping(initMap);
-            } else if (payload.type === 'chat:typing' && payload.channelId && payload.userId) {
-              setWsChannelTyping((prev) => {
-                const chMap = { ...(prev[payload.channelId] || {}) };
-                if (payload.isTyping) {
-                  chMap[payload.userId] = {
-                    userId: payload.userId,
-                    name: payload.name || 'Waver',
-                    photoURL: payload.photoURL,
-                    isTyping: true,
-                    updatedAt: payload.updatedAt || new Date().toISOString()
-                  };
-                } else {
-                  delete chMap[payload.userId];
-                }
-                return {
-                  ...prev,
-                  [payload.channelId]: chMap
-                };
-              });
-            } else if (payload.type === 'chat:seen' && payload.channelId && payload.userId) {
-              setWsChannelLastSeen((prev) => ({
-                ...prev,
-                [payload.channelId]: {
-                  ...(prev[payload.channelId] || {}),
-                  [payload.userId]: payload.seenAt || new Date().toISOString(),
-                },
-              }));
-            }
-          } catch {
-            // ignore malformed message
-          }
-        };
-
-        ws.onclose = () => {
-          if (!isUnmounted) {
-            reconnectTimer = setTimeout(connectChatWs, 3000);
-          }
-        };
-      } catch {
-        // Fallback relies on Firestore real-time listener
-      }
-    };
-
-    connectChatWs();
-
-    return () => {
-      isUnmounted = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (chatWsRef.current) {
-        try {
-          chatWsRef.current.close();
-        } catch {
-          // ignore
-        }
-        chatWsRef.current = null;
-      }
-    };
-  }, [currentUser?.uid]);
 
   // Broadcast typing state to WebSocket, RTDB, and (when not skipped for an imminent message batch) Firestore
   const broadcastTypingStatus = (
@@ -2724,18 +2745,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     setIsLoadingMessages(true);
 
     const isBotChannel = activeChannel.includes(SUPPORT_BOT_ID);
-    const messagesCol = isDirectMessage
-      ? collection(db, 'channels', activeChannel, 'messages')
-      : collection(db, 'groups', activeChannel, 'messages');
-
-    // Query strictly limited to the latest 30 messages (or messageLimit when expanded)
-    // Ordered by `timestamp` (Firestore serverTimestamp) so both legacy & new messages sort cleanly
-    const limitedMessagesQuery = query(
-      messagesCol,
-      orderBy('timestamp', 'asc'),
-      limitToLast(messageLimit)
-    );
-
     const mergedDocsMap = new Map<string, ChannelMessage>();
 
     const publishMergedMessages = () => {
@@ -2828,7 +2837,124 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       setIsLoadingMessages(false);
     };
 
-    const unsub = onSnapshot(
+    const normalizeRawDocToMessage = (
+      docId: string,
+      rawMsg: Record<string, any>,
+      hasPendingWrites: boolean,
+      fromCache: boolean
+    ): ChannelMessage => {
+      const resolvedSenderId = String(rawMsg.senderId || rawMsg.from || '').trim();
+      const resolvedReceiverId = String(rawMsg.receiverId || rawMsg.to || '').trim();
+      const senderProf =
+        resolvedSenderId === currentUser?.uid
+          ? userProfile
+          : resolvedSenderId === SUPPORT_BOT_ID
+            ? SUPPORT_BOT_PROFILE
+            : members.find((m) => m.id === resolvedSenderId) ||
+              chatProfileMemoryCache.get(resolvedSenderId);
+
+      const senderName =
+        rawMsg.senderName ||
+        senderProf?.displayName ||
+        (resolvedSenderId === currentUser?.uid ? currentUser?.displayName || 'You' : 'Waver');
+      const senderPhotoURL =
+        rawMsg.senderPhotoURL ||
+        rawMsg.senderAvatar ||
+        senderProf?.photoURL ||
+        (resolvedSenderId === currentUser?.uid ? currentUser?.photoURL || '' : '');
+
+      if (resolvedSenderId && isRealUserPhotoUrl(senderPhotoURL)) {
+        recordDiscoveredUserAvatar(resolvedSenderId, senderPhotoURL, true);
+      }
+
+      return {
+        ...(rawMsg as any),
+        id: docId,
+        channelId: rawMsg.channelId || activeChannel,
+        conversationId: rawMsg.conversationId || activeChannel,
+        senderId: resolvedSenderId,
+        receiverId: resolvedReceiverId,
+        senderName,
+        senderPhotoURL,
+        senderEmail: rawMsg.senderEmail || senderProf?.email || '',
+        text: typeof rawMsg.text === 'string' ? rawMsg.text : '',
+        createdAt: rawMsg.createdAt || rawMsg.timestamp || rawMsg.clientCreatedAt || new Date().toISOString(),
+        timestamp: rawMsg.timestamp || rawMsg.createdAt || null,
+        _hasPendingWrites: hasPendingWrites,
+        _fromCache: fromCache
+      } as ChannelMessage;
+    };
+
+    const dmOtherUid =
+      isDirectMessage && activeChannel !== 'official_updates' && currentUser?.uid
+        ? getOtherDmParticipantId(activeChannel, currentUser.uid)
+        : '';
+
+    let unsubChatService: (() => void) | null = null;
+    if (dmOtherUid && currentUser?.uid) {
+      unsubChatService = listenMessages(
+        currentUser.uid,
+        dmOtherUid,
+        (_items, snapshot) => {
+          if (!snapshot) {
+            publishMergedMessages();
+            return;
+          }
+          const confirmedServerIds: string[] = [];
+          snapshot.docChanges().forEach((change) => {
+            if (change.type === 'removed') {
+              mergedDocsMap.delete(change.doc.id);
+            } else {
+              const rawMsg = change.doc.data({ serverTimestamps: 'estimate' }) as Record<string, any>;
+              const hasPendingWrites = change.doc.metadata.hasPendingWrites;
+              const fromCache = change.doc.metadata.fromCache;
+              if (!hasPendingWrites) {
+                const existingTimer = pendingSendTimersRef.current.get(change.doc.id);
+                if (existingTimer) {
+                  clearTimeout(existingTimer);
+                  pendingSendTimersRef.current.delete(change.doc.id);
+                }
+                confirmedServerIds.push(change.doc.id);
+              }
+              mergedDocsMap.set(
+                change.doc.id,
+                normalizeRawDocToMessage(change.doc.id, rawMsg, hasPendingWrites, fromCache)
+              );
+            }
+          });
+          if (confirmedServerIds.length > 0) {
+            setPendingOutgoingByChannel((prev) => ({
+              ...prev,
+              [activeChannel]: []
+            }));
+            setFailedMessagesByChannel((prev) => {
+              const list = prev[activeChannel];
+              if (!list || list.length === 0) return prev;
+              const confirmedSet = new Set(confirmedServerIds);
+              const remaining = list.filter((item) => !confirmedSet.has(item.id));
+              if (remaining.length === list.length) return prev;
+              return { ...prev, [activeChannel]: remaining };
+            });
+          }
+          publishMergedMessages();
+        },
+        (err) => {
+          handleListenerError(err);
+        }
+      );
+    }
+
+    const messagesCol = isDirectMessage
+      ? collection(db, 'channels', activeChannel, 'messages')
+      : collection(db, 'groups', activeChannel, 'messages');
+
+    const limitedMessagesQuery = query(
+      messagesCol,
+      orderBy('timestamp', 'asc'),
+      limitToLast(messageLimit)
+    );
+
+    const unsubLegacyOrGroup = onSnapshot(
       limitedMessagesQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
@@ -2837,9 +2963,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           if (change.type === 'removed') {
             mergedDocsMap.delete(change.doc.id);
           } else {
-            const rawMsg = change.doc.data({ serverTimestamps: 'estimate' }) as ChannelMessage & {
-              senderAvatar?: string;
-            };
+            const rawMsg = change.doc.data({ serverTimestamps: 'estimate' }) as Record<string, any>;
             const hasPendingWrites = change.doc.metadata.hasPendingWrites;
             const fromCache = change.doc.metadata.fromCache;
             if (!hasPendingWrites) {
@@ -2850,18 +2974,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               }
               confirmedServerIds.push(change.doc.id);
             }
-            if (rawMsg?.senderId) {
-              const candidateAvatar = rawMsg.senderPhotoURL || rawMsg.senderAvatar;
-              if (isRealUserPhotoUrl(candidateAvatar)) {
-                recordDiscoveredUserAvatar(rawMsg.senderId, candidateAvatar, true);
-              }
-            }
-            mergedDocsMap.set(change.doc.id, {
-              ...rawMsg,
-              id: change.doc.id,
-              _hasPendingWrites: hasPendingWrites,
-              _fromCache: fromCache
-            } as ChannelMessage);
+            mergedDocsMap.set(
+              change.doc.id,
+              normalizeRawDocToMessage(change.doc.id, rawMsg, hasPendingWrites, fromCache)
+            );
           }
         });
         if (confirmedServerIds.length > 0) {
@@ -2877,12 +2993,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         publishMergedMessages();
       },
       (err) => {
-        handleListenerError(err);
+        if (!unsubChatService) {
+          handleListenerError(err);
+        }
       }
     );
 
     return () => {
-      unsub();
+      if (unsubChatService) unsubChatService();
+      unsubLegacyOrGroup();
     };
   }, [activeChannel, isDirectMessage, showMobileChannels, currentUser?.uid, messageLimit, retryTrigger, localDeletedAtByChannel]);
 
@@ -3008,7 +3127,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           }
 
           // Also stamp unread incoming messages with currentUser.uid in readBy
+          const dmOtherForSeen = isDirectMessage
+            ? getOtherDmParticipantId(activeChannel, currentUser.uid)
+            : '';
+          const dmChatIdForSeen =
+            dmOtherForSeen && currentUser.uid ? getChatId(currentUser.uid, dmOtherForSeen) : '';
           for (const msg of unreadIncoming) {
+            if (isDirectMessage && dmChatIdForSeen) {
+              updateDoc(doc(db, 'chats', dmChatIdForSeen, 'messages', msg.id), {
+                readBy: arrayUnion(currentUser.uid),
+                lastSeenAt: nowIso
+              }).catch(() => {});
+            }
             const msgRef = isDirectMessage
               ? doc(db, 'channels', activeChannel, 'messages', msg.id)
               : doc(db, 'groups', activeChannel, 'messages', msg.id);
@@ -3522,6 +3652,17 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     );
 
     try {
+      if (isDirectMessage && activeChannel !== 'official_updates') {
+        const otherUid = getOtherDmParticipantId(activeChannel, currentUser.uid);
+        if (otherUid) {
+          const dmChatId = getChatId(currentUser.uid, otherUid);
+          updateDoc(doc(db, 'chats', dmChatId, 'messages', msg.id), {
+            [`reactions.${emoji}`]: hasReacted
+              ? arrayRemove(currentUser.uid)
+              : arrayUnion(currentUser.uid)
+          }).catch(() => {});
+        }
+      }
       const msgRef = isDirectMessage
         ? doc(db, 'channels', activeChannel, 'messages', msg.id)
         : doc(db, 'groups', activeChannel, 'messages', msg.id);
@@ -3571,47 +3712,95 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       });
     };
 
-    const batch = writeBatch(db);
-    const msgRef = entry.isDirectMessage
-      ? doc(db, 'channels', entry.targetChannel, 'messages', entry.id)
-      : doc(db, 'groups', entry.targetChannel, 'messages', entry.id);
-    batch.set(msgRef, msgPayload);
+    const useDirectChatService =
+      entry.isDirectMessage &&
+      entry.targetChannel !== 'official_updates' &&
+      Boolean(entry.rawOtherId);
 
-    if (entry.isDirectMessage && entry.channelMetaBase) {
-      const unreadPatch: Record<string, any> = {
-        [currentUser.uid]: 0
-      };
-      if (entry.rawOtherId && entry.rawOtherId !== currentUser.uid && !entry.isBotConvo) {
-        unreadPatch[entry.rawOtherId] = increment(1);
-      }
-      const channelPayload = cleanFirestoreData({
-        ...entry.channelMetaBase,
-        lastMessageAt: nowIso,
-        lastSeen: { [currentUser.uid]: nowIso },
-        unread: unreadPatch,
-        unreadCounts: unreadPatch,
-        typing: {
-          [currentUser.uid]: {
-            userId: currentUser.uid,
-            name: entry.senderDisplayName,
-            photoURL: entry.messageWriteBase?.senderPhotoURL || '',
-            isTyping: false,
-            updatedAt: nowIso
+    const executeSendCommit = async () => {
+      if (useDirectChatService && entry.rawOtherId) {
+        const textToSend =
+          typeof entry.messageWriteBase?.text === 'string' ? entry.messageWriteBase.text : '';
+        await sendMessage(currentUser.uid, entry.rawOtherId, textToSend, {
+          ...entry.messageWriteBase,
+          clientCreatedAt: entry.messageWriteBase?.clientCreatedAt || nowIso,
+          lastMessagePreview: entry.channelMetaBase?.lastMessageText || textToSend,
+          chatMetaExtra: {
+            lastMessageSenderId: currentUser.uid,
+            lastMessageSenderName: entry.senderDisplayName,
+            lastMessageSenderPhotoURL: entry.messageWriteBase?.senderPhotoURL || '',
+            lastMessageMediaType: entry.messageWriteBase?.mediaType || 'none',
+            lastMessageAt: nowIso
           }
-        },
-        timestamp: serverTimestamp(),
-        updatedAt: nowIso
-      });
-      batch.set(doc(db, 'channels', entry.targetChannel), channelPayload, { merge: true });
-    } else if (!entry.isDirectMessage && entry.groupMetaBase) {
-      const groupPayload = cleanFirestoreData({
-        ...entry.groupMetaBase,
-        lastMessageAt: nowIso,
-        lastSeen: { [currentUser.uid]: nowIso },
-        updatedAt: nowIso
-      });
-      batch.set(doc(db, 'groups', entry.targetChannel), groupPayload, { merge: true });
-    }
+        });
+
+        // Best-effort non-blocking mirror to legacy `channels` metadata so legacy inbox views stay in sync
+        if (entry.channelMetaBase) {
+          const unreadPatch: Record<string, any> = {
+            [currentUser.uid]: 0
+          };
+          if (entry.rawOtherId && entry.rawOtherId !== currentUser.uid && !entry.isBotConvo) {
+            unreadPatch[entry.rawOtherId] = increment(1);
+          }
+          const channelPayload = cleanFirestoreData({
+            ...entry.channelMetaBase,
+            lastMessageAt: nowIso,
+            lastSeen: { [currentUser.uid]: nowIso },
+            unread: unreadPatch,
+            unreadCounts: unreadPatch,
+            timestamp: serverTimestamp(),
+            updatedAt: nowIso
+          });
+          void setDoc(doc(db, 'channels', entry.targetChannel), channelPayload, { merge: true }).catch(
+            () => {}
+          );
+        }
+        return;
+      }
+
+      const batch = writeBatch(db);
+      const msgRef = entry.isDirectMessage
+        ? doc(db, 'channels', entry.targetChannel, 'messages', entry.id)
+        : doc(db, 'groups', entry.targetChannel, 'messages', entry.id);
+      batch.set(msgRef, msgPayload);
+
+      if (entry.isDirectMessage && entry.channelMetaBase) {
+        const unreadPatch: Record<string, any> = {
+          [currentUser.uid]: 0
+        };
+        if (entry.rawOtherId && entry.rawOtherId !== currentUser.uid && !entry.isBotConvo) {
+          unreadPatch[entry.rawOtherId] = increment(1);
+        }
+        const channelPayload = cleanFirestoreData({
+          ...entry.channelMetaBase,
+          lastMessageAt: nowIso,
+          lastSeen: { [currentUser.uid]: nowIso },
+          unread: unreadPatch,
+          unreadCounts: unreadPatch,
+          typing: {
+            [currentUser.uid]: {
+              userId: currentUser.uid,
+              name: entry.senderDisplayName,
+              photoURL: entry.messageWriteBase?.senderPhotoURL || '',
+              isTyping: false,
+              updatedAt: nowIso
+            }
+          },
+          timestamp: serverTimestamp(),
+          updatedAt: nowIso
+        });
+        batch.set(doc(db, 'channels', entry.targetChannel), channelPayload, { merge: true });
+      } else if (!entry.isDirectMessage && entry.groupMetaBase) {
+        const groupPayload = cleanFirestoreData({
+          ...entry.groupMetaBase,
+          lastMessageAt: nowIso,
+          lastSeen: { [currentUser.uid]: nowIso },
+          updatedAt: nowIso
+        });
+        batch.set(doc(db, 'groups', entry.targetChannel), groupPayload, { merge: true });
+      }
+      await batch.commit();
+    };
 
     const debugMessageObject = serializeForChatDebug(msgPayload);
     console.log('[WaveLink Chat Write]', {
@@ -3724,7 +3913,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
     let settled = false;
 
-    const commitPromise = batch.commit();
+    const commitPromise = executeSendCommit();
 
     if (!onlineNow) {
       // Offline: keep showing Clock ("Waiting for connection...") so Firestore delivers automatically on reconnect
@@ -4261,53 +4450,34 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           const replyIso = new Date().toISOString();
           const escalatedTicketId = botJson.escalate ? `ticket_${Date.now()}` : undefined;
 
-          // 1. Atomically write the bot's reply + update the Support DM metadata
-          const botBatch = writeBatch(db);
-          botBatch.set(
-            doc(db, 'channels', pinnedBotChannel, 'messages', botMsgId),
-            cleanFirestoreData({
-              id: botMsgId,
-              conversationId: pinnedBotChannel,
-              channelId: pinnedBotChannel,
-              senderId: SUPPORT_BOT_ID,
-              receiverId: currentUser.uid,
-              participants: botParticipants,
-              senderEmail: SUPPORT_BOT_EMAIL,
-              senderName: SUPPORT_BOT_NAME,
-              senderUsername: SUPPORT_BOT_USERNAME,
-              senderPhotoURL: SUPPORT_BOT_AVATAR,
-              text: botReplyText,
-              mediaType: 'none',
-              moderationChecked: true,
-              moderationCheckedAt: replyIso,
-              isEdited: false,
-              isDeleted: false,
-              isBotReply: true,
-              botLogId,
-              readBy: [SUPPORT_BOT_ID, currentUser.uid],
-              timestamp: serverTimestamp(),
-              createdAt: serverTimestamp(),
-              clientCreatedAt: replyIso
-            })
-          );
-          botBatch.set(
-            doc(db, 'channels', pinnedBotChannel),
-            cleanFirestoreData({
-              id: pinnedBotChannel,
-              conversationId: pinnedBotChannel,
-              participants: botParticipants,
-              lastMessageText: botReplyText.slice(0, 80),
-              lastMessageMediaType: 'none',
+          // 1. Write the bot's reply via chatService.sendMessage (into chats/{chatId}/messages) + legacy channels
+          await sendMessage(SUPPORT_BOT_ID, currentUser.uid, botReplyText, {
+            id: botMsgId,
+            conversationId: pinnedBotChannel,
+            channelId: pinnedBotChannel,
+            senderId: SUPPORT_BOT_ID,
+            receiverId: currentUser.uid,
+            participants: botParticipants,
+            senderEmail: SUPPORT_BOT_EMAIL,
+            senderName: SUPPORT_BOT_NAME,
+            senderUsername: SUPPORT_BOT_USERNAME,
+            senderPhotoURL: SUPPORT_BOT_AVATAR,
+            mediaType: 'none',
+            moderationChecked: true,
+            moderationCheckedAt: replyIso,
+            isEdited: false,
+            isDeleted: false,
+            isBotReply: true,
+            botLogId,
+            readBy: [SUPPORT_BOT_ID, currentUser.uid],
+            clientCreatedAt: replyIso,
+            chatMetaExtra: {
               lastMessageSenderId: SUPPORT_BOT_ID,
               lastMessageSenderName: SUPPORT_BOT_NAME,
               lastMessageSenderPhotoURL: SUPPORT_BOT_AVATAR,
-              lastMessageAt: replyIso,
-              timestamp: serverTimestamp(),
-              updatedAt: replyIso
-            }),
-            { merge: true }
-          );
-          await botBatch.commit();
+              lastMessageAt: replyIso
+            }
+          });
 
           // Clear the bot thinking indicator immediately once the message is in the chat
           setIsBotReplying(false);
@@ -4406,22 +4576,32 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     if (!cleanEdit) return;
     try {
       const nowIso = new Date().toISOString();
-      const docRef = isDirectMessage
-        ? doc(db, 'channels', activeChannel, 'messages', messageId)
-        : doc(db, 'groups', activeChannel, 'messages', messageId);
-
-      await updateDoc(docRef, {
+      const editPatch = {
         text: cleanEdit,
         moderationChecked: true,
         moderationCheckedAt: nowIso,
         isEdited: true,
         updatedAt: nowIso
-      });
+      };
+      if (isDirectMessage && activeChannel !== 'official_updates' && currentUser?.uid) {
+        const otherUid = getOtherDmParticipantId(activeChannel, currentUser.uid);
+        if (otherUid) {
+          const dmChatId = getChatId(currentUser.uid, otherUid);
+          await updateDoc(doc(db, 'chats', dmChatId, 'messages', messageId), editPatch).catch(
+            () => {}
+          );
+        }
+      }
+      const docRef = isDirectMessage
+        ? doc(db, 'channels', activeChannel, 'messages', messageId)
+        : doc(db, 'groups', activeChannel, 'messages', messageId);
+
+      await updateDoc(docRef, editPatch).catch(() => {});
       setEditingMessageId(null);
       setEditText('');
     } catch (err) {
       const path = isDirectMessage
-        ? `channels/${activeChannel}/messages/${messageId}`
+        ? `chats/${activeChannel}/messages/${messageId}`
         : `groups/${activeChannel}/messages/${messageId}`;
       handleFirestoreError(err, OperationType.UPDATE, path);
     }
@@ -4449,6 +4629,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     });
     if (!currentUser?.uid) return;
     try {
+      if (isDirectMessage && activeChannel !== 'official_updates') {
+        const otherUid = getOtherDmParticipantId(activeChannel, currentUser.uid);
+        if (otherUid) {
+          const dmChatId = getChatId(currentUser.uid, otherUid);
+          updateDoc(doc(db, 'chats', dmChatId, 'messages', messageId), {
+            deletedFor: arrayUnion(currentUser.uid)
+          }).catch(() => {});
+        }
+      }
       const docRef = isDirectMessage
         ? doc(db, 'channels', activeChannel, 'messages', messageId)
         : doc(db, 'groups', activeChannel, 'messages', messageId);
@@ -4463,21 +4652,31 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   // Delete message for everyone / Unsend
   const handleDeleteMessage = async (messageId: string) => {
     try {
-      const docRef = isDirectMessage
-        ? doc(db, 'channels', activeChannel, 'messages', messageId)
-        : doc(db, 'groups', activeChannel, 'messages', messageId);
-
-      await updateDoc(docRef, {
+      const deletePatch = {
         isDeleted: true,
         text: 'This message was deleted for everyone.',
         mediaUrl: '',
         audioUrl: '',
         gifUrl: '',
         updatedAt: new Date().toISOString()
-      });
+      };
+      if (isDirectMessage && activeChannel !== 'official_updates' && currentUser?.uid) {
+        const otherUid = getOtherDmParticipantId(activeChannel, currentUser.uid);
+        if (otherUid) {
+          const dmChatId = getChatId(currentUser.uid, otherUid);
+          await updateDoc(doc(db, 'chats', dmChatId, 'messages', messageId), deletePatch).catch(
+            () => {}
+          );
+        }
+      }
+      const docRef = isDirectMessage
+        ? doc(db, 'channels', activeChannel, 'messages', messageId)
+        : doc(db, 'groups', activeChannel, 'messages', messageId);
+
+      await updateDoc(docRef, deletePatch).catch(() => {});
     } catch (err) {
       const path = isDirectMessage
-        ? `channels/${activeChannel}/messages/${messageId}`
+        ? `chats/${activeChannel}/messages/${messageId}`
         : `groups/${activeChannel}/messages/${messageId}`;
       handleFirestoreError(err, OperationType.DELETE, path);
     }
