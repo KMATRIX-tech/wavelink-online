@@ -283,7 +283,7 @@ export const NotificationSettingsPanel: React.FC = () => {
         setStatusFeedback({
           type: 'error',
           text: `Server push failed (HTTP ${resp.httpStatus || 'network'}): ${
-            resp.error || 'Unknown error'
+            resp.error || resp.rawResponse || 'Unknown error'
           }`
         });
       }
@@ -747,49 +747,62 @@ export const NotificationSettingsPanel: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-1.5">
-              {sendHistory.map((entry) => (
-                <div
-                  key={entry.id}
-                  className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-3 ${
-                    entry.ok
-                      ? 'bg-emerald-50/50 border-emerald-200/80 text-emerald-950'
-                      : 'bg-rose-50/60 border-rose-200/80 text-rose-950'
-                  }`}
-                >
-                  <div className="flex items-start gap-2 min-w-0">
-                    {entry.ok ? (
-                      <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
-                    ) : (
-                      <XCircle size={14} className="text-rose-600 shrink-0 mt-0.5" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap font-bold">
-                        <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-black/5">
-                          {entry.type}
-                        </span>
-                        <span>HTTP {entry.httpStatus || 'ERR'}</span>
-                        {entry.oneSignalId && (
-                          <span className="text-[10px] font-mono text-emerald-700 truncate">
-                            id: {entry.oneSignalId}
+              {sendHistory.map((entry) => {
+                const fullJsonError = !entry.ok ? entry.rawResponse || entry.detail : undefined;
+                return (
+                  <div
+                    key={entry.id}
+                    className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-3 ${
+                      entry.ok
+                        ? 'bg-emerald-50/50 border-emerald-200/80 text-emerald-950'
+                        : 'bg-rose-50/60 border-rose-200/80 text-rose-950'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      {entry.ok ? (
+                        <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
+                      ) : (
+                        <XCircle size={14} className="text-rose-600 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap font-bold">
+                          <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-black/5">
+                            {entry.type}
                           </span>
+                          <span>HTTP {entry.httpStatus || 'ERR'}</span>
+                          {entry.attempts && entry.attempts > 1 && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                              {entry.attempts} attempts
+                            </span>
+                          )}
+                          {entry.oneSignalId && (
+                            <span className="text-[10px] font-mono text-emerald-700 truncate">
+                              id: {entry.oneSignalId}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] mt-0.5 break-words opacity-95 font-medium">
+                          {entry.ok
+                            ? entry.detail || 'Delivered to OneSignal'
+                            : entry.error || 'Unknown push error'}
+                        </p>
+                        {!entry.ok && fullJsonError && (
+                          <pre className="mt-1.5 p-2 rounded-lg bg-rose-950/5 border border-rose-200/80 text-[10px] font-mono text-rose-900 whitespace-pre-wrap break-all overflow-x-auto">
+                            {fullJsonError}
+                          </pre>
                         )}
                       </div>
-                      <p className="text-[11px] mt-0.5 break-words opacity-90">
-                        {entry.ok
-                          ? entry.detail || 'Delivered to OneSignal'
-                          : entry.error || 'Unknown push error'}
-                      </p>
                     </div>
+                    <span className="text-[10px] text-stone-500 shrink-0 whitespace-nowrap">
+                      {new Date(entry.timestamp).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit'
+                      })}
+                    </span>
                   </div>
-                  <span className="text-[10px] text-stone-500 shrink-0 whitespace-nowrap">
-                    {new Date(entry.timestamp).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      second: '2-digit'
-                    })}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

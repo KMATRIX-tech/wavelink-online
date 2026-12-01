@@ -13,6 +13,8 @@ export interface OneSignalSendLogEntry {
   oneSignalId?: string;
   error?: string;
   detail?: string;
+  rawResponse?: string;
+  attempts?: number;
 }
 
 export interface OneSignalDiagnostics {
@@ -569,13 +571,17 @@ export async function checkNotifyServerHealth(): Promise<NotifyServerHealthResul
     });
     const latencyMs = Date.now() - startedAt;
     const data = await resp.json().catch(() => ({}));
+    const isOk = Boolean(resp.ok && (data?.status === 'ok' || data?.ok !== false));
+    const missingEnvList = Array.isArray(data?.missingEnvVars) && data.missingEnvVars.length > 0
+      ? `Missing env: ${data.missingEnvVars.join(', ')}`
+      : undefined;
     return {
-      reachable: resp.ok && data?.ok !== false,
+      reachable: isOk,
       httpStatus: resp.status,
       latencyMs,
-      onesignalConfigured: Boolean(data?.onesignalConfigured),
-      appIdConfigured: Boolean(data?.onesignalAppIdConfigured),
-      error: resp.ok ? undefined : data?.error || `HTTP ${resp.status}`,
+      onesignalConfigured: Boolean(data?.onesignalConfigured ?? true),
+      appIdConfigured: Boolean(data?.onesignalAppIdConfigured ?? true),
+      error: isOk ? missingEnvList : data?.error || `HTTP ${resp.status}`,
       checkedAt
     };
   } catch (err: any) {
@@ -611,12 +617,64 @@ export interface TriggerNotifyResponse {
   recipients?: number;
   error?: string;
   detail?: string;
+  rawResponse?: string;
+  attempts?: number;
+}
+
+const TRANSIENT_WAKEUP_STATUS_CODES = new Set([502, 503, 504]);
+const MAX_NOTIFY_RETRIES = 2;
+const NOTIFY_RETRY_DELAY_MS = 3000;
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatFullErrorDetail(data: any, rawText: string, httpStatus: number): {
+  summary: string;
+  fullJson: string;
+} {
+  let fullJson = '';
+  if (data && typeof data === 'object' && Object.keys(data).length > 0) {
+    try {
+      fullJson = JSON.stringify(data, null, 2);
+    } catch {
+      fullJson = rawText || '';
+    }
+  } else if (rawText && rawText.trim()) {
+    fullJson = rawText.trim();
+  }
+
+  let primaryError = '';
+  if (typeof data?.error === 'string' && data.error.trim()) {
+    primaryError = data.error.trim();
+  } else if (data?.error && typeof data.error === 'object') {
+    try {
+      primaryError = JSON.stringify(data.error);
+    } catch {
+      primaryError = String(data.error);
+    }
+  } else if (Array.isArray(data?.errors) && data.errors.length > 0) {
+    primaryError = data.errors
+      .map((e: any) => (typeof e === 'string' ? e : JSON.stringify(e)))
+      .join('; ');
+  } else if (typeof data?.detail === 'string' && data.detail.trim()) {
+    primaryError = data.detail.trim();
+  } else if (fullJson) {
+    primaryError = fullJson;
+  } else {
+    primaryError = `HTTP ${httpStatus}`;
+  }
+
+  return {
+    summary: primaryError,
+    fullJson: fullJson || JSON.stringify({ ok: false, status: httpStatus, error: primaryError })
+  };
 }
 
 /**
  * Sends a notification trigger to POST /api/notify on the server.
- * Note: The server ignores any client text and builds fixed text itself.
- * Always logs the result in the local last-5 send history for Notification Doctor.
+ * - Automatically retries up to 2 times with a 3-second delay if the server returns 502, 503, or 504 (Render cold start).
+ * - Preserves and logs the full JSON error detail returned by the server for Notification Doctor.
  */
 export async function sendOneSignalNotifyRequest(
   params: TriggerNotifyParams
@@ -636,61 +694,104 @@ export async function sendOneSignalNotifyRequest(
       ...(params.callType ? { callType: params.callType } : {})
     };
 
-    const resp = await fetch(buildApiUrl('/api/notify'), {
-      method: 'POST',
-      headers,
-      keepalive: true,
-      body: JSON.stringify(payload)
-    });
+    let resp: Response | null = null;
+    let rawText = '';
+    let data: any = {};
+    let attempt = 0;
 
-    const data = await resp.json().catch(() => ({}));
-    const ok = Boolean(resp.ok && data?.ok !== false && !data?.error);
-    const errorMsg = ok
-      ? undefined
-      : String(
-          data?.error ||
-            (Array.isArray(data?.errors) ? data.errors.join('; ') : '') ||
-            `Server returned HTTP ${resp.status}`
+    while (attempt <= MAX_NOTIFY_RETRIES) {
+      attempt += 1;
+      resp = await fetch(buildApiUrl('/api/notify'), {
+        method: 'POST',
+        headers,
+        keepalive: true,
+        body: JSON.stringify(payload)
+      });
+
+      rawText = await resp.text().catch(() => '');
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = rawText ? { rawBody: rawText } : {};
+      }
+
+      if (TRANSIENT_WAKEUP_STATUS_CODES.has(resp.status) && attempt <= MAX_NOTIFY_RETRIES) {
+        console.warn(
+          `[WaveLink OneSignal] POST /api/notify returned HTTP ${resp.status} (attempt ${attempt}/${
+            MAX_NOTIFY_RETRIES + 1
+          }). Retrying in ${NOTIFY_RETRY_DELAY_MS / 1000}s...`
         );
-    const detail = ok
-      ? data?.id
-        ? `OneSignal ID: ${data.id}`
-        : 'Accepted by OneSignal'
-      : data?.detail || undefined;
+        await sleepMs(NOTIFY_RETRY_DELAY_MS);
+        continue;
+      }
+      break;
+    }
+
+    const finalStatus = resp ? resp.status : 0;
+    const effectiveStatus =
+      typeof data?.status === 'number' && data.status > 0 ? data.status : finalStatus;
+    const ok = Boolean(resp && resp.ok && data?.ok !== false && !data?.error);
+
+    let errorMsg: string | undefined;
+    let detail: string | undefined;
+    let rawResponse: string | undefined;
+
+    if (ok) {
+      detail = data?.id ? `OneSignal ID: ${data.id}` : 'Accepted by OneSignal';
+      try {
+        rawResponse = JSON.stringify(data);
+      } catch {
+        rawResponse = rawText;
+      }
+    } else {
+      const formatted = formatFullErrorDetail(data, rawText, effectiveStatus);
+      errorMsg = formatted.summary;
+      detail = formatted.fullJson;
+      rawResponse = formatted.fullJson;
+    }
 
     recordSendResult({
       type: params.type,
       recipientUid,
       conversationId: params.conversationId,
       ok,
-      httpStatus: resp.status,
+      httpStatus: effectiveStatus,
       oneSignalId: typeof data?.id === 'string' ? data.id : undefined,
       error: errorMsg,
-      detail
+      detail,
+      rawResponse,
+      attempts: attempt
     });
 
     return {
       ok,
-      httpStatus: resp.status,
+      httpStatus: effectiveStatus,
       oneSignalId: typeof data?.id === 'string' ? data.id : undefined,
       recipients: typeof data?.recipients === 'number' ? data.recipients : undefined,
       error: errorMsg,
-      detail
+      detail,
+      rawResponse,
+      attempts: attempt
     };
   } catch (err: any) {
     const errMsg = err?.message || String(err) || 'Network error calling /api/notify';
+    const rawErrorJson = JSON.stringify({ ok: false, status: 0, error: errMsg }, null, 2);
     recordSendResult({
       type: params.type,
       recipientUid,
       conversationId: params.conversationId,
       ok: false,
       httpStatus: 0,
-      error: errMsg
+      error: errMsg,
+      detail: rawErrorJson,
+      rawResponse: rawErrorJson
     });
     return {
       ok: false,
       httpStatus: 0,
-      error: errMsg
+      error: errMsg,
+      detail: rawErrorJson,
+      rawResponse: rawErrorJson
     };
   }
 }
