@@ -168,3 +168,40 @@ export function resolveMediaDisplayUrl(
 
   return trimmed;
 }
+
+/** Alias for resolveMediaDisplayUrl */
+export const resolveMediaUrl = resolveMediaDisplayUrl;
+
+/**
+ * Derives a lightweight static poster image URL from a video URL or Post-like object.
+ * Prefers explicit `thumbnailUrl` / `thumbUrl` when present, then derives a static poster
+ * for Cloudinary video uploads. Returns empty string when no poster can be derived.
+ */
+export function deriveVideoPosterUrl(
+  input?:
+    | string
+    | {
+        thumbnailUrl?: string | null;
+        thumbUrl?: string | null;
+        videoUrl?: string | null;
+        mediaUrl?: string | null;
+      }
+    | null
+): string {
+  if (!input) return '';
+  if (typeof input === 'object') {
+    const explicitThumb = resolveMediaDisplayUrl(input.thumbnailUrl || input.thumbUrl);
+    if (explicitThumb) return explicitThumb;
+    const videoSrc = input.videoUrl || input.mediaUrl;
+    return videoSrc ? deriveVideoPosterUrl(videoSrc) : '';
+  }
+  const resolved = resolveMediaDisplayUrl(input);
+  if (!resolved) return '';
+  if (resolved.includes('res.cloudinary.com') && resolved.includes('/video/upload/')) {
+    return resolved
+      .replace('/video/upload/', '/video/upload/so_0,f_jpg,q_auto,w_480/')
+      .replace(/\.(mp4|mov|webm|m3u8)(\?.*)?$/i, '.jpg');
+  }
+  return '';
+}
+

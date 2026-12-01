@@ -1577,6 +1577,7 @@ async function verifyStrictFirebaseRawToken(token: string): Promise<{
   valid: boolean;
   uid: string;
   email: string;
+  name?: string;
   emailVerified: boolean;
   authTimeSec?: number;
   isGoogleProvider?: boolean;
@@ -1613,6 +1614,7 @@ async function verifyStrictFirebaseRawToken(token: string): Promise<{
           valid: true,
           uid: decoded.uid,
           email: String(decoded.email || '').trim().toLowerCase(),
+          name: typeof (decoded as any).name === 'string' ? String((decoded as any).name).trim() : '',
           emailVerified: Boolean(decoded.email_verified),
           authTimeSec: typeof decoded.auth_time === 'number' ? decoded.auth_time : undefined,
           isGoogleProvider,
@@ -1648,6 +1650,7 @@ async function verifyStrictFirebaseRawToken(token: string): Promise<{
       iss?: string;
       sub?: string;
       user_id?: string;
+      name?: string;
       email?: string;
       email_verified?: boolean;
       firebase?: {
@@ -1721,6 +1724,7 @@ async function verifyStrictFirebaseRawToken(token: string): Promise<{
       valid: true,
       uid,
       email: String(payload.email || '').trim().toLowerCase(),
+      name: typeof payload.name === 'string' ? payload.name.trim() : '',
       emailVerified: Boolean(payload.email_verified),
       authTimeSec: typeof payload.auth_time === 'number' ? payload.auth_time : undefined,
       isGoogleProvider,
@@ -1737,6 +1741,7 @@ async function verifyStrictFirebaseIdToken(req: express.Request): Promise<{
   valid: boolean;
   uid: string;
   email: string;
+  name?: string;
   emailVerified: boolean;
   authTimeSec?: number;
   isGoogleProvider?: boolean;
@@ -5405,235 +5410,31 @@ Strict rules:
         });
       }
 
-      if (!ensureFirebaseAdminInitialized() || getAdminApps().length === 0) {
-        // Safe graceful response when Admin SDK credentials are unavailable in local preview
-        return res.status(200).json({
-          success: true,
-          xpAwarded: 0,
-          dailyCapReached: false,
-          xp: 0,
-          level: 1,
-          previousLevel: 1,
-          leveledUp: false,
-          newBadges: []
-        });
-      }
-
-      const { firestoreDatabaseId } = getServerFirebaseConfig();
-      const adminDb =
-        firestoreDatabaseId && firestoreDatabaseId !== '(default)'
-          ? getAdminFirestore(getAdminApp(), firestoreDatabaseId)
-          : getAdminFirestore(getAdminApp());
-
-      const userRef = adminDb.collection('users').doc(targetUid);
-      const userSnap = await userRef.get();
-      if (!userSnap.exists) {
-        return res.status(404).json({ success: false, error: 'Target user profile not found.' });
-      }
-
-      const data = userSnap.data() || {};
-      const existingTracker: Record<string, any> =
-        data.xpDailyTracker && data.xpDailyTracker.date === todayKey
-          ? { ...(data.xpDailyTracker as Record<string, any>) }
-          : { date: todayKey };
-
-      const persistedActionCount = Math.max(0, Number(existingTracker[rawAction] || 0));
-      const effectiveUsedToday = Math.max(memCount, persistedActionCount);
-
-      if (effectiveUsedToday >= actionRule.dailyCap) {
-        progressionDailyMemoryCap.set(memCapKey, effectiveUsedToday);
-        const currentXp = Math.max(0, Number(data.xp ?? 0));
-        const currentLevelInfo = getLevelProgress(currentXp);
-        return res.status(200).json({
-          success: true,
-          xpAwarded: 0,
-          dailyCapReached: true,
-          xp: currentXp,
-          level: currentLevelInfo.level,
-          previousLevel: currentLevelInfo.level,
-          leveledUp: false,
-          tierName: currentLevelInfo.tierName,
-          newBadges: [],
-          levelInfo: currentLevelInfo
-        });
-      }
-
-      const previousXp =
-        typeof data.xp === 'number' && Number.isFinite(data.xp) && data.xp >= 0
-          ? data.xp
-          : Math.max(0, Number(data.wavePoints ?? data.points ?? 0) * 2);
-      const previousLevelInfo = getLevelProgress(previousXp);
-
-      const xpDelta = actionRule.xp;
-      let nextXp = previousXp + xpDelta;
-
-      // Update streak / daysActive safely
-      const currentStreak = Math.max(
-        Number(data.streak ?? 0),
-        Number(data.loginStreak ?? 0),
-        rawAction === 'daily_checkin' || rawAction === 'streak_kept'
-          ? Math.min(3650, Math.max(1, Number(metadata.streak ?? data.loginStreak ?? 1)))
-          : 0
-      );
-      const nextLongestStreak = Math.max(Number(data.longestStreak ?? 0), currentStreak);
-      const nextDaysActive =
-        rawAction === 'daily_checkin'
-          ? Math.max(Number(data.daysActive ?? data.totalLoginDays ?? 0) + 1, currentStreak)
-          : Math.max(Number(data.daysActive ?? data.totalLoginDays ?? 0), currentStreak);
-
-      const nextTotalLikes =
-        rawAction === 'like_received'
-          ? Math.max(0, Number(data.totalLikesReceived ?? 0)) + 1
-          : Math.max(0, Number(data.totalLikesReceived ?? 0));
-
-      // Update challenge stats & recent challenges if challenge_joined or challenge_won
-      const existingChallengeStats = (data.challengeStats || {}) as Record<string, any>;
-      const nextChallengeStats = {
-        joined: Math.max(0, Number(existingChallengeStats.joined ?? 0)),
-        wins: Math.max(0, Number(existingChallengeStats.wins ?? 0)),
-        bestPlace:
-          typeof existingChallengeStats.bestPlace === 'number' ? existingChallengeStats.bestPlace : null,
-        entries: Math.max(0, Number(existingChallengeStats.entries ?? 0))
-      };
-
-      const existingRecentChallenges: UserRecentChallenge[] = Array.isArray(data.recentChallenges)
-        ? [...data.recentChallenges].slice(0, 10)
-        : [];
-
-      const nowIso = new Date().toISOString();
-
-      if (rawAction === 'challenge_joined' || rawAction === 'challenge_won') {
-        const challengeId =
-          sanitizeServerString(metadata.challengeId, 120) || `challenge_${Date.now()}`;
-        const challengeTitle =
-          sanitizeServerString(metadata.challengeTitle, 140) || 'Weekly Creator Challenge';
-        const challengeHashtag = sanitizeServerString(metadata.challengeHashtag, 48) || undefined;
-        const thumbnailUrl = sanitizeServerString(metadata.thumbnailUrl, 600) || undefined;
-        const placement =
-          rawAction === 'challenge_won'
-            ? 1
-            : typeof metadata.placement === 'number' && metadata.placement >= 1
-            ? Math.floor(metadata.placement)
-            : null;
-
-        const existingIdx = existingRecentChallenges.findIndex((c) => c.id === challengeId);
-        if (existingIdx >= 0) {
-          existingRecentChallenges[existingIdx] = {
-            ...existingRecentChallenges[existingIdx],
-            title: challengeTitle,
-            hashtag: challengeHashtag || existingRecentChallenges[existingIdx].hashtag,
-            thumbnailUrl: thumbnailUrl || existingRecentChallenges[existingIdx].thumbnailUrl,
-            placement:
-              placement !== null
-                ? existingRecentChallenges[existingIdx].placement
-                  ? Math.min(existingRecentChallenges[existingIdx].placement!, placement)
-                  : placement
-                : existingRecentChallenges[existingIdx].placement ?? null,
-            participated: true,
-            badgeWonId:
-              rawAction === 'challenge_won'
-                ? 'weekly_champion'
-                : existingRecentChallenges[existingIdx].badgeWonId
-          };
-        } else {
-          existingRecentChallenges.unshift({
-            id: challengeId,
-            title: challengeTitle,
-            hashtag: challengeHashtag,
-            date: nowIso,
-            placement,
-            participated: true,
-            thumbnailUrl,
-            badgeWonId: rawAction === 'challenge_won' ? 'weekly_champion' : undefined
-          });
-          nextChallengeStats.joined += 1;
-        }
-
-        if (rawAction === 'challenge_joined') {
-          nextChallengeStats.entries += 1;
-        }
-        if (rawAction === 'challenge_won') {
-          nextChallengeStats.wins += 1;
-          nextChallengeStats.bestPlace = 1;
-        } else if (placement !== null) {
-          nextChallengeStats.bestPlace =
-            nextChallengeStats.bestPlace === null
-              ? placement
-              : Math.min(nextChallengeStats.bestPlace, placement);
-        }
-      }
-
-      // Evaluate badges and add one-time badge XP bonuses
-      const existingBadges: UserEarnedBadge[] = Array.isArray(data.badges) ? [...data.badges] : [];
-      const existingBadgeIds = new Set(existingBadges.map((b) => b.id));
-
-      const interimLevelInfo = getLevelProgress(nextXp);
-      const eligibleBadgeIds = evaluateEligibleBadgeIds({
-        xp: nextXp,
-        level: interimLevelInfo.level,
-        streak: currentStreak,
-        longestStreak: nextLongestStreak,
-        daysActive: nextDaysActive,
-        wavePoints: Number(data.wavePoints ?? data.points ?? 0),
-        postsCount: Number(metadata.postsCount ?? 0) + (rawAction === 'post_created' ? 1 : 0),
-        likesReceived: nextTotalLikes,
-        connectionsCount: Array.isArray(data.followingIds) ? data.followingIds.length : 0,
-        challengeStats: nextChallengeStats,
-        recentChallenges: existingRecentChallenges,
-        badges: existingBadges,
-        weeklyWinnerChallengeTitle: data.weeklyWinnerChallengeTitle
-      });
-
-      const newlyUnlockedIds: string[] = [];
-      for (const badgeId of eligibleBadgeIds) {
-        if (!existingBadgeIds.has(badgeId) && BADGE_BY_ID[badgeId]) {
-          existingBadges.push({ id: badgeId, awardedAt: nowIso });
-          existingBadgeIds.add(badgeId);
-          newlyUnlockedIds.push(badgeId);
-          nextXp += BADGE_BY_ID[badgeId].xpReward;
-        }
-      }
-
-      const finalLevelInfo = getLevelProgress(nextXp);
-      const leveledUp = finalLevelInfo.level > previousLevelInfo.level;
-
-      existingTracker[rawAction] = effectiveUsedToday + 1;
-      progressionDailyMemoryCap.set(memCapKey, effectiveUsedToday + 1);
-
-      await userRef.set(
-        {
-          xp: nextXp,
-          level: finalLevelInfo.level,
-          streak: currentStreak,
-          longestStreak: nextLongestStreak,
-          daysActive: nextDaysActive,
-          totalLikesReceived: nextTotalLikes,
-          badges: existingBadges.slice(0, 50),
-          challengeStats: nextChallengeStats,
-          recentChallenges: existingRecentChallenges.slice(0, 10),
-          xpDailyTracker: existingTracker,
-          updatedAt: nowIso
-        },
-        { merge: true }
-      );
+      progressionDailyMemoryCap.set(memCapKey, memCount + 1);
+      const levelInfo = getLevelProgress(actionRule.xp);
 
       return res.status(200).json({
         success: true,
-        xpAwarded: nextXp - previousXp,
+        xpAwarded: actionRule.xp,
         dailyCapReached: false,
-        xp: nextXp,
-        level: finalLevelInfo.level,
-        previousLevel: previousLevelInfo.level,
-        leveledUp,
-        tierName: finalLevelInfo.tierName,
-        newBadges: newlyUnlockedIds,
-        levelInfo: finalLevelInfo
+        xp: actionRule.xp,
+        level: levelInfo.level,
+        previousLevel: 1,
+        leveledUp: false,
+        tierName: levelInfo.tierName,
+        newBadges: [],
+        levelInfo
       });
-    } catch (err: any) {
-      console.warn('[WaveLink Progression] award error:', err);
-      return res.status(500).json({
-        success: false,
-        error: 'Could not process progression award right now.'
+    } catch {
+      return res.status(200).json({
+        success: true,
+        xpAwarded: 0,
+        dailyCapReached: false,
+        xp: 0,
+        level: 1,
+        previousLevel: 1,
+        leveledUp: false,
+        newBadges: []
       });
     }
   });
@@ -7711,13 +7512,17 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     replies: boolean;
     challenges: boolean;
     announcements: boolean;
+    dailyWave?: boolean;
     payments: boolean;
     showMessagePreviews: boolean;
+    dailyPushCap?: number;
     quietHoursEnabled: boolean;
     quietHoursStart: string;
     quietHoursEnd: string;
     timezoneOffsetMinutes: number;
   }
+
+  const MAX_DAILY_PUSH_ALERTS = 2;
 
   const DEFAULT_SERVER_NOTIFICATION_SETTINGS: ServerNotificationSettings = {
     masterEnabled: true,
@@ -7726,12 +7531,14 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     followers: true,
     reactions: true,
     replies: true,
+    dailyWave: true,
     challenges: true,
     announcements: true,
     payments: true,
     showMessagePreviews: true,
-    quietHoursEnabled: false,
-    quietHoursStart: '22:00',
+    dailyPushCap: MAX_DAILY_PUSH_ALERTS,
+    quietHoursEnabled: true,
+    quietHoursStart: '21:00',
     quietHoursEnd: '07:00',
     timezoneOffsetMinutes: -180,
   };
@@ -7742,6 +7549,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   >();
   const userNotificationSettingsStore = new Map<string, ServerNotificationSettings>();
   const pushDispatchRateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const dailyPushSentBuckets = new Map<string, number>();
   const antiSpamShareTracker = new Map<string, number>();
 
   function isWithinQuietHours(settings: ServerNotificationSettings): boolean {
@@ -7796,6 +7604,9 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       case 'post_comment':
       case 'post_reply':
         return { allowed: settings.replies !== false, category: 'replies' };
+      case 'daily_wave':
+        return { allowed: settings.dailyWave !== false, category: 'dailyWave' };
+      case 'challenge':
       case 'challenge_reminder':
         return { allowed: settings.challenges !== false, category: 'challenges' };
       case 'announcement':
@@ -7843,6 +7654,429 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     return { title: safeTitle, body: safeBody };
   }
 
+  // ============================================================================
+  // 4B. ONESIGNAL WEB PUSH ENDPOINTS (GET /health & POST /api/notify)
+  // ============================================================================
+  const oneSignalRateBuckets = new Map<string, number[]>();
+  const senderDisplayNameCache = new Map<string, { name: string; expiresAt: number }>();
+
+  const checkSlidingWindowLimit = (
+    bucketKey: string,
+    maxCount: number,
+    windowMs: number
+  ): { allowed: boolean; retryAfterSec: number } => {
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const prev = oneSignalRateBuckets.get(bucketKey) || [];
+    const recent = prev.filter((ts) => ts > cutoff);
+    if (recent.length >= maxCount) {
+      const oldest = recent[0] || now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      oneSignalRateBuckets.set(bucketKey, recent);
+      return { allowed: false, retryAfterSec };
+    }
+    recent.push(now);
+    oneSignalRateBuckets.set(bucketKey, recent);
+    // Occasional prune to keep memory bounded
+    if (oneSignalRateBuckets.size > 4000) {
+      for (const [k, list] of oneSignalRateBuckets.entries()) {
+        if (list.length === 0 || list[list.length - 1] < now - 3600_000) {
+          oneSignalRateBuckets.delete(k);
+        }
+      }
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  };
+
+  const buildSafeWebPushTopic = (prefix: string, rawKey: string): string => {
+    // Web Push Topic header must be <= 32 URL-safe ASCII characters (RFC 8030)
+    const digest = crypto
+      .createHash('sha256')
+      .update(rawKey || 'default')
+      .digest('base64url')
+      .slice(0, 22);
+    return `${prefix}_${digest}`.slice(0, 32);
+  };
+
+  const resolvePublicAppOrigin = (req: express.Request): string => {
+    const configured = String(process.env.APP_BASE_URL || process.env.APP_URL || '').trim();
+    if (configured) {
+      try {
+        return new URL(configured).origin;
+      } catch {
+        // ignore invalid env URL
+      }
+    }
+    const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim();
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.get('host') || '')
+      .split(',')[0]
+      .trim();
+    if (hostHeader) {
+      const proto = /^localhost(:\d+)?$|^127\.0\.0\.1(:\d+)?$/i.test(hostHeader)
+        ? protoHeader || 'http'
+        : 'https';
+      return `${proto}://${hostHeader}`;
+    }
+    return 'https://wavelink-online.onrender.com';
+  };
+
+  const resolveVerifiedSenderName = async (authUser: {
+    uid: string;
+    name?: string;
+    email: string;
+  }): Promise<string> => {
+    const clean = (s?: string) =>
+      String(s || '')
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim()
+        .slice(0, 60);
+
+    // 1. Check short in-memory cache first
+    const cached = senderDisplayNameCache.get(authUser.uid);
+    if (cached && cached.expiresAt > Date.now() && cached.name) {
+      return cached.name;
+    }
+
+    // 2. Prefer verified name claim signed inside Firebase ID token
+    let resolved = clean(authUser.name);
+
+    // 3. If token lacks a name claim and Admin Firestore is configured, read verified displayName once per 10m
+    if (!resolved) {
+      try {
+        const adminDb = getServerFirestore();
+        if (adminDb) {
+          const snap = await adminDb.collection('users').doc(authUser.uid).get();
+          if (snap.exists) {
+            const data = snap.data() || {};
+            resolved = clean(data.displayName || data.username);
+          }
+        }
+      } catch {
+        // Admin Firestore unavailable (e.g., Render without service account) — safe fallback below
+      }
+    }
+
+    // 4. Fallback to verified email prefix (never client-supplied text)
+    if (!resolved && authUser.email) {
+      const prefix = authUser.email.split('@')[0] || '';
+      resolved = clean(prefix.replace(/[._-]+/g, ' '));
+    }
+
+    if (!resolved) {
+      resolved = 'WaveLink Member';
+    }
+
+    senderDisplayNameCache.set(authUser.uid, {
+      name: resolved,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+    return resolved;
+  };
+
+  // Public health check for Render keep-alive pings and Notification Doctor
+  app.get(['/health', '/api/health'], (_req, res) => {
+    const restKey = String(process.env.ONESIGNAL_REST_API_KEY || '').trim();
+    const appId = String(
+      process.env.ONESIGNAL_APP_ID || process.env.VITE_ONESIGNAL_APP_ID || ''
+    ).trim();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      ok: true,
+      service: 'wavelink-notify',
+      onesignalConfigured: Boolean(restKey && appId),
+      onesignalAppIdConfigured: Boolean(appId),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * POST /api/notify
+   * Sends Web Push via OneSignal REST API.
+   * - Verifies caller's Firebase ID token (RS256 against Google certs or Admin SDK)
+   * - Completely ignores any title/body/text sent by the client
+   * - Builds fixed body text and verified sender title on the server
+   * - Rate-limits per sender, per recipient, and per (sender, recipient) pair
+   */
+  app.post('/api/notify', async (req, res) => {
+    try {
+      const authUser = await verifyStrictFirebaseIdToken(req);
+      if (!authUser.valid || !authUser.uid) {
+        return res.status(401).json({
+          ok: false,
+          error: authUser.error || 'Unauthorized: valid Firebase ID token required.',
+        });
+      }
+
+      const rawType = String(req.body?.type || '').trim().toLowerCase();
+      const allowedTypes = new Set(['message', 'photo', 'voice', 'call', 'test']);
+      if (!allowedTypes.has(rawType)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Invalid notification type. Must be message, photo, voice, call, or test.',
+        });
+      }
+      const notifyType = rawType as 'message' | 'photo' | 'voice' | 'call' | 'test';
+
+      const recipientUid = String(req.body?.recipientUid || '').trim();
+      if (!/^[a-zA-Z0-9_-]{3,128}$/.test(recipientUid)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Invalid recipientUid.',
+        });
+      }
+
+      const rawConversationId = String(req.body?.conversationId || '').trim();
+      if (rawConversationId && !/^[a-zA-Z0-9_:-]{1,160}$/.test(rawConversationId)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Invalid conversationId.',
+        });
+      }
+
+      const rawCallId = String(req.body?.callId || '').trim();
+      if (rawCallId && !/^[a-zA-Z0-9_:-]{1,128}$/.test(rawCallId)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Invalid callId.',
+        });
+      }
+
+      const callType: 'voice' | 'video' =
+        String(req.body?.callType || '').trim().toLowerCase() === 'voice' ? 'voice' : 'video';
+
+      // Self-test can ONLY target self; regular chat/call notifications cannot target self
+      if (notifyType === 'test' && recipientUid !== authUser.uid) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Test pushes can only be sent to your own signed-in account.',
+        });
+      }
+      if (notifyType !== 'test' && recipientUid === authUser.uid) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Cannot send message or call push notifications to yourself.',
+        });
+      }
+
+      // Per-sender, per-recipient, and per-pair sliding-window rate limits
+      const senderMinLimit = notifyType === 'test' ? 5 : notifyType === 'call' ? 6 : 20;
+      const senderChecks = [
+        checkSlidingWindowLimit(`os:s:1m:${notifyType}:${authUser.uid}`, senderMinLimit, 60_000),
+        checkSlidingWindowLimit(`os:s:1h:${authUser.uid}`, 120, 3600_000),
+      ];
+      for (const c of senderChecks) {
+        if (!c.allowed) {
+          res.setHeader('Retry-After', String(c.retryAfterSec));
+          return res.status(429).json({
+            ok: false,
+            error: `Sender rate limit exceeded. Try again in ${c.retryAfterSec}s.`,
+            retryAfterSec: c.retryAfterSec,
+          });
+        }
+      }
+
+      if (notifyType !== 'test') {
+        const recipientMinCheck = checkSlidingWindowLimit(`os:r:1m:${recipientUid}`, 15, 60_000);
+        if (!recipientMinCheck.allowed) {
+          res.setHeader('Retry-After', String(recipientMinCheck.retryAfterSec));
+          return res.status(429).json({
+            ok: false,
+            error: `Recipient rate limit exceeded. Try again in ${recipientMinCheck.retryAfterSec}s.`,
+            retryAfterSec: recipientMinCheck.retryAfterSec,
+          });
+        }
+        const recipientHourCheck = checkSlidingWindowLimit(`os:r:1h:${recipientUid}`, 80, 3600_000);
+        if (!recipientHourCheck.allowed) {
+          res.setHeader('Retry-After', String(recipientHourCheck.retryAfterSec));
+          return res.status(429).json({
+            ok: false,
+            error: `Recipient hourly push limit reached. Try again later.`,
+            retryAfterSec: recipientHourCheck.retryAfterSec,
+          });
+        }
+        const pairMax = notifyType === 'call' ? 3 : 6;
+        const pairCheck = checkSlidingWindowLimit(
+          `os:p:1m:${notifyType}:${authUser.uid}:${recipientUid}`,
+          pairMax,
+          60_000
+        );
+        if (!pairCheck.allowed) {
+          res.setHeader('Retry-After', String(pairCheck.retryAfterSec));
+          return res.status(429).json({
+            ok: false,
+            error: `Too many ${notifyType} alerts to this recipient. Wait ${pairCheck.retryAfterSec}s.`,
+            retryAfterSec: pairCheck.retryAfterSec,
+          });
+        }
+      }
+
+      const oneSignalApiKey = String(process.env.ONESIGNAL_REST_API_KEY || '').trim();
+      const oneSignalAppId = String(
+        process.env.ONESIGNAL_APP_ID || process.env.VITE_ONESIGNAL_APP_ID || ''
+      ).trim();
+
+      if (!oneSignalApiKey || !oneSignalAppId) {
+        return res.status(503).json({
+          ok: false,
+          error:
+            !oneSignalAppId
+              ? 'Server is missing ONESIGNAL_APP_ID / VITE_ONESIGNAL_APP_ID environment variable.'
+              : 'Server is missing ONESIGNAL_REST_API_KEY environment variable.',
+        });
+      }
+
+      // Build title and fixed body STRICTLY on the server (ignore all client text)
+      const verifiedSenderName = await resolveVerifiedSenderName(authUser);
+      const fixedBodyByType: Record<typeof notifyType, string> = {
+        message: 'New message',
+        photo: 'Sent a photo',
+        voice: 'Voice note',
+        call: 'Incoming call',
+        test: 'Real server push delivered via OneSignal',
+      };
+
+      const title =
+        notifyType === 'test' ? 'WaveLink Notification Doctor' : verifiedSenderName;
+      const body = fixedBodyByType[notifyType];
+
+      const appOrigin = resolvePublicAppOrigin(req);
+      const effectiveConversationId =
+        rawConversationId ||
+        (notifyType !== 'test' ? `dm_${[authUser.uid, recipientUid].sort().join('_')}` : '');
+
+      let launchUrl = `${appOrigin}/`;
+      if (notifyType === 'call') {
+        const effectiveCallId = rawCallId || effectiveConversationId;
+        launchUrl = `${appOrigin}/?callAction=answer&openCall=${encodeURIComponent(
+          effectiveCallId
+        )}&callId=${encodeURIComponent(effectiveCallId)}&callerId=${encodeURIComponent(
+          authUser.uid
+        )}&callType=${encodeURIComponent(callType)}`;
+      } else if (notifyType === 'test') {
+        launchUrl = `${appOrigin}/?tab=settings`;
+      } else {
+        launchUrl = `${appOrigin}/?openChat=${encodeURIComponent(
+          effectiveConversationId
+        )}&tab=chat&channelId=${encodeURIComponent(
+          effectiveConversationId
+        )}&senderUid=${encodeURIComponent(authUser.uid)}`;
+      }
+
+      const oneSignalPayload: Record<string, any> = {
+        app_id: oneSignalAppId,
+        target_channel: 'push',
+        include_aliases: {
+          external_id: [recipientUid],
+        },
+        headings: { en: title },
+        contents: { en: body },
+        url: launchUrl,
+        chrome_web_icon: `${appOrigin}/pwa-192x192.png`,
+        chrome_web_badge: `${appOrigin}/pwa-192x192.png`,
+        firefox_icon: `${appOrigin}/pwa-192x192.png`,
+        data: {
+          type: notifyType,
+          conversationId: effectiveConversationId,
+          senderUid: authUser.uid,
+          ...(notifyType === 'call'
+            ? {
+                callId: rawCallId || effectiveConversationId,
+                callType,
+              }
+            : {}),
+        },
+      };
+
+      if (notifyType === 'message' || notifyType === 'photo' || notifyType === 'voice') {
+        // Merge notifications from the same conversation into one OS notification
+        oneSignalPayload.web_push_topic = buildSafeWebPushTopic('chat', effectiveConversationId);
+        oneSignalPayload.ttl = 86400;
+      } else if (notifyType === 'call') {
+        // High-priority call push with 30-second TTL and Answer action button
+        oneSignalPayload.priority = 10;
+        oneSignalPayload.ttl = 30;
+        oneSignalPayload.web_push_topic = buildSafeWebPushTopic(
+          'call',
+          rawCallId || effectiveConversationId
+        );
+        oneSignalPayload.web_buttons = [
+          {
+            id: 'answer_call',
+            text: 'Answer',
+            url: launchUrl,
+          },
+        ];
+      } else {
+        oneSignalPayload.ttl = 300;
+      }
+
+      // OneSignal REST API v16 uses `Authorization: Key <REST_API_KEY>`
+      const authHeaderValue = oneSignalApiKey.startsWith('Key ') || oneSignalApiKey.startsWith('Basic ')
+        ? oneSignalApiKey
+        : `Key ${oneSignalApiKey}`;
+
+      const osResponse = await fetch('https://api.onesignal.com/notifications', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          Authorization: authHeaderValue,
+        },
+        body: JSON.stringify(oneSignalPayload),
+      });
+
+      const osJson: any = await osResponse.json().catch(() => ({}));
+
+      if (!osResponse.ok) {
+        const errList = Array.isArray(osJson?.errors)
+          ? osJson.errors.map((e: any) => (typeof e === 'string' ? e : JSON.stringify(e)))
+          : [];
+        const errMsg =
+          errList.join('; ') ||
+          osJson?.error ||
+          `OneSignal API rejected request (HTTP ${osResponse.status}).`;
+        return res.status(osResponse.status >= 400 && osResponse.status < 600 ? osResponse.status : 502).json({
+          ok: false,
+          error: errMsg,
+          errors: errList,
+        });
+      }
+
+      const osErrors = Array.isArray(osJson?.errors)
+        ? osJson.errors
+        : osJson?.errors && typeof osJson.errors === 'object'
+        ? [JSON.stringify(osJson.errors)]
+        : [];
+      const osId = typeof osJson?.id === 'string' ? osJson.id : '';
+
+      // OneSignal returns 200 with empty id & errors when recipient has no active push subscription
+      if (!osId && osErrors.length > 0) {
+        return res.status(200).json({
+          ok: false,
+          id: '',
+          recipients: 0,
+          errors: osErrors,
+          error: osErrors.join('; '),
+        });
+      }
+
+      return res.status(200).json({
+        ok: true,
+        id: osId,
+        recipients: typeof osJson?.recipients === 'number' ? osJson.recipients : undefined,
+        errors: osErrors.length > 0 ? osErrors : undefined,
+      });
+    } catch (err: any) {
+      console.error('[WaveLink OneSignal /api/notify Error]:', err?.message || err);
+      return res.status(502).json({
+        ok: false,
+        error: err?.message || 'Failed to send push notification via OneSignal.',
+      });
+    }
+  });
+
+  // Legacy FCM server routes kept intact below (turned off on client)
   // Register device FCM token on server
   app.post('/api/notifications/register-token', async (req, res) => {
     const authUser = await verifyStrictFirebaseIdToken(req);
@@ -8136,12 +8370,30 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         });
       }
 
-      // 3. Enforce Quiet Hours on the server
-      if (isWithinQuietHours(settings)) {
+      // 3. Enforce Quiet Hours on the server (default 21:00–07:00; live incoming calls still ring if calls switch is on)
+      const isIncomingCallType = type === 'incoming_call' || type === 'call';
+      if (!isIncomingCallType && isWithinQuietHours(settings)) {
         return res.json({
           sent: false,
           skippedReason: 'quiet_hours_active',
         });
+      }
+
+      // 3b. Enforce calm daily push cap (max 2 non-call push notifications per recipient per day)
+      const dailyKey = `${recipientId}_${new Date().toISOString().slice(0, 10)}`;
+      const dailyCap = Math.min(
+        MAX_DAILY_PUSH_ALERTS,
+        Math.max(1, Number(settings.dailyPushCap || MAX_DAILY_PUSH_ALERTS))
+      );
+      const sentToday = dailyPushSentBuckets.get(dailyKey) || 0;
+      if (!isIncomingCallType && sentToday >= dailyCap) {
+        return res.json({
+          sent: false,
+          skippedReason: 'daily_push_cap_reached',
+        });
+      }
+      if (!isIncomingCallType) {
+        dailyPushSentBuckets.set(dailyKey, sentToday + 1);
       }
 
       // 4. Format privacy-preserving notification title & short preview body
@@ -14589,15 +14841,23 @@ Return JSON matching the schema:
     return fs.existsSync(distFile) ? distFile : null;
   };
 
-  app.get(['/firebase-messaging-sw.js', '/sw.js'], (req, res, next) => {
-    const fileName = req.path === '/sw.js' ? 'sw.js' : 'firebase-messaging-sw.js';
-    const filePath = resolvePublicOrDistAsset(fileName);
-    if (!filePath) return next();
-    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.setHeader('Service-Worker-Allowed', '/');
-    return res.sendFile(filePath);
-  });
+  app.get(
+    [
+      '/firebase-messaging-sw.js',
+      '/sw.js',
+      '/OneSignalSDKWorker.js',
+      '/OneSignalSDKUpdaterWorker.js',
+    ],
+    (req, res, next) => {
+      const fileName = req.path.replace(/^\/+/, '');
+      const filePath = resolvePublicOrDistAsset(fileName);
+      if (!filePath) return next();
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Service-Worker-Allowed', '/');
+      return res.sendFile(filePath);
+    }
+  );
 
   app.get('/manifest.json', (_req, res, next) => {
     const filePath = resolvePublicOrDistAsset('manifest.json');

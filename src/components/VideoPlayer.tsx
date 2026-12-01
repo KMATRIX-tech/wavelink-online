@@ -18,6 +18,8 @@ import {
   MoreHorizontal
 } from 'lucide-react';
 import { Avatar } from './Avatar';
+import { useAuth } from '../context/AuthContext';
+import { usePostViewTracker } from '../services/viewCountService';
 
 export interface VideoPlayerProps {
   postId: string;
@@ -309,9 +311,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   );
   const [userManuallyStarted, setUserManuallyStarted] = useState<boolean>(false);
 
+  const { currentUser } = useAuth();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const userPausedRef = useRef<boolean>(false);
+
+  usePostViewTracker({
+    post: postId && authorId ? { id: postId, authorId, mediaType: 'video' } : null,
+    viewerUid: currentUser?.uid,
+    elementRef: containerRef,
+    videoRef,
+    isVideo: true,
+    enabled: Boolean(postId && authorId)
+  });
 
   const scheduleControlsFadeOut = useCallback(() => {
     if (controlsFadeTimerRef.current) {

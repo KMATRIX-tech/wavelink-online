@@ -84,6 +84,10 @@ import { ShareSheet } from './ShareSheet';
 import { checkClientSpam, checkWordFilter, formatCompactNumber } from '../utils/safetyFilters';
 import { validateAndModerateText } from '../services/moderationService';
 import { ReportContentModal } from './ReportContentModal';
+import { FeedSkeletonList, EmptyState, ErrorState, emitAppToast } from './ui';
+import { usePullToRefresh } from '../hooks/usePullToRefresh';
+import { saveFeedSnapshot, loadFeedSnapshot } from '../utils/offlineCache';
+import { TodayView } from './TodayView';
 import {
   ThumbsUp,
   Heart,
@@ -148,8 +152,21 @@ import {
   UserPlus,
   UserCheck,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Pin
 } from 'lucide-react';
+import {
+  getEffectivePinnedPostIds,
+  pinPostForOwner,
+  removeDeletedPostFromPinned,
+  unpinPostForOwner
+} from '../services/pinnedPostsService';
+import {
+  canShowPostViewCount,
+  formatViewCount,
+  getPostViewCount,
+  recordQualifiedPostView
+} from '../services/viewCountService';
 import { sendWelinkChatMessage } from '../services/geminiService';
 import { getCachedWelinkResponse, setCachedWelinkResponse } from '../services/welinkCache';
 import { triggerCelebration } from './CelebrationBanner';
@@ -299,6 +316,7 @@ interface FeedViewProps {
   unreadNotificationCount?: number;
   joiningChallenge?: CreatorChallenge | null;
   onClearJoiningChallenge?: () => void;
+  onJoinChallenge?: (challenge: CreatorChallenge) => void;
 }
 
 export const FeedView: React.FC<FeedViewProps> = ({
@@ -314,7 +332,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
   hasUnreadNotifications = false,
   unreadNotificationCount = 0,
   joiningChallenge = null,
-  onClearJoiningChallenge
+  onClearJoiningChallenge,
+  onJoinChallenge
 }) => {
   const {
     currentUser,
@@ -355,11 +374,19 @@ export const FeedView: React.FC<FeedViewProps> = ({
     PAN_AFRICAN_LANGUAGES.find((l) => l.code === (userProfile?.panAfricanLanguage || panAfricanLang)) ||
     PAN_AFRICAN_LANGUAGES[0];
 
+  const [homeTab, setHomeTab] = useState<'feed' | 'today'>('feed');
   const [feedMode, setFeedMode] = useState<'all' | 'local' | 'following' | 'trending' | 'saved'>('all');
   const [selectedCategory, setSelectedCategory] = useState<FeedCategoryId>('All');
   const [feedSearchQuery, setFeedSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const [isCheckInExpanded, setIsCheckInExpanded] = useState(false);
+
+  // Switch back to Feed automatically when entering a challenge or jumping to a hashtag/post
+  useEffect(() => {
+    if (joiningChallenge || initialFilterTag || initialFocusPostId) {
+      setHomeTab('feed');
+    }
+  }, [joiningChallenge, initialFilterTag, initialFocusPostId]);
   const [isSparkPromptExpanded, setIsSparkPromptExpanded] = useState(false);
   const [trendingCreatorPost, setTrendingCreatorPost] = useState<Post | null>(null);
   const [isLoadingTrendingCreator, setIsLoadingTrendingCreator] = useState(true);
@@ -552,6 +579,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [submittingCommentMap, setSubmittingCommentMap] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [toastNotice, setToastNotice] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const [feedLoadError, setFeedLoadError] = useState<{ message: string; isQuota: boolean } | null>(null);
   const toastTimeoutRef = useRef<any>(null);
 
   useEffect(() => {
@@ -885,6 +913,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
   // Single Unified Feed Loader: 12 posts at a time using getDocs (eliminates duplicate grid query & cuts reads in half)
   const loadInitialPosts = async (showRefreshSpinner = false) => {
+    setFeedLoadError(null);
     if (showRefreshSpinner) setIsRefreshing(true);
     else setIsLoading(true);
     try {
@@ -895,12 +924,28 @@ export const FeedView: React.FC<FeedViewProps> = ({
         docs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
       });
       setPosts(docs);
+      saveFeedSnapshot(docs);
       setLastVisibleDoc(snapshot.docs[snapshot.docs.length - 1] || null);
       setHasMorePosts(snapshot.docs.length === 12);
-    } catch (error) {
+    } catch (error: any) {
       console.warn('Feed posts fetch notice:', error);
-      if (isFirestoreQuotaError(error)) {
+      const quota = isFirestoreQuotaError(error);
+      if (quota) {
         notifyQuotaExceeded(error);
+      }
+      // Fallback to cached snapshot when offline or quota hit so screen is never blank
+      const cached = loadFeedSnapshot();
+      if (cached && cached.posts.length > 0) {
+        setPosts((prev) => (prev.length > 0 ? prev : cached.posts));
+      } else {
+        setFeedLoadError({
+          isQuota: quota,
+          message: quota
+            ? 'WaveLink hit its temporary database limit. Wait a moment and tap Retry.'
+            : typeof navigator !== 'undefined' && !navigator.onLine
+            ? 'You are offline and no cached posts are saved yet. Reconnect and tap Retry.'
+            : error?.message || 'Could not load posts right now.',
+        });
       }
     } finally {
       setIsLoading(false);
@@ -945,8 +990,13 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
   };
 
-  // Initial load on mount + deep-link support for shared ?post=ID URLs
+  // Initial load on mount + instant offline snapshot hydration + deep-link support for shared ?post=ID URLs
   useEffect(() => {
+    const cached = loadFeedSnapshot();
+    if (cached && cached.posts.length > 0) {
+      setPosts((prev) => (prev.length > 0 ? prev : cached.posts));
+      setIsLoading(false);
+    }
     loadInitialPosts();
     loadTrendingCreatorPost();
 
@@ -1377,11 +1427,17 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
   };
 
-  // Delete post
+  // Delete post (also removes ID from pinnedPostIds if pinned)
   const handleDeletePost = async (postId: string) => {
     const targetPost = posts.find((p) => p.id === postId);
     try {
       await deleteDoc(doc(db, 'posts', postId));
+      if (currentUser?.uid && (!targetPost || targetPost.authorId === currentUser.uid)) {
+        const nextPinned = await removeDeletedPostFromPinned(currentUser.uid, postId, userProfile);
+        if (nextPinned) {
+          updateUserProfile({ pinnedPostIds: nextPinned }).catch(() => {});
+        }
+      }
       if (isAdmin && targetPost && targetPost.authorId !== currentUser?.uid) {
         await recordAdminAuditLog({
           action: 'delete_post',
@@ -1396,6 +1452,90 @@ export const FeedView: React.FC<FeedViewProps> = ({
       handleFirestoreError(error, OperationType.DELETE, `posts/${postId}`);
     }
   };
+
+  // Pin / Unpin own post (max 3) directly from feed "..." menu
+  const handleTogglePinFromFeed = async (postId: string) => {
+    if (!currentUser?.uid) return;
+    const currentPinned = getEffectivePinnedPostIds(userProfile);
+    const alreadyPinned = currentPinned.includes(postId);
+    try {
+      const res = alreadyPinned
+        ? await unpinPostForOwner(currentUser.uid, postId, currentPinned)
+        : await pinPostForOwner(currentUser.uid, postId, currentPinned);
+      if (!res.ok) {
+        showToast(res.message || 'You can pin up to 3 posts. Unpin one first.', 'error');
+        return;
+      }
+      updateUserProfile({ pinnedPostIds: res.pinnedPostIds }).catch(() => {});
+      showToast(
+        alreadyPinned
+          ? language === 'sw'
+            ? 'Chapisho limeondolewa kwenye vipendwa.'
+            : 'Post unpinned from profile.'
+          : language === 'sw'
+          ? 'Chapisho limebandikwa kwenye wasifu wako!'
+          : 'Pinned to your profile!',
+        'success'
+      );
+    } catch {
+      showToast(language === 'sw' ? 'Imeshindwa kubandika.' : 'Could not update pinned posts.', 'error');
+    }
+  };
+
+  // Qualified view tracking for non-video feed posts (>= 50% visible on screen for >= 1 second)
+  useEffect(() => {
+    if (!currentUser?.uid || posts.length === 0 || typeof IntersectionObserver === 'undefined') return;
+    const timers = new Map<string, number>();
+    const postById = new Map<string, Post>();
+    posts.forEach((p) => postById.set(p.id, p));
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const postId = (entry.target as HTMLElement).dataset.postId;
+          if (!postId) continue;
+          const post = postById.get(postId);
+          if (!post || post.authorId === currentUser.uid) continue;
+          const isVideo = Boolean(
+            post.videoUrl || post.hasVideoChunks || post.mediaType === 'video' || post.type === 'video'
+          );
+          if (isVideo) continue; // Video views are tracked by >= 3s playback in VideoPlayer
+
+          if (
+            entry.isIntersecting &&
+            entry.intersectionRatio >= 0.5 &&
+            document.visibilityState === 'visible'
+          ) {
+            if (!timers.has(postId)) {
+              const t = window.setTimeout(() => {
+                timers.delete(postId);
+                if (document.visibilityState === 'visible') {
+                  recordQualifiedPostView(post, currentUser.uid);
+                }
+              }, 1000);
+              timers.set(postId, t);
+            }
+          } else {
+            const existing = timers.get(postId);
+            if (existing !== undefined) {
+              window.clearTimeout(existing);
+              timers.delete(postId);
+            }
+          }
+        }
+      },
+      { threshold: [0, 0.5, 0.75] }
+    );
+
+    const nodes = document.querySelectorAll<HTMLElement>('article[data-wave-feed-item="true"][data-post-id]');
+    nodes.forEach((n) => observer.observe(n));
+
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+      timers.clear();
+      observer.disconnect();
+    };
+  }, [currentUser?.uid, posts]);
 
   // Handle media selection for inline post creator (checks 90s duration & 100MB limit immediately)
   const handleMediaSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2439,8 +2579,20 @@ export const FeedView: React.FC<FeedViewProps> = ({
     return null;
   };
 
+  const feedPullToRefresh = usePullToRefresh({
+    onRefresh: async () => {
+      onLoadNewPosts?.();
+      await Promise.all([loadInitialPosts(true), loadTrendingCreatorPost()]);
+      emitAppToast(language === 'sw' ? 'Mlisho umesasishwa' : 'Feed refreshed', 'info');
+    },
+    disabled: Boolean(focusedPost || activeAiInfoPost || activeCommentsPost || activeSharePost || lightboxState),
+  });
+
   return (
-    <div className="wavelink-feed-container relative">
+    <div
+      className="wavelink-feed-container relative"
+      {...feedPullToRefresh.bindTouchHandlers}
+    >
       {/* 1. Single-Layer Fixed Vivid Theme Gradient Backdrop (No stacked blur layers) */}
       <div className="wavelink-feed-vivid-bg" aria-hidden="true" />
 
@@ -2459,12 +2611,37 @@ export const FeedView: React.FC<FeedViewProps> = ({
         />
       </div>
 
+      {/* Pull-to-Refresh Indicator (GPU transform/opacity only, respects Lite Mode & reduced motion) */}
+      {(feedPullToRefresh.pullDistance > 8 || feedPullToRefresh.isRefreshing) && (
+        <div
+          className="relative z-20 flex items-center justify-center overflow-hidden transition-transform duration-150"
+          style={{
+            height: `${Math.max(feedPullToRefresh.pullDistance, feedPullToRefresh.isRefreshing ? 44 : 0)}px`,
+          }}
+          aria-live="polite"
+        >
+          <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-sm text-xs font-bold text-[var(--text-secondary)]">
+            <RefreshCw
+              size={14}
+              className={feedPullToRefresh.isRefreshing ? 'animate-spin text-[var(--accent-primary)]' : ''}
+            />
+            <span>
+              {feedPullToRefresh.isRefreshing
+                ? language === 'sw' ? 'Inasasisha…' : 'Refreshing…'
+                : feedPullToRefresh.isReadyToRefresh
+                ? language === 'sw' ? 'Achia kusasisha' : 'Release to refresh'
+                : language === 'sw' ? 'Vuta chini kusasisha' : 'Pull to refresh'}
+            </span>
+          </span>
+        </div>
+      )}
+
       <div className="wavelink-feed-row relative z-10">
         {/* Center Main Feed (Mobile <= 767px: Full Width Single Column; Desktop >= 1024px: Centered max 680px) */}
         <div className="wavelink-feed-column overflow-hidden">
           {/* Floating "New posts" Pill (Tapping scrolls up and loads new posts without auto-inserting while reading) */}
           {hasNewPosts && (
-            <div className="sticky top-3 z-30 flex justify-center pointer-events-none my-1 animate-in fade-in">
+            <div className="sticky top-3 z-30 flex justify-center pointer-events-none my-1 wl-item-enter">
               <button
                 type="button"
                 onClick={() => {
@@ -2473,7 +2650,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   void loadInitialPosts(true);
                   void loadTrendingCreatorPost();
                 }}
-                className="pointer-events-auto min-h-[44px] px-4 py-2 rounded-full bg-[#F43F5E] hover:bg-rose-600 text-white text-xs font-extrabold shadow-lg flex items-center gap-2 ring-2 ring-white/80 dark:ring-slate-900 transition active:scale-95 cursor-pointer"
+                className="pointer-events-auto min-h-[44px] px-4 py-2 rounded-full bg-[#F43F5E] hover:bg-rose-600 text-white text-xs font-extrabold shadow-lg flex items-center gap-2 ring-2 ring-white/80 dark:ring-slate-900 wl-pressable cursor-pointer"
               >
                 <span className="w-2 h-2 rounded-full bg-white animate-ping" />
                 <span>{language === 'sw' ? 'Machapisho mapya ↑' : 'New posts ↑'}</span>
@@ -2481,6 +2658,54 @@ export const FeedView: React.FC<FeedViewProps> = ({
             </div>
           )}
 
+          {/* Home Sub-Tabs: Feed (existing layout untouched) | Today (daily return hub) */}
+          <div
+            role="tablist"
+            aria-label="Home view"
+            className="grid grid-cols-2 gap-1.5 p-1 mb-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-2xs"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={homeTab === 'feed'}
+              onClick={() => setHomeTab('feed')}
+              className={`min-h-[40px] rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                homeTab === 'feed'
+                  ? 'bg-[var(--accent-primary)] text-white shadow-2xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Waves size={16} />
+              <span>{language === 'sw' ? 'Mlisho' : 'Feed'}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={homeTab === 'today'}
+              onClick={() => setHomeTab('today')}
+              className={`min-h-[40px] rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                homeTab === 'today'
+                  ? 'bg-[var(--accent-primary)] text-white shadow-2xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Sparkles size={16} />
+              <span>{language === 'sw' ? 'Leo' : 'Today'}</span>
+            </button>
+          </div>
+
+          {homeTab === 'today' ? (
+            <TodayView
+              onNavigateTab={onNavigateTab}
+              onStartChat={onStartChat}
+              onJoinChallenge={(challenge) => {
+                setHomeTab('feed');
+                onJoinChallenge?.(challenge);
+              }}
+              onSwitchToFeed={() => setHomeTab('feed')}
+            />
+          ) : (
+            <>
           {/* 2. HEADER: Large friendly heading + Glassy rounded search pill + Bell icon with red unread dot */}
           <header className="wavelink-feed-hero-header pt-1 pb-1.5">
             <div className="flex items-center justify-between gap-3 mb-2.5">
@@ -3386,45 +3611,48 @@ export const FeedView: React.FC<FeedViewProps> = ({
             )}
 
             {isLoading && filteredSortedPosts.length === 0 ? (
-              <div className="space-y-6">
-                {[0, 1, 2].map((n) => (
-                  <div
-                    key={n}
-                    className="w-full py-4 border-b border-[var(--border-hairline)] space-y-3 animate-pulse"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-9 h-9 rounded-full bg-[var(--bg-subtle)]" />
-                      <div className="h-3.5 w-32 rounded-full bg-[var(--bg-subtle)]" />
-                    </div>
-                    <div className="w-full h-72 rounded-2xl bg-[var(--bg-subtle)]" />
-                  </div>
-                ))}
-              </div>
+              <FeedSkeletonList count={3} />
+            ) : feedLoadError && filteredSortedPosts.length === 0 ? (
+              <ErrorState
+                isQuotaExceeded={feedLoadError.isQuota}
+                title={language === 'sw' ? 'Imeshindwa kupakia mlisho' : 'Could not load feed'}
+                description={feedLoadError.message}
+                onRetry={() => loadInitialPosts(true)}
+              />
             ) : filteredSortedPosts.length === 0 && !bestTrendingCreatorPost && activeOrFailedVideoJobs.length === 0 ? (
-              <div className="wavelink-glass-post-card text-center py-14 px-6 bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl shadow-xs">
-                <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-[var(--accent-primary)] to-[var(--accent-secondary)] text-white mx-auto flex items-center justify-center mb-4 shadow-md">
-                  <Waves size={32} />
-                </div>
-                <p className="text-base font-extrabold text-[var(--text-primary)] max-w-sm mx-auto mb-5 leading-snug">
-                  {language === "sw"
-                    ? "Hakuna kitu hapa bado, kuwa wa kwanza kuchapisha"
-                    : "Nothing here yet, be the first to post"}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onNavigateTab) {
-                      onNavigateTab("studio");
-                    } else {
-                      fileInputRef.current?.click();
-                    }
-                  }}
-                  className="min-h-[48px] px-7 py-3 rounded-2xl bg-[var(--accent-primary)] hover:opacity-95 text-white font-extrabold text-base shadow-md active:scale-95 transition inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Wand2 size={18} />
-                  <span>{language === "sw" ? "+ Chapisha Sasa" : "+ Create Post"}</span>
-                </button>
-              </div>
+              <EmptyState
+                icon={<Waves size={28} />}
+                title={
+                  feedSearchQuery.trim()
+                    ? `No posts matching "${feedSearchQuery.trim()}"`
+                    : language === 'sw'
+                    ? 'Hakuna machapisho bado'
+                    : 'Nothing here yet'
+                }
+                description={
+                  feedSearchQuery.trim()
+                    ? 'Try a different keyword or clear your search filter.'
+                    : language === 'sw'
+                    ? 'Kuwa wa kwanza kuchapisha wimbi jipya kwenye jamii.'
+                    : 'Be the first to share a moment with the WaveLink community.'
+                }
+                actionLabel={
+                  feedSearchQuery.trim()
+                    ? 'Clear Search'
+                    : language === 'sw'
+                    ? '+ Chapisha Sasa'
+                    : '+ Create Post'
+                }
+                onAction={() => {
+                  if (feedSearchQuery.trim()) {
+                    setFeedSearchQuery('');
+                  } else if (onNavigateTab) {
+                    onNavigateTab('studio');
+                  } else {
+                    fileInputRef.current?.click();
+                  }
+                }}
+              />
             ) : (
               <div className="wavelink-content-first-feed divide-y divide-[var(--border-hairline)]">
                 {(() => {
@@ -3659,6 +3887,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                             >
                               <VideoPlayer
                                 postId={post.id}
+                                authorId={post.authorId}
                                 videoUrl={resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl || '')}
                                 hasVideoChunks={post.hasVideoChunks}
                                 thumbnailUrl={backdropThumbUrl || undefined}
@@ -3937,6 +4166,21 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                 <span className="hidden sm:inline">Tip</span>
                               </button>
                             )}
+
+                            {canShowPostViewCount({
+                              post,
+                              viewerUid: currentUser?.uid,
+                              authorProfile:
+                                cachedAuthor || (post.authorId === currentUser?.uid ? userProfile : null)
+                            }) && (
+                              <span
+                                title="Views"
+                                className="inline-flex items-center gap-1 min-h-[38px] text-xs font-bold text-[var(--text-secondary)] tabular-nums"
+                              >
+                                <Eye size={16} />
+                                <span>{formatViewCount(getPostViewCount(post))}</span>
+                              </span>
+                            )}
                           </div>
 
                           {/* Right Side: Listen (TTS) + Save (Bookmark) */}
@@ -4203,6 +4447,28 @@ export const FeedView: React.FC<FeedViewProps> = ({
                         <span>{language === "sw" ? "Shiriki" : "Share"}</span>
                       </button>
 
+                      {isAuthor && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveGridActionPostId(null);
+                            void handleTogglePinFromFeed(actionPost.id);
+                          }}
+                          className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl hover:bg-[var(--bg-subtle)] flex items-center gap-3 text-sm font-bold text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <Pin size={16} className="text-amber-500" />
+                          <span>
+                            {getEffectivePinnedPostIds(userProfile).includes(actionPost.id)
+                              ? language === 'sw'
+                                ? 'Ondoa kwenye Wasifu'
+                                : 'Unpin from profile'
+                              : language === 'sw'
+                              ? 'Bandika kwenye Wasifu'
+                              : 'Pin to profile'}
+                          </span>
+                        </button>
+                      )}
+
                       {isAuthor && !actionPost.isBoosted && (
                         <button
                           type="button"
@@ -4289,6 +4555,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
           {/* Legal Footer for Privacy, Terms & Refund policies */}
           <LegalFooter className="mt-6" />
+            </>
+          )}
         </div>
 
         {/* Right Sidebar: 3rd Column on Desktop (Trending, Weekly Challenge, Suggested Creators) */}

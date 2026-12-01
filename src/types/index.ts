@@ -197,8 +197,21 @@ export interface UserPrivacySettings {
   showReadReceipts: boolean;
   allowSearchByEmail: boolean;
   showAchievementsAndChallenges?: boolean;
+  showPublicViewCounts?: boolean;
   isTeenAccount?: boolean;
   dataSharingConsent?: boolean;
+  updatedAt?: string;
+}
+
+export interface UserStatsDayBucket {
+  profile?: number;
+  posts?: number;
+}
+
+export interface UserStatsDoc {
+  profileViews?: number;
+  dayCounts?: Record<string, UserStatsDayBucket>;
+  lastUpdatedDay?: string;
   updatedAt?: string;
 }
 
@@ -221,13 +234,15 @@ export interface UserNotificationSettings {
   reactions: boolean;
   replies?: boolean;
   followedPosts?: boolean;
+  dailyWave?: boolean;
   challenges?: boolean;
   announcements: boolean;
   payments?: boolean;
   soundAndVibration?: boolean;
   showMessagePreviews: boolean;
+  dailyPushCap?: number;
   quietHoursEnabled: boolean;
-  quietHoursStart: string; // HH:mm in 24h format, e.g. "22:00"
+  quietHoursStart: string; // HH:mm in 24h format, e.g. "21:00"
   quietHoursEnd: string;   // HH:mm in 24h format, e.g. "07:00"
   timezoneOffsetMinutes?: number;
   updatedAt?: string;
@@ -319,6 +334,7 @@ export interface UserProfile {
   coverPresetId?: ProfileCoverPresetId;
   coverType?: ProfileCoverType;
   pinnedPostId?: string;
+  pinnedPostIds?: string[];
   storyHighlights?: StoryHighlightItem[];
   // Phase 1: Data Saver preference
   dataSaverEnabled?: boolean;
@@ -523,6 +539,8 @@ export interface Post {
   sharedBy?: string[];
   savesCount?: number;
   viewsCount?: number;
+  viewCount?: number;
+  pinnedCommentId?: string | null;
   challengeId?: string;
   challengeHashtag?: string;
   authorHighlightedBadgeId?: string | null;

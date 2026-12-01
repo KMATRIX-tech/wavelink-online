@@ -60,6 +60,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       const root = document.documentElement;
       const sheetOpen =
         root.getAttribute('data-bottom-sheet-open') === 'true' ||
+        root.getAttribute('data-explore-reels-open') === 'true' ||
+        root.getAttribute('data-mobile-chat-convo') === 'true' ||
         Boolean(
           document.querySelector(
             '.wavelink-comments-overlay, .wavelink-share-overlay, .wavelink-chat-theme-overlay'
@@ -131,7 +133,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         'data-bottom-sheet-open',
         'data-keyboard-open',
         'data-input-focused',
-        'data-mobile-chat-convo'
+        'data-mobile-chat-convo',
+        'data-explore-reels-open'
       ]
     });
 
@@ -156,7 +159,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   }, []);
 
   const effectiveUnreadChat = liveUnreadChat;
-  const shouldHideNav = isTypingInChat || isBottomSheetOpen || isHiddenOnScrollDown;
+  const shouldHideNav =
+    activeTab === 'studio' || isTypingInChat || isBottomSheetOpen || isHiddenOnScrollDown;
 
   const navItems: {
     id: ActiveTab;

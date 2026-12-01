@@ -33,6 +33,7 @@ import { Avatar } from './Avatar';
 import { UnifiedPostCard } from './UnifiedPostCard';
 import { ActiveChallengeBanner } from './ActiveChallengeBanner';
 import { WinnersWallView } from './WinnersWallView';
+import { ExploreReelsSkeleton, EmptyState, ErrorState } from './ui';
 import { fetchChallengesCached, getActiveChallengeFromList } from '../services/challengesService';
 import {
   InterestPickerModal,
@@ -2753,40 +2754,38 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
         {/* Main Explore Masonry Grid (2 columns on mobile, 4-5 columns on desktop up to 1400px) */}
         {isLoading && explorePosts.length === 0 ? (
-          <div className="py-16 flex flex-col items-center justify-center gap-3 text-[var(--text-secondary)]">
-            <div className="w-8 h-8 border-3 border-[var(--accent-primary)] border-t-transparent rounded-full animate-spin" />
-            <span className="text-xs font-bold">Loading Explore...</span>
-          </div>
+          <ExploreReelsSkeleton />
+        ) : quotaErrorBanner && visibleExplorePosts.length === 0 ? (
+          <ErrorState
+            isQuotaExceeded={true}
+            description={quotaErrorBanner}
+            onRetry={() => loadInitialExplorePosts(true)}
+          />
         ) : visibleExplorePosts.length === 0 ? (
-          <div className="py-14 px-4 rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-center space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] flex items-center justify-center mx-auto">
-              <VideoIcon size={24} />
-            </div>
-            <h3 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)]">
-              {searchQuery
+          <EmptyState
+            icon={<VideoIcon size={24} />}
+            title={
+              searchQuery
                 ? `No matches found for "${searchQuery}"`
                 : selectedCategory !== 'All'
                 ? `No posts in ${selectedCategory} yet`
-                : 'No Explore posts yet'}
-            </h3>
-            <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto">
-              {searchQuery || selectedCategory !== 'All'
-                ? 'Try clearing your search or switching to All categories.'
-                : 'Upload the first reel or photo to light up Explore.'}
-            </p>
-            {(searchQuery || selectedCategory !== 'All') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  setSelectedCategory('All');
-                }}
-                className="px-4 py-2 rounded-2xl bg-[var(--accent-primary)] text-white text-xs font-extrabold cursor-pointer"
-              >
-                Reset Filters
-              </button>
-            )}
-          </div>
+                : 'No Explore posts yet'
+            }
+            description={
+              searchQuery || selectedCategory !== 'All'
+                ? 'Try clearing your search or switching back to All categories.'
+                : 'Upload the first reel or photo to light up Explore.'
+            }
+            actionLabel={searchQuery || selectedCategory !== 'All' ? 'Reset Filters' : 'Refresh Explore'}
+            onAction={() => {
+              if (searchQuery || selectedCategory !== 'All') {
+                setSearchQuery('');
+                setSelectedCategory('All');
+              } else {
+                void loadInitialExplorePosts(true);
+              }
+            }}
+          />
         ) : (
           <div className="wavelink-explore-masonry">
             {gridExplorePosts.map((post) => {
@@ -2967,9 +2966,18 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
           {/* Full-Screen Vertical Snap Video Pager */}
           {isLoading && reelsQueue.length === 0 ? (
-            <div className="w-full h-full flex flex-col items-center justify-center gap-4 px-6 text-center bg-gradient-to-b from-stone-900 via-stone-950 to-black">
-              <div className="w-12 h-12 rounded-full border-3 border-white/25 border-t-white animate-spin" />
-              <p className="text-sm font-bold text-white/85">Loading Explore videos...</p>
+            <div className="w-full h-full flex flex-col justify-end p-6 pb-20 bg-gradient-to-b from-stone-900 via-stone-950 to-black relative">
+              <div className="absolute inset-0 flex items-center justify-center">
+                <div className="w-12 h-12 rounded-full border-3 border-white/25 border-t-white animate-spin" />
+              </div>
+              <div className="space-y-3 max-w-[70%] relative z-10">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-full bg-white/15 animate-pulse" />
+                  <div className="h-3.5 w-28 rounded-full bg-white/15 animate-pulse" />
+                </div>
+                <div className="h-3 w-52 rounded-full bg-white/10 animate-pulse" />
+                <div className="h-3 w-36 rounded-full bg-white/10 animate-pulse" />
+              </div>
             </div>
           ) : reelsQueue.length === 0 ? (
             <div className="w-full h-full flex flex-col items-center justify-center gap-4 px-6 text-center bg-gradient-to-b from-stone-900 via-stone-950 to-black text-white">

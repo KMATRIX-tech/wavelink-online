@@ -1,10 +1,12 @@
 /* eslint-disable no-undef */
 // Unified WaveLink Progressive Web App + Firebase Cloud Messaging Service Worker
 
-const CACHE_NAME = 'wavelink-pwa-v6';
+const CACHE_NAME = 'wavelink-pwa-v8';
+const FCM_LEGACY_DISABLED = true; // Replaced by OneSignal Web Push (legacy FCM code kept intact but turned off)
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
+  '/offline.html',
   '/manifest.json',
   '/icon.svg',
   '/pwa-192x192.png',
@@ -16,6 +18,7 @@ const ASSETS_TO_CACHE = [
 let fcmMessaging = null;
 let fcmSdkInitialized = false;
 
+if (!FCM_LEGACY_DISABLED) {
 try {
   importScripts('https://www.gstatic.com/firebasejs/11.4.0/firebase-app-compat.js');
   importScripts('https://www.gstatic.com/firebasejs/11.4.0/firebase-messaging-compat.js');
@@ -39,6 +42,7 @@ try {
 } catch (err) {
   // Offline or restricted environment: PWA shell and fallback push still work safely
   fcmSdkInitialized = false;
+}
 }
 
 function sanitizeImageOrIconUrl(rawUrl, fallback) {
@@ -172,6 +176,7 @@ async function showWaveLinkNotification(payload) {
   await self.registration.showNotification(title, options);
 }
 
+if (!FCM_LEGACY_DISABLED) {
 if (fcmSdkInitialized && fcmMessaging) {
   fcmMessaging.onBackgroundMessage((payload) => {
     return showWaveLinkNotification(payload);
@@ -194,6 +199,7 @@ if (fcmSdkInitialized && fcmMessaging) {
     }
     event.waitUntil(showWaveLinkNotification(payload));
   });
+}
 }
 
 // Allow active client pages to dismiss stale call notifications cleanly
@@ -252,7 +258,8 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// PWA install, activate, and offline-resilient fetch caching
+// PWA install, activate, and static-only offline-resilient fetch caching
+// IMPORTANT: Never cache private user data, /api/*, Firestore, Auth, or third-party media.
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -260,7 +267,10 @@ self.addEventListener('install', (event) => {
       .then((cache) => cache.addAll(ASSETS_TO_CACHE))
       .catch(() => {})
   );
-  self.skipWaiting();
+  // Wait for user-approved refresh (PWAUpdateBanner posts SKIP_WAITING) when replacing an existing SW
+  if (!self.registration.active) {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -280,39 +290,66 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
+  // Strictly ignore cross-origin, API, Auth, Firestore, FCM, Cloudinary, and SW script requests
   if (
+    url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
+    url.pathname === '/health' ||
     url.pathname === '/firebase-messaging-sw.js' ||
     url.pathname === '/sw.js' ||
-    url.hostname.includes('firestore.googleapis.com') ||
-    url.hostname.includes('identitytoolkit.googleapis.com') ||
-    url.hostname.includes('fcmregistrations.googleapis.com') ||
+    url.pathname === '/OneSignalSDKWorker.js' ||
+    url.pathname === '/OneSignalSDKUpdaterWorker.js' ||
+    url.pathname.startsWith('/push/onesignal/') ||
+    url.hostname.includes('onesignal.com') ||
+    url.hostname.includes('googleapis.com') ||
+    url.hostname.includes('firebase') ||
     url.hostname.includes('cloudinary.com')
   ) {
     return;
   }
 
+  // Navigation requests: network-first, fallback to cached app shell, then /offline.html
   if (event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          if (response && response.ok) {
+          if (response && response.ok && url.pathname === '/') {
             const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone)).catch(() => {});
           }
           return response;
         })
-        .catch(() => caches.match('/index.html'))
+        .catch(async () => {
+          const cachedShell = await caches.match('/index.html');
+          if (cachedShell) return cachedShell;
+          const offlinePage = await caches.match('/offline.html');
+          return offlinePage || new Response('Offline', { status: 503 });
+        })
     );
     return;
   }
+
+  // Static build assets (/assets/*, icons, manifest, fonts): cache-first with safe static fill
+  const isStaticAsset =
+    url.pathname.startsWith('/assets/') ||
+    /\.(?:js|css|svg|png|ico|woff2?|json)$/i.test(url.pathname);
+
+  if (!isStaticAsset) return;
 
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {
         return cachedResponse;
       }
-      return fetch(event.request).catch(() => undefined);
+      return fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+          }
+          return networkResponse;
+        })
+        .catch(() => new Response('', { status: 504 }));
     })
   );
 });

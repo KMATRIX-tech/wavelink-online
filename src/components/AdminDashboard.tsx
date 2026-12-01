@@ -12,8 +12,10 @@ import {
   batchCacheUserProfiles,
   CLOUDINARY_CLOUD_NAME,
   CLOUDINARY_UPLOAD_PRESET,
-  CLOUDINARY_IMAGE_UPLOAD_URL
+  CLOUDINARY_IMAGE_UPLOAD_URL,
+  isFirestoreQuotaError
 } from '../firebase';
+import { AdminPanelSkeleton, ErrorState } from './ui';
 import {
   fetchIceServersForCall,
   hasRelayIceServer,
@@ -1004,10 +1006,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
 
   const [isLoadingDashboardData, setIsLoadingDashboardData] = useState(false);
   const [isRefreshingDashboard, setIsRefreshingDashboard] = useState(false);
+  const [dashboardLoadError, setDashboardLoadError] = useState<{ message: string; isQuota: boolean } | null>(null);
 
   // Load platform statistics & data with bounded queries (limit 40)
   const loadAdminData = useCallback(async (isRefresh = false) => {
     if (!hasStaffClearance) return;
+    setDashboardLoadError(null);
     if (isRefresh) {
       setIsRefreshingDashboard(true);
     } else {
@@ -1171,7 +1175,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       if (bannerSnap.status === 'fulfilled' && bannerSnap.value.exists()) {
         setStatusBanner((prev) => ({ ...prev, ...(bannerSnap.value.data() as SystemStatusBannerConfig) }));
       }
-    } catch (err) {
+    } catch (err: any) {
+      const quota = isFirestoreQuotaError(err);
+      setDashboardLoadError({
+        isQuota: quota,
+        message: quota
+          ? 'Firestore quota limit reached while loading the Admin Console. Wait a moment and tap Retry.'
+          : err?.message || 'Could not load admin dashboard data.',
+      });
       handleFirestoreError(err, OperationType.LIST, 'adminDashboard');
     } finally {
       setIsLoadingDashboardData(false);
@@ -2533,6 +2544,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
           <span>{actionFeedback}</span>
           <button
             type="button"
+            aria-label="Dismiss notification"
             onClick={() => setActionFeedback(null)}
             className="text-emerald-700 hover:text-emerald-950 text-xs px-2 py-1 rounded-lg"
           >
@@ -2540,6 +2552,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
           </button>
         </div>
       )}
+
+      {isLoadingDashboardData && users.length === 0 && posts.length === 0 ? (
+        <AdminPanelSkeleton />
+      ) : dashboardLoadError && users.length === 0 && posts.length === 0 ? (
+        <ErrorState
+          isQuotaExceeded={dashboardLoadError.isQuota}
+          title="Could not load Admin Console"
+          description={dashboardLoadError.message}
+          onRetry={() => loadAdminData(true)}
+        />
+      ) : null}
 
       {/* Tab: AI Upgrades & Founder Feedback Inbox */}
       {activeTab === 'upgrades' && (

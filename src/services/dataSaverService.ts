@@ -164,11 +164,39 @@ export function formatDataSaved(bytes: number, lang: 'en' | 'sw' = 'en'): string
 }
 
 /**
+ * Checks whether Lite Mode is currently active on the document or in storage.
+ */
+export function isLiteModeActive(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.getAttribute('data-lite-mode') === 'true') {
+    return true;
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const manual = localStorage.getItem('wavelink_lite_mode_manual');
+      if (manual === 'true') return true;
+      if (manual === 'false') return false;
+      if (localStorage.getItem('wavelink_lite_mode') === 'true') return true;
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
+/**
  * Determines whether video autoplay should be blocked:
- * - Only block autoplay when Data Saver is explicitly enabled or on 2G/save-data connections
+ * - Block autoplay when Data Saver OR Lite Mode is enabled, or when browser reports saveData / 2g / 3g
  */
 export function shouldBlockVideoAutoplay(dataSaverOn: boolean = isDataSaverEnabled()): boolean {
-  if (dataSaverOn) return true;
+  if (dataSaverOn || isLiteModeActive()) return true;
+  if (typeof navigator !== 'undefined') {
+    const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
+    if (conn) {
+      if (conn.saveData === true) return true;
+      const eff = String(conn.effectiveType || '').toLowerCase();
+      if (eff === 'slow-2g' || eff === '2g' || eff === '3g') return true;
+    }
+  }
   return false;
 }
 

@@ -27,6 +27,7 @@ import { triggerHaptic } from '../utils/haptics';
 import { UnifiedPostCard } from './UnifiedPostCard';
 import { cleanCaption } from '../utils/cleanCaption';
 import { shouldHideTeenFromSearch } from '../services/parentalService';
+import { openProfileSheet } from '../context/ProfileSheetContext';
 
 interface GlobalSearchBarProps {
   onNavigateTab: (tab: ActiveTab) => void;
@@ -389,7 +390,10 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
                   {matchedUsers.slice(0, 4).map((u) => (
                     <div
                       key={u.id}
-                      onClick={() => handleOpenPreview({ type: 'user', user: u })}
+                      onClick={() => {
+                        setIsOpen(false);
+                        openProfileSheet({ uid: u.id, initialProfile: u });
+                      }}
                       className="p-2 rounded-xl hover:bg-slate-50 transition cursor-pointer flex items-center justify-between gap-3 group"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -427,10 +431,11 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleOpenPreview({ type: 'user', user: u });
+                            setIsOpen(false);
+                            openProfileSheet({ uid: u.id, initialProfile: u });
                           }}
                           className="p-1.5 rounded-lg text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition cursor-pointer"
-                          title="Open Quick Preview Drawer"
+                          title="Open Profile"
                         >
                           <Eye size={13} />
                         </button>

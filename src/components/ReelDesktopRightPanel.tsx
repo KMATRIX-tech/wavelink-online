@@ -35,6 +35,7 @@ import { sanitizeUserText } from '../utils/security';
 import { sendNotification } from '../services/notificationService';
 import { validateAndModerateText } from '../services/moderationService';
 import { CrystalBadge } from './CrystalBadge';
+import { openProfileSheet } from '../context/ProfileSheetContext';
 
 interface ReelDesktopRightPanelProps {
   post: Post | null;
@@ -452,11 +453,18 @@ export const ReelDesktopRightPanel: React.FC<ReelDesktopRightPanelProps> = ({
                       fallbackName={c.authorName}
                       size={32}
                       showStatus={true}
-                      className="mt-0.5 ring-1 ring-white/25 rounded-full"
+                      onClick={() => openProfileSheet({ uid: c.authorId })}
+                      className="mt-0.5 ring-1 ring-white/25 rounded-full cursor-pointer"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 text-xs">
-                        <span className="font-bold text-white truncate">{c.authorName}</span>
+                        <button
+                          type="button"
+                          onClick={() => openProfileSheet({ uid: c.authorId })}
+                          className="font-bold text-white truncate hover:underline cursor-pointer"
+                        >
+                          {c.authorName}
+                        </button>
                         <span aria-hidden="true" className="text-white/40">
                           ·
                         </span>

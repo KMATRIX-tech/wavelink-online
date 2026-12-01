@@ -81,6 +81,10 @@ import {
   syncNotificationSettingsToServer
 } from '../services/fcmService';
 import {
+  loginOneSignalUser,
+  logoutOneSignalUser
+} from '../services/oneSignalService';
+import {
   sanitizeUserText,
   validateStrongPassword,
   checkClientLoginLockout,
@@ -368,6 +372,7 @@ interface AuthContextType {
     coverPresetId?: ProfileCoverPresetId;
     coverType?: ProfileCoverType;
     pinnedPostId?: string;
+    pinnedPostIds?: string[];
     storyHighlights?: StoryHighlightItem[];
     chatThemes?: Record<string, ChatThemePreference>;
     customBackground?: CustomAppBackground | null;
@@ -1021,7 +1026,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // One-time migration for any legacy data:image/* or blob: media still stored in /users/{uid}
         migrateLegacyProfileMediaIfNeeded(user, mergedProfile).catch(() => {});
 
-        // Passively sync existing notification settings & token state (never prompts on load)
+        // Link OneSignal user ID (external_id = Firebase uid) without prompting or extra Firestore reads
+        loginOneSignalUser(user.uid).catch(() => {});
+
+        // Legacy FCM sync (turned off via FCM_LEGACY_DISABLED)
         syncExistingDeviceTokenState(user.uid, data.notificationSettings).catch(() => {});
       }
 
@@ -1843,11 +1851,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setServerVerifiedRole('user');
 
       if (uid) {
-        // Attempt best-effort presence & FCM cleanup with a fast 250ms cap so logout never hangs
+        // Attempt best-effort presence & push cleanup with a fast 250ms cap so logout never hangs
         const cleanupPromise = Promise.allSettled([
           import('./PresenceContext')
             .then(({ goOfflineAndCleanupPresence }) => goOfflineAndCleanupPresence(uid))
             .catch(() => {}),
+          logoutOneSignalUser().catch(() => {}),
           removeCurrentDeviceFcmToken(uid).catch(() => {}),
           setDoc(
             doc(db, 'users', uid),
@@ -2020,6 +2029,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     coverPresetId?: ProfileCoverPresetId;
     coverType?: ProfileCoverType;
     pinnedPostId?: string;
+    pinnedPostIds?: string[];
     storyHighlights?: StoryHighlightItem[];
     chatThemes?: Record<string, ChatThemePreference>;
     customBackground?: CustomAppBackground | null;
@@ -2106,7 +2116,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (data.followingIds !== undefined) updatePayload.followingIds = data.followingIds;
       if (data.closeFriendIds !== undefined) updatePayload.closeFriendIds = data.closeFriendIds;
       if (data.privacySettings !== undefined) {
-        updatePayload.privacySettings = data.privacySettings;
+        const isTeenLocked = Boolean(
+          userProfile?.isUnder18 ||
+            data.privacySettings.isTeenAccount ||
+            userProfile?.privacySettings?.isTeenAccount
+        );
+        updatePayload.privacySettings = {
+          ...data.privacySettings,
+          showPublicViewCounts: isTeenLocked
+            ? false
+            : Boolean(data.privacySettings.showPublicViewCounts)
+        };
         updatePayload.isOnline = data.privacySettings.showOnlineStatus;
       }
       if (data.notificationSettings !== undefined) {
@@ -2268,6 +2288,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       if (data.pinnedPostId !== undefined) {
         updatePayload.pinnedPostId = sanitizeUserText(data.pinnedPostId, 160);
+      }
+      if (data.pinnedPostIds !== undefined && Array.isArray(data.pinnedPostIds)) {
+        const cleanPinned = Array.from(
+          new Set(
+            data.pinnedPostIds
+              .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+              .map((id) => sanitizeUserText(id.trim(), 160))
+          )
+        ).slice(0, 3);
+        updatePayload.pinnedPostIds = cleanPinned;
+        updatePayload.pinnedPostId = cleanPinned[0] || '';
       }
       if (data.storyHighlights !== undefined && Array.isArray(data.storyHighlights)) {
         updatePayload.storyHighlights = await Promise.all(
@@ -2632,7 +2663,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // continue cleanup
     }
 
-    // 3. Delete device FCM token, invoke server account deletion cleanup, and delete user profile document
+    // 3. Unlink OneSignal & legacy FCM, invoke server account deletion cleanup, and delete user profile document
+    await logoutOneSignalUser().catch(() => {});
     await removeCurrentDeviceFcmToken(uid).catch(() => {});
     try {
       const headers = await getAuthHeaders();

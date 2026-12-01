@@ -2,11 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { Bell, X, Share, PlusSquare, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
-  getBrowserNotificationPermission,
+  getBrowserPermission,
   isIOSDevice,
   isStandalonePWA,
-  requestPushPermissionAndSaveToken
-} from '../services/fcmService';
+  requestOneSignalPushPermission
+} from '../services/oneSignalService';
 
 const PROMPT_DISMISSED_KEY = 'wavelink_push_prompt_snooze_until';
 const SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -24,7 +24,7 @@ export const PushNotificationPrompt: React.FC = () => {
   useEffect(() => {
     if (!currentUser?.uid || !userProfile) return;
 
-    const permission = getBrowserNotificationPermission();
+    const permission = getBrowserPermission();
     // Only prompt gently if permission has not been decided yet, or if iOS needs Add to Home Screen
     if (permission === 'granted' || permission === 'denied') return;
     if (permission === 'unsupported' && !needsIOSHomeScreen) return;
@@ -59,7 +59,7 @@ export const PushNotificationPrompt: React.FC = () => {
     setIsEnabling(true);
     setErrorText(null);
     try {
-      const res = await requestPushPermissionAndSaveToken(currentUser.uid);
+      const res = await requestOneSignalPushPermission(currentUser.uid);
       if (res.success) {
         setVisible(false);
         showGlobalToast('Notifications turned on! You will get alerts even when WaveLink is closed.');

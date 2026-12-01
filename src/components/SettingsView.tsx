@@ -16,6 +16,9 @@ import {
 } from '../utils/africanCultureConfig';
 import { CreatorAnalyticsView } from './CreatorAnalyticsView';
 import { AddToHomeScreenHintCard } from './PWAInstallButton';
+import { SettingsHubDirectory } from './SettingsHubDirectory';
+import { EmptyState, ErrorState, ProfileSkeleton } from './ui';
+import { saveProfileSnapshot, loadProfileSnapshot } from '../utils/offlineCache';
 import {
   AppearanceTheme,
   ProBorderEffect,
@@ -107,6 +110,15 @@ import { UnifiedPostCard } from './UnifiedPostCard';
 import { TeenParentalSettingsPanel } from './TeenParentalSettingsPanel';
 import { ParentDashboardView } from './ParentDashboardView';
 import { isTeenAccountActive } from '../config/ageConfig';
+import { ProfileInsightsCard } from './ProfileInsightsCard';
+import { PinnedPostsRow } from './PinnedPostsRow';
+import {
+  getEffectivePinnedPostIds,
+  pinPostForOwner,
+  reorderPinnedPostsForOwner,
+  unpinPostForOwner
+} from '../services/pinnedPostsService';
+import { recordQualifiedProfileView } from '../services/viewCountService';
 
 import { inviteFriends, sharePost } from '../utils/share.js';
 import { LegalModal, LegalDocType } from './LegalModals';
@@ -226,6 +238,7 @@ const DEFAULT_PRIVACY_SETTINGS: UserPrivacySettings = {
   showReadReceipts: true,
   allowSearchByEmail: true,
   showAchievementsAndChallenges: true,
+  showPublicViewCounts: false,
   isTeenAccount: false,
   dataSharingConsent: false
 };
@@ -417,10 +430,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setIsLoadingOtherProfile(true);
     }
 
+    if (!cached) {
+      const offlineSnap = loadProfileSnapshot(effectiveTargetUid);
+      if (offlineSnap?.profile) {
+        setViewedOtherProfile(offlineSnap.profile as UserProfile);
+      }
+    }
+
     fetchUserProfileCached(effectiveTargetUid)
       .then((fetched) => {
         if (!cancelled && fetched) {
           setViewedOtherProfile(fetched);
+          saveProfileSnapshot(effectiveTargetUid, fetched);
         }
       })
       .catch((err: any) => {
@@ -443,6 +464,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       cancelled = true;
     };
   }, [isOwnProfile, effectiveTargetUid, profileReloadTick]);
+
+  // Persist own profile snapshot for instant offline viewing (zero extra Firestore reads)
+  useEffect(() => {
+    if (isOwnProfile && currentUser?.uid && userProfile) {
+      saveProfileSnapshot(currentUser.uid, userProfile);
+    }
+  }, [isOwnProfile, currentUser?.uid, userProfile]);
 
   const activeProfile: UserProfile | null = isOwnProfile ? userProfile : viewedOtherProfile;
 
@@ -1426,22 +1454,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  // Pin / Unpin Post handler
+  // Count a profile view when another signed-in member opens this full profile page
+  useEffect(() => {
+    if (isOwnProfile || !activeProfile?.id || !currentUser?.uid) return;
+    const myBlocked = Array.isArray(userProfile?.blockedUserIds) ? userProfile.blockedUserIds : [];
+    const theirBlocked = Array.isArray(activeProfile.blockedUserIds)
+      ? activeProfile.blockedUserIds
+      : [];
+    if (myBlocked.includes(activeProfile.id) || theirBlocked.includes(currentUser.uid)) return;
+    recordQualifiedProfileView(activeProfile.id, currentUser.uid);
+  }, [isOwnProfile, activeProfile?.id, activeProfile?.blockedUserIds, currentUser?.uid, userProfile?.blockedUserIds]);
+
+  const pinnedPostIds = getEffectivePinnedPostIds(activeProfile);
+  const pinnedPostId = pinnedPostIds[0] || '';
+
+  // Pin / Unpin Post handler (up to 3 pinned posts)
   const handleTogglePinPost = async (postId: string) => {
-    if (!isOwnProfile) return;
-    const nextPinned = userProfile?.pinnedPostId === postId ? '' : postId;
-    await updateUserProfile({ pinnedPostId: nextPinned });
+    if (!isOwnProfile || !currentUser?.uid) return;
+    const currentIds = getEffectivePinnedPostIds(userProfile);
+    const alreadyPinned = currentIds.includes(postId);
+    const res = alreadyPinned
+      ? await unpinPostForOwner(currentUser.uid, postId, currentIds)
+      : await pinPostForOwner(currentUser.uid, postId, currentIds);
+    if (!res.ok) {
+      setInviteToast({
+        message:
+          res.message ||
+          (language === 'sw'
+            ? 'Unaweza kubandika hadi machapisho 3. Ondoa moja kwanza.'
+            : 'You can pin up to 3 posts. Unpin one first.'),
+        type: 'error'
+      });
+      setTimeout(() => setInviteToast(null), 3000);
+      return;
+    }
+    await updateUserProfile({ pinnedPostIds: res.pinnedPostIds });
     setInviteToast({
-      message: nextPinned
+      message: alreadyPinned
         ? language === 'sw'
-          ? 'Chapisho limebandikwa juu ya wasifu wako!'
-          : 'Post pinned to top of your profile!'
+          ? 'Chapisho limeondolewa juu.'
+          : 'Post unpinned.'
         : language === 'sw'
-        ? 'Chapisho limeondolewa juu.'
-        : 'Post unpinned.',
+        ? 'Chapisho limebandikwa juu ya wasifu wako!'
+        : 'Post pinned to your profile!',
       type: 'success'
     });
     setTimeout(() => setInviteToast(null), 2600);
+  };
+
+  // Reorder pinned posts (drag-and-drop or accessible Move Left/Right)
+  const handleReorderPinnedPosts = async (orderedIds: string[]) => {
+    if (!isOwnProfile || !currentUser?.uid) return;
+    const nextIds = await reorderPinnedPostsForOwner(currentUser.uid, orderedIds);
+    await updateUserProfile({ pinnedPostIds: nextIds });
   };
 
   // Save custom cover handler
@@ -1463,12 +1528,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTimeout(() => setInviteToast(null), 2600);
   };
 
-  // Compute sorted posts for active tab (Pinned post always first on Posts tab)
-  const pinnedPostId = activeProfile?.pinnedPostId || '';
+  // Compute ordered pinned posts + sorted posts for active tab (Pinned posts always first in exact chosen order)
+  const pinnedPostsList: Post[] = pinnedPostIds
+    .map((id) => userPosts.find((p) => p.id === id))
+    .filter((p): p is Post => Boolean(p));
+
   const sortedUserPosts = [...userPosts].sort((a, b) => {
-    if (pinnedPostId) {
-      if (a.id === pinnedPostId && b.id !== pinnedPostId) return -1;
-      if (b.id === pinnedPostId && a.id !== pinnedPostId) return 1;
+    const aPinIdx = pinnedPostIds.indexOf(a.id);
+    const bPinIdx = pinnedPostIds.indexOf(b.id);
+    if (aPinIdx !== -1 || bPinIdx !== -1) {
+      if (aPinIdx !== -1 && bPinIdx === -1) return -1;
+      if (bPinIdx !== -1 && aPinIdx === -1) return 1;
+      return aPinIdx - bPinIdx;
     }
     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
   });
@@ -2563,6 +2634,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         onClose={() => setSelectedViewerPostId(null)}
         currentUserId={currentUser?.uid}
         pinnedPostId={pinnedPostId}
+        pinnedPostIds={pinnedPostIds}
         savedPostIds={userProfile?.savedPostIds || []}
         isOwnProfile={isOwnProfile}
         language={language === 'sw' ? 'sw' : 'en'}
@@ -3093,6 +3165,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       : 'Default ON. When turned OFF, visitors see only your basic profile without level, badges, or challenge history.'
                 },
                 {
+                  key: 'showPublicViewCounts' as const,
+                  title:
+                    language === 'sw'
+                      ? 'Onyesha idadi ya mitazamo kwenye video zangu hadharani'
+                      : 'Show view counts on my videos publicly',
+                  desc: isTeenAccountActive(userProfile)
+                    ? language === 'sw'
+                      ? 'Akaunti za vijana (chini ya miaka 18) huweka idadi ya mitazamo faraghani kila wakati.'
+                      : 'Locked OFF for teen accounts. Teen accounts never show public view counts.'
+                    : language === 'sw'
+                    ? 'Imezimwa kwa chaguo-msingi. Ikiwashwa, watu wengine wanaweza kuona idadi ya mitazamo kwenye video zako (sio nani aliyetazama).'
+                    : 'Default OFF. When enabled, others can see view counts on your videos (counts only, never who viewed).'
+                },
+                {
                   key: 'isTeenAccount' as const,
                   title:
                     language === 'sw'
@@ -3104,14 +3190,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       : 'Keeps level, badges, and challenge history visible only to you and mutual/close friends, and excludes your account from public leaderboards.'
                 }
               ].map((item) => {
-                const isChecked =
-                  item.key === 'showAchievementsAndChallenges'
-                    ? privacySettings.showAchievementsAndChallenges !== false
-                    : Boolean(privacySettings[item.key]);
+                const isTeenLockedForViews =
+                  item.key === 'showPublicViewCounts' && isTeenAccountActive(userProfile);
+                const isChecked = isTeenLockedForViews
+                  ? false
+                  : item.key === 'showAchievementsAndChallenges'
+                  ? privacySettings.showAchievementsAndChallenges !== false
+                  : Boolean(privacySettings[item.key]);
                 return (
                   <div
                     key={item.key}
                     onClick={() => {
+                      if (isTeenLockedForViews) return;
                       setPrivacySettings((prev) => {
                         const prevVal =
                           item.key === 'showAchievementsAndChallenges'
@@ -3122,13 +3212,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           ...prev,
                           [item.key]: nextVal,
                           ...(item.key === 'showOnlineStatus' && !nextVal ? { showLastSeen: false } : {}),
+                          ...(item.key === 'isTeenAccount' && nextVal
+                            ? { showPublicViewCounts: false }
+                            : {}),
                           updatedAt: new Date().toISOString()
                         };
                         updateUserProfile({ privacySettings: nextSettings }).catch(() => {});
                         return nextSettings;
                       });
                     }}
-                    className="p-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-between gap-4 cursor-pointer hover:bg-stone-100/60 transition"
+                    className={`p-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-between gap-4 transition ${
+                      isTeenLockedForViews
+                        ? 'opacity-70 cursor-not-allowed'
+                        : 'cursor-pointer hover:bg-stone-100/60'
+                    }`}
                   >
                     <div>
                       <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] block">
@@ -3139,6 +3236,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <button
                       type="button"
                       role="switch"
+                      disabled={isTeenLockedForViews}
                       aria-checked={isChecked}
                       className={`w-12 h-7 rounded-full transition-colors p-1 shrink-0 ${
                         isChecked ? 'bg-[#0D9488]' : 'bg-stone-300'
@@ -4130,6 +4228,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </button>
                     </div>
 
+                    {/* Owner-only Insights Card (1 Firestore read for stats/{uid} + loaded posts) */}
+                    {isOwnProfile && currentUser?.uid && activeProfileTab === 'posts' && (
+                      <ProfileInsightsCard
+                        ownerUid={currentUser.uid}
+                        ownerPosts={userPosts}
+                        language={language === 'sw' ? 'sw' : 'en'}
+                        onSelectPost={(postId) => setSelectedViewerPostId(postId)}
+                      />
+                    )}
+
+                    {/* Pinned Posts Row (up to 3 ordered pinned posts, drag/button reorder for owner) */}
+                    {!isViewedAccountPrivateAndLocked && activeProfileTab === 'posts' && (
+                      <PinnedPostsRow
+                        pinnedPosts={pinnedPostsList}
+                        isOwnProfile={isOwnProfile}
+                        viewerUid={currentUser?.uid}
+                        ownerProfile={activeProfile}
+                        language={language === 'sw' ? 'sw' : 'en'}
+                        onSelectPost={(post) => setSelectedViewerPostId(post.id)}
+                        onUnpinPost={isOwnProfile ? handleTogglePinPost : undefined}
+                        onReorderPinned={isOwnProfile ? handleReorderPinnedPosts : undefined}
+                      />
+                    )}
+
                     {/* Posts Grid / Private Lock / Loading Skeleton / Empty State */}
                     {isViewedAccountPrivateAndLocked ? (
                       <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-10 text-center space-y-3">
@@ -4146,60 +4268,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </p>
                       </div>
                     ) : isLoadingPosts || isLoadingOtherProfile ? (
-                      <div className="wavelink-profile-posts-grid">
-                        {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((item) => (
-                          <div
-                            key={item}
-                            className="wavelink-profile-post-tile animate-pulse bg-[var(--bg-subtle)]"
-                          />
-                        ))}
-                      </div>
+                      <ProfileSkeleton />
+                    ) : profileQuotaError && paginatedTabPosts.length === 0 ? (
+                      <ErrorState
+                        isQuotaExceeded={true}
+                        description={profileQuotaError}
+                        onRetry={() => setProfileReloadTick((n) => n + 1)}
+                      />
                     ) : paginatedTabPosts.length === 0 ? (
-                      <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-10 text-center space-y-4">
-                        <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-[#2563EB] to-[#0D9488] text-white flex items-center justify-center mx-auto shadow-md shadow-blue-500/20">
-                          {activeProfileTab === 'reels' ? (
-                            <Video size={28} />
+                      <EmptyState
+                        icon={
+                          activeProfileTab === 'reels' ? (
+                            <Video size={26} />
                           ) : activeProfileTab === 'saved' ? (
-                            <Bookmark size={28} />
+                            <Bookmark size={26} />
                           ) : activeProfileTab === 'tagged' ? (
-                            <Tag size={28} />
+                            <Tag size={26} />
                           ) : (
-                            <Grid size={28} />
-                          )}
-                        </div>
-                        <p className="font-extrabold text-base text-[var(--text-primary)] max-w-xs mx-auto leading-snug">
-                          {activeProfileTab === 'reels'
+                            <Grid size={26} />
+                          )
+                        }
+                        title={
+                          activeProfileTab === 'reels'
                             ? language === 'sw'
-                              ? 'Bado hakuna Reels. Bonyeza + kushiriki video yako ya kwanza.'
-                              : 'No reels yet. Tap + to share your first video.'
+                              ? 'Bado hakuna Reels'
+                              : 'No reels yet'
                             : activeProfileTab === 'saved'
                             ? language === 'sw'
-                              ? 'Bado hakuna machapisho yaliyohifadhiwa.'
-                              : 'No saved posts yet. Tap Save on any post to keep it here.'
+                              ? 'Bado hakuna machapisho yaliyohifadhiwa'
+                              : 'No saved posts yet'
                             : activeProfileTab === 'tagged'
                             ? language === 'sw'
-                              ? 'Bado hakuna machapisho uliyotajwa.'
-                              : 'No tagged posts yet. Friends can tag you with @username.'
+                              ? 'Bado hakuna machapisho uliyotajwa'
+                              : 'No tagged posts yet'
                             : language === 'sw'
-                            ? 'Bado hakuna machapisho. Bonyeza + kushiriki la kwanza.'
-                            : 'No posts yet. Tap + to share your first one.'}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            window.location.href = '/?tab=studio';
-                          }}
-                          className="min-h-[48px] px-6 py-2.5 rounded-2xl bg-[var(--accent-primary)] hover:opacity-95 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm active:scale-95 transition cursor-pointer"
-                        >
-                          <Sparkles size={16} />
-                          <span>{language === 'sw' ? '+ Shiriki' : '+ Share'}</span>
-                        </button>
-                      </div>
+                            ? 'Bado hakuna machapisho'
+                            : 'No posts yet'
+                        }
+                        description={
+                          activeProfileTab === 'reels'
+                            ? language === 'sw'
+                              ? 'Bonyeza + kushiriki video yako ya kwanza.'
+                              : 'Tap + to share your first video.'
+                            : activeProfileTab === 'saved'
+                            ? language === 'sw'
+                              ? 'Gusa Hifadhi kwenye chapisho lolote kuliweka hapa.'
+                              : 'Tap Save on any post to keep it here.'
+                            : activeProfileTab === 'tagged'
+                            ? language === 'sw'
+                              ? 'Marafiki wanaweza kukutaja kwa kutumia @username.'
+                              : 'Friends can tag you with @username.'
+                            : language === 'sw'
+                            ? 'Bonyeza + kushiriki chapisho lako la kwanza.'
+                            : 'Tap + to share your first moment.'
+                        }
+                        actionLabel={isOwnProfile ? (language === 'sw' ? '+ Shiriki' : '+ Share') : undefined}
+                        onAction={
+                          isOwnProfile
+                            ? () => {
+                                window.dispatchEvent(
+                                  new CustomEvent('wavelink:navigate-tab', { detail: 'studio' })
+                                );
+                              }
+                            : undefined
+                        }
+                      />
                     ) : (
                       <div className="space-y-4">
                         <div className="wavelink-profile-posts-grid">
                           {paginatedTabPosts.map((post) => {
-                            const isPinned = pinnedPostId === post.id && activeProfileTab === 'posts';
+                            const isPinned =
+                              pinnedPostIds.includes(post.id) && activeProfileTab === 'posts';
                             const isLiked = Boolean(post.likes?.includes(currentUser?.uid || ''));
                             return (
                               <UnifiedPostCard
@@ -4358,316 +4497,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           )}
 
-          {/* Quick Settings Shortcuts Card (Terms, Privacy, Password, Log Out) */}
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-5 shadow-xs space-y-3">
-            <h3 className="font-extrabold text-[#1C1917] text-sm px-1">
-              Account, Privacy &amp; Legal Settings
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setActiveSettingsSection('terms')}
-                className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] hover:bg-teal-50/60 border border-[var(--border-hairline)] flex items-center justify-between gap-3 transition text-left"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-teal-50 text-[#0D9488] border border-teal-200 flex items-center justify-center shrink-0">
-                    <FileText size={16} />
-                  </div>
-                  <div>
-                    <span className="text-xs font-extrabold text-[#1C1917] block">
-                      Terms of Agreement
-                    </span>
-                    <span className="text-[11px] text-[#78716C] block">
-                      Choose &amp; read platform terms
-                    </span>
-                  </div>
-                </div>
-                <ChevronRight size={16} className="text-[#78716C]" />
-              </button>
+          {/* Searchable 7-Group Settings Directory (Account, Privacy, Notifications, Appearance, Data, Help, About + Admin) */}
+          <SettingsHubDirectory
+            language={language}
+            userProfile={userProfile}
+            currentUserUid={currentUser?.uid}
+            currentUserEmail={currentUser?.email}
+            isAdmin={isAdmin}
+            isTeenActive={isTeenAccountActive(userProfile)}
+            isSimpleMode={isSimpleMode}
+            onToggleSimpleMode={toggleSimpleMode}
+            isLiteMode={isBatterySaver}
+            onToggleLiteMode={setBatterySaver}
+            isDataSaverOn={isDataSaverOn}
+            formattedSaved={formattedSaved}
+            onToggleDataSaver={(next) => {
+              setDataSaverOn(next);
+              updateUserProfile({ dataSaverEnabled: next }).catch(() => {});
+            }}
+            isLoggingOut={isLoggingOut}
+            onConfirmLogOut={handleLogOut}
+            onSelectSection={(sec) => setActiveSettingsSection(sec as any)}
+          />
 
-              <button
-                type="button"
-                onClick={() => setActiveSettingsSection('notifications')}
-                className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] hover:bg-blue-50/60 border border-[var(--border-hairline)] flex items-center justify-between gap-3 transition text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-blue-50 text-[#2563EB] border border-blue-200 flex items-center justify-center shrink-0">
-                    <Bell size={16} />
-                  </div>
-                  <div>
-                    <span className="text-xs font-extrabold text-[#1C1917] block">
-                      {language === 'sw' ? 'Arifa (Notifications)' : 'Notifications'}
-                    </span>
-                    <span className="text-[11px] text-[#78716C] block">
-                      Push status, test alerts &amp; toggles
-                    </span>
-                  </div>
-                </div>
-                <ChevronRight size={16} className="text-[#78716C]" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveSettingsSection('privacy')}
-                className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] hover:bg-blue-50/60 border border-[var(--border-hairline)] flex items-center justify-between gap-3 transition text-left"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-blue-50 text-[#2563EB] border border-blue-200 flex items-center justify-center shrink-0">
-                    <Lock size={16} />
-                  </div>
-                  <div>
-                    <span className="text-xs font-extrabold text-[#1C1917] block">
-                      Privacy Settings
-                    </span>
-                    <span className="text-[11px] text-[#78716C] block">
-                      Visibility, calls &amp; online status
-                    </span>
-                  </div>
-                </div>
-                <ChevronRight size={16} className="text-[#78716C]" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveSettingsSection('parental_control')}
-                className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] hover:bg-teal-50/60 border border-[var(--border-hairline)] flex items-center justify-between gap-3 transition text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 border border-teal-200 flex items-center justify-center shrink-0">
-                    <ShieldCheck size={16} />
-                  </div>
-                  <div>
-                    <span className="text-xs font-extrabold text-[#1C1917] block">
-                      Parental Control
-                    </span>
-                    <span className="text-[11px] text-[#78716C] block">
-                      {isTeenAccountActive(userProfile)
-                        ? 'Parent link status, limits & transparency'
-                        : 'Link as a parent & open Parent Dashboard'}
-                    </span>
-                  </div>
-                </div>
-                <ChevronRight size={16} className="text-[#78716C]" />
-              </button>
-
-              {!isTeenAccountActive(userProfile) && (
-                <button
-                  type="button"
-                  onClick={() => setActiveSettingsSection('parent_dashboard')}
-                  className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] hover:bg-indigo-50/60 border border-[var(--border-hairline)] flex items-center justify-between gap-3 transition text-left cursor-pointer"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-200 flex items-center justify-center shrink-0">
-                      <Shield size={16} />
-                    </div>
-                    <div>
-                      <span className="text-xs font-extrabold text-[#1C1917] block">
-                        Parent Dashboard
-                      </span>
-                      <span className="text-[11px] text-[#78716C] block">
-                        Teen activity summary, screen time, approvals &amp; alerts
-                      </span>
-                    </div>
-                  </div>
-                  <ChevronRight size={16} className="text-[#78716C]" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setActiveSettingsSection('security')}
-                className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] hover:bg-blue-50/60 border border-[var(--border-hairline)] flex items-center justify-between gap-3 transition text-left"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-amber-50 text-[#D97706] border border-amber-200 flex items-center justify-center shrink-0">
-                    <KeyRound size={16} />
-                  </div>
-                  <div>
-                    <span className="text-xs font-extrabold text-[#1C1917] block">
-                      Change Password
-                    </span>
-                    <span className="text-[11px] text-[#78716C] block">
-                      Update password or reset link
-                    </span>
-                  </div>
-                </div>
-                <ChevronRight size={16} className="text-[#78716C]" />
-              </button>
-
-              {isAdmin && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setActiveSettingsSection('admin_updates')}
-                    className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] hover:bg-blue-50/60 border border-[var(--border-hairline)] flex items-center justify-between gap-3 transition text-left cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-200 flex items-center justify-center shrink-0">
-                        <Sparkles size={16} />
-                      </div>
-                      <div>
-                        <span className="text-xs font-extrabold text-[#1C1917] block">
-                          Admin Updates
-                        </span>
-                        <span className="text-[11px] text-[#78716C] block">
-                          Post AI-polished updates &amp; manage sub-admins
-                        </span>
-                      </div>
-                    </div>
-                    <ChevronRight size={16} className="text-[#78716C]" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSettingsSection('admin_challenges')}
-                    className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] hover:bg-amber-50/60 border border-[var(--border-hairline)] flex items-center justify-between gap-3 transition text-left cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center shrink-0">
-                        <Trophy size={16} />
-                      </div>
-                      <div>
-                        <span className="text-xs font-extrabold text-[#1C1917] block">
-                          Admin • Challenges &amp; Badges
-                        </span>
-                        <span className="text-[11px] text-[#78716C] block">
-                          Create weekly challenges, choose winners &amp; custom badges
-                        </span>
-                      </div>
-                    </div>
-                    <ChevronRight size={16} className="text-[#78716C]" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSettingsSection('developer')}
-                    className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] hover:bg-emerald-50/60 border border-[var(--border-hairline)] flex items-center justify-between gap-3 transition text-left cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center shrink-0">
-                        <Terminal size={16} />
-                      </div>
-                      <div>
-                        <span className="text-xs font-extrabold text-[#1C1917] block">
-                          Developer
-                        </span>
-                        <span className="text-[11px] text-[#78716C] block">
-                          Run post self-test &amp; clear failed upload queue
-                        </span>
-                      </div>
-                    </div>
-                    <ChevronRight size={16} className="text-[#78716C]" />
-                  </button>
-                </>
-              )}
-
-              <button
-                type="button"
-                onClick={handleLogOut}
-                disabled={isLoggingOut}
-                className="p-3.5 rounded-2xl bg-rose-50/70 hover:bg-rose-100/80 border border-rose-200 flex items-center justify-between gap-3 transition text-left disabled:opacity-50"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
-                    <LogOut size={16} />
-                  </div>
-                  <div>
-                    <span className="text-xs font-extrabold text-rose-900 block">
-                      {isLoggingOut ? 'Logging Out...' : 'Log Out'}
-                    </span>
-                    <span className="text-[11px] text-rose-700 block">
-                      Sign out of your WaveLink session
-                    </span>
-                  </div>
-                </div>
-                <ChevronRight size={16} className="text-rose-700" />
-              </button>
-            </div>
-          </div>
-
-          {/* Simple Mode (Hali Rahisi) Switch Card */}
-          <div className="bg-[var(--bg-surface)] border-2 border-blue-200/90 dark:border-blue-900/60 rounded-3xl p-6 shadow-sm space-y-4">
-            <div className="flex items-start justify-between gap-4 flex-wrap">
-              <div className="flex items-start gap-3 min-w-0 flex-1">
-                <div className="w-10 h-10 rounded-2xl bg-blue-100 dark:bg-blue-950/60 text-[#2563EB] flex items-center justify-center shrink-0 mt-0.5">
-                  <Sparkles size={20} />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-extrabold text-[#1C1917] dark:text-stone-100 text-base sm:text-lg">
-                      {language === 'sw' ? 'Hali Rahisi (Simple Mode)' : 'Simple Mode'}
-                    </h3>
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-blue-100 text-[#2563EB]">
-                      {isSimpleMode ? 'Active' : 'Off'}
-                    </span>
-                  </div>
-                  <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300 mt-1 leading-relaxed">
-                    {language === 'sw'
-                      ? 'Inafanya maandishi na vitufe kuwa vikubwa zaidi, inaficha vipengele ngumu kama Pro na changamoto, na inaweka Mwanzo, Ujumbe, Taarifa na Wasifu tu. Inafaa sana kwa wazazi na matumizi mepesi bila usumbufu.'
-                      : 'Makes text and buttons larger, hides advanced items (Pro, points, and challenges), and keeps only Home, Messages, Notifications, and Profile. Perfect for parents and easy everyday browsing.'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Large iOS-style Toggle Button */}
-              <button
-                type="button"
-                role="switch"
-                aria-checked={isSimpleMode}
-                onClick={toggleSimpleMode}
-                className={`relative inline-flex h-8 w-16 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                  isSimpleMode ? 'bg-[#2563EB]' : 'bg-stone-300 dark:bg-stone-700'
-                }`}
-              >
-                <span className="sr-only">Toggle Simple Mode</span>
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none inline-block h-7 w-7 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                    isSimpleMode ? 'translate-x-8' : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-          </div>
-
-          {/* Friendly Help & Tour Card */}
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs space-y-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-[#0D9488] flex items-center justify-center shrink-0">
-                <HelpCircle size={20} />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-[#1C1917] dark:text-stone-100 text-base">
-                  {language === 'sw' ? 'Msaada na Mwongozo' : 'Help & Beginner Guides'}
-                </h3>
-                <p className="text-xs text-stone-500 dark:text-stone-400">
-                  {language === 'sw' ? 'Jifunze kutumia WaveLink kwa urahisi au muulize msaidizi wetu.' : 'Friendly guidance, short answers, and our 3-step tour.'}
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('wavelink:open-tour'))}
-                className="min-h-[48px] p-3.5 rounded-2xl bg-blue-50/80 hover:bg-blue-100 text-[#2563EB] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer border border-blue-200/80"
-              >
-                <Compass size={18} />
-                <span>{language === 'sw' ? 'Nionyeshe Jinsi ya Kutumia (Tour)' : 'Show me around (Quick Tour)'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('wavelink:open-help'))}
-                className="min-h-[48px] p-3.5 rounded-2xl bg-teal-50/80 hover:bg-teal-100 text-[#0D9488] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer border border-teal-200/80"
-              >
-                <HelpCircle size={18} />
-                <span>{language === 'sw' ? 'Msaada na Maswali (Help & FAQs)' : 'Help & Friendly Answers'}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Appearance Section on Profile: 9 Selectable Themes with Live Preview saved to Firestore */}
+          {/* Quick Theme Picker Preview (live preview across all 9 free themes) */}
           <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-4 sm:p-6 shadow-xs space-y-4">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-2.5">
@@ -4695,64 +4548,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <ThemePickerPanel />
-          </div>
-
-          {/* Phase 1: Data Saver Mode Card */}
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs space-y-4">
-            <div className="flex items-start justify-between gap-4 flex-wrap">
-              <div className="flex items-start gap-3">
-                <div
-                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 border ${
-                    isDataSaverOn
-                      ? 'bg-teal-50 text-[#0D9488] border-teal-200'
-                      : 'bg-[var(--bg-subtle)] text-[#78716C] border-[var(--border-hairline)]'
-                  }`}
-                >
-                  <Zap size={19} />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-extrabold text-[#1C1917] text-base">
-                      Data saver (720p)
-                    </h3>
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                        isDataSaverOn
-                          ? 'bg-teal-50 text-[#0D9488] border border-teal-200'
-                          : 'bg-stone-100 text-[#78716C]'
-                      }`}
-                    >
-                      {isDataSaverOn ? t('datasaver.on') : 'OFF (1080p Default)'}
-                    </span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold">
-                      {t('datasaver.savedEstimate')}: {formattedSaved}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#78716C] mt-0.5 max-w-xl leading-relaxed">
-                    Videos play and upload in full 1080p HD by default. Turn on Data saver (720p) to stream and upload at 720p on slower mobile connections.
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={isDataSaverOn}
-                onClick={() => {
-                  const next = !isDataSaverOn;
-                  setDataSaverOn(next);
-                  updateUserProfile({ dataSaverEnabled: next }).catch(() => {});
-                }}
-                className={`min-h-[42px] px-4 py-2 rounded-2xl font-extrabold text-xs flex items-center gap-2 transition cursor-pointer shrink-0 ${
-                  isDataSaverOn
-                    ? 'bg-[#0D9488] text-white shadow-2xs'
-                    : 'bg-[var(--bg-subtle)] hover:bg-stone-200/70 text-[#1C1917] border border-[var(--border-hairline)]'
-                }`}
-              >
-                <Zap size={14} className={isDataSaverOn ? 'text-white' : 'text-[#0D9488]'} />
-                <span>{isDataSaverOn ? `Data saver (720p): ${t('datasaver.on')}` : `Data saver (720p): ${t('datasaver.off')}`}</span>
-              </button>
-            </div>
           </div>
 
           {/* Phase 2, Pan-African Languages, Country & Region Picker, Local Money, and Kanga/Kitenge Culture Card */}

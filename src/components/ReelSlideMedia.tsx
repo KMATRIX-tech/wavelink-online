@@ -25,6 +25,7 @@ import { EXCLUSIVE_AUDIO_EVENT } from './VideoPlayer';
 import { cleanCaption } from '../utils/cleanCaption';
 import { useAuth } from '../context/AuthContext';
 import { SensitiveMediaGate } from './SensitiveMediaGate';
+import { usePostViewTracker } from '../services/viewCountService';
 
 export interface ReelSlideMediaProps {
   post: Post;
@@ -60,12 +61,21 @@ export const ReelSlideMedia: React.FC<ReelSlideMediaProps> = ({
   language,
   registerVideoActions
 }) => {
-  const { userProfile } = useAuth();
+  const { currentUser, userProfile } = useAuth();
   const { enabled: isDataSaverOn } = useDataSaver();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const hasVideo = Boolean(post.videoUrl || post.hasVideoChunks || post.mediaType === 'video');
+
+  usePostViewTracker({
+    post,
+    viewerUid: currentUser?.uid,
+    elementRef: containerRef,
+    videoRef,
+    isVideo: hasVideo,
+    enabled: isActive
+  });
   const imageSlides = (
     post.imageUrls && post.imageUrls.length > 0
       ? post.imageUrls

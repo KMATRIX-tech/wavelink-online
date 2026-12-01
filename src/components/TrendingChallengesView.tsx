@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { db } from '../firebase';
+import { db, isFirestoreQuotaError } from '../firebase';
+import { ChallengesSkeleton, EmptyState, ErrorState } from './ui';
 import {
   collection,
   query,
@@ -45,6 +46,7 @@ import {
   getAfricanCountryMeta,
   formatEventInViewerLocalTime,
 } from '../utils/africanCultureConfig';
+import { buildChallengeEntryWhatsAppUrl } from '../utils/whatsappShare';
 import {
   Award,
   Camera,
@@ -65,6 +67,7 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  Share2,
   ShieldCheck,
   Sparkles,
   ThumbsUp,
@@ -235,6 +238,8 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
     type: 'success' | 'error' | 'info';
     text: string;
   } | null>(null);
+  const [challengesError, setChallengesError] = useState<{ message: string; isQuota: boolean } | null>(null);
+  const [entriesError, setEntriesError] = useState<{ message: string; isQuota: boolean } | null>(null);
 
   // One-time Confetti State for Ended Challenges with a Winner
   const [showWinnerConfetti, setShowWinnerConfetti] = useState(false);
@@ -278,6 +283,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
   // Load challenges & badges from 5-min cache (low Firestore reads)
   const loadChallengesAndBadges = useCallback(async (force = false) => {
     setLoadingChallenges(true);
+    setChallengesError(null);
     try {
       const [chList, bList] = await Promise.all([
         fetchChallengesCached(force),
@@ -295,6 +301,14 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
         });
       }
       setCustomBadges(bList);
+    } catch (err: any) {
+      const quota = isFirestoreQuotaError(err);
+      setChallengesError({
+        isQuota: quota,
+        message: quota
+          ? 'WaveLink hit its temporary database limit. Wait a moment and tap Retry.'
+          : err?.message || 'Could not load weekly challenges.',
+      });
     } finally {
       setLoadingChallenges(false);
     }
@@ -314,6 +328,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
         return;
       }
       setEntriesLoading(true);
+      setEntriesError(null);
       try {
         const res = await fetchChallengeEntriesPage(challengeId, {
           sortBy: sort,
@@ -338,7 +353,14 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
             prev.map((c) => (c.id === res.challenge!.id ? { ...c, ...res.challenge! } : c))
           );
         }
-      } catch {
+      } catch (err: any) {
+        const quota = isFirestoreQuotaError(err);
+        setEntriesError({
+          isQuota: quota,
+          message: quota
+            ? 'Database limit reached while loading entries. Tap Retry in a moment.'
+            : err?.message || 'Could not load challenge entries.',
+        });
         if (!append) setEntries([]);
       } finally {
         setEntriesLoading(false);
@@ -984,9 +1006,12 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
 
           {/* HERO CARD: Cover Image, Title, Status Badge, Countdown, Big Prize, How It Works (3 steps), Big Join/Enter CTA */}
           {loadingChallenges && !selectedChallenge ? (
-            <div
-              className="h-80 rounded-3xl animate-pulse"
-              style={{ backgroundColor: 'var(--bg-subtle)' }}
+            <ChallengesSkeleton />
+          ) : challengesError && challenges.length === 0 ? (
+            <ErrorState
+              isQuotaExceeded={challengesError.isQuota}
+              description={challengesError.message}
+              onRetry={() => loadChallengesAndBadges(true)}
             />
           ) : selectedChallenge ? (
             <section className="wl-challenge-card shadow-lg">
@@ -1412,36 +1437,34 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                   {[1, 2, 3].map((n) => (
                     <div
                       key={n}
-                      className="h-72 rounded-3xl animate-pulse"
-                      style={{ backgroundColor: 'var(--bg-subtle)' }}
+                      className="h-72 rounded-3xl wl-skeleton"
                     />
                   ))}
                 </div>
+              ) : entriesError && entries.length === 0 ? (
+                <ErrorState
+                  isQuotaExceeded={entriesError.isQuota}
+                  title="Could not load entries"
+                  description={entriesError.message}
+                  onRetry={() => {
+                    if (selectedChallenge?.id) {
+                      void loadChallengeEntries(selectedChallenge.id, entriesSort, 0, false);
+                    }
+                  }}
+                />
               ) : entries.length === 0 ? (
-                /* Empty state with one friendly sentence and one big button */
-                <div className="wl-challenge-card p-8 sm:p-10 text-center space-y-4">
-                  <Sparkles className="w-10 h-10 mx-auto text-amber-400 opacity-85" />
-                  <p className="text-sm sm:text-base font-bold max-w-md mx-auto">
-                    No entries have been posted yet — be the first creator to post your entry!
-                  </p>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!hasJoined) {
-                        await handleJoinChallenge();
-                      }
-                      handleOpenPostEntry();
-                    }}
-                    className="wl-challenge-tap-btn px-6 py-3.5 text-sm sm:text-base text-white shadow-lg mx-auto"
-                    style={{
-                      background:
-                        'linear-gradient(135deg, var(--accent-primary, #8b5cf6), var(--accent-secondary, #ec4899))',
-                    }}
-                  >
-                    <Upload className="w-5 h-5" />
-                    <span>Post your entry</span>
-                  </button>
-                </div>
+                <EmptyState
+                  icon={<Sparkles className="w-7 h-7" />}
+                  title="No entries yet"
+                  description="Be the first creator to post an entry and kick off the community vote."
+                  actionLabel="Post your entry"
+                  onAction={async () => {
+                    if (!hasJoined) {
+                      await handleJoinChallenge();
+                    }
+                    handleOpenPostEntry();
+                  }}
+                />
               ) : (
                 <>
                   <div className="wl-challenge-entries-grid">
@@ -1575,44 +1598,66 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                                 <p className="text-[11px] opacity-65">Verified count</p>
                               </div>
 
-                              <button
-                                type="button"
-                                disabled={
-                                  isMine ||
-                                  hasVoted ||
-                                  votingEntryId === entry.id ||
-                                  normalizedStatus === 'ended' ||
-                                  normalizedStatus === 'cancelled'
-                                }
-                                onClick={() => handleVoteOnEntry(entry)}
-                                className="wl-challenge-tap-btn px-4 py-2.5 text-xs sm:text-sm border cursor-pointer disabled:cursor-not-allowed disabled:opacity-55"
-                                style={{
-                                  backgroundColor: hasVoted
-                                    ? 'rgba(16,185,129,0.2)'
-                                    : isMine
-                                    ? 'var(--bg-subtle)'
-                                    : 'var(--accent-primary, #8b5cf6)',
-                                  borderColor: hasVoted
-                                    ? 'rgba(16,185,129,0.5)'
-                                    : 'var(--border-subtle)',
-                                  color: hasVoted
-                                    ? '#6ee7b7'
-                                    : isMine
-                                    ? 'var(--text-secondary)'
-                                    : '#ffffff',
-                                }}
-                              >
-                                {votingEntryId === entry.id ? (
-                                  <Loader2 className="w-4 h-4 animate-spin" />
-                                ) : hasVoted ? (
-                                  <Check className="w-4 h-4" />
-                                ) : (
-                                  <ThumbsUp className="w-4 h-4" />
-                                )}
-                                <span>
-                                  {hasVoted ? 'Voted' : isMine ? 'Your Entry' : 'Vote'}
-                                </span>
-                              </button>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <a
+                                  href={buildChallengeEntryWhatsAppUrl({
+                                    challengeTitle:
+                                      selectedChallenge?.title ||
+                                      selectedChallenge?.theme ||
+                                      'WaveLink Challenge',
+                                    hashtag: selectedChallenge?.hashtag,
+                                    authorName: entry.authorName,
+                                    excerpt: entry.excerpt
+                                  })}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="wl-challenge-tap-btn min-w-[44px] min-h-[44px] px-3 py-2 text-xs font-extrabold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white inline-flex items-center justify-center gap-1.5 transition"
+                                  title="Share entry on WhatsApp"
+                                  aria-label={`Share ${entry.authorName}'s entry on WhatsApp`}
+                                >
+                                  <Share2 className="w-4 h-4" />
+                                  <span className="hidden sm:inline">WhatsApp</span>
+                                </a>
+
+                                <button
+                                  type="button"
+                                  disabled={
+                                    isMine ||
+                                    hasVoted ||
+                                    votingEntryId === entry.id ||
+                                    normalizedStatus === 'ended' ||
+                                    normalizedStatus === 'cancelled'
+                                  }
+                                  onClick={() => handleVoteOnEntry(entry)}
+                                  className="wl-challenge-tap-btn px-4 py-2.5 text-xs sm:text-sm border cursor-pointer disabled:cursor-not-allowed disabled:opacity-55"
+                                  style={{
+                                    backgroundColor: hasVoted
+                                      ? 'rgba(16,185,129,0.2)'
+                                      : isMine
+                                      ? 'var(--bg-subtle)'
+                                      : 'var(--accent-primary, #8b5cf6)',
+                                    borderColor: hasVoted
+                                      ? 'rgba(16,185,129,0.5)'
+                                      : 'var(--border-subtle)',
+                                    color: hasVoted
+                                      ? '#6ee7b7'
+                                      : isMine
+                                      ? 'var(--text-secondary)'
+                                      : '#ffffff',
+                                  }}
+                                >
+                                  {votingEntryId === entry.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : hasVoted ? (
+                                    <Check className="w-4 h-4" />
+                                  ) : (
+                                    <ThumbsUp className="w-4 h-4" />
+                                  )}
+                                  <span>
+                                    {hasVoted ? 'Voted' : isMine ? 'Your Entry' : 'Vote'}
+                                  </span>
+                                </button>
+                              </div>
                             </div>
 
                             {voteFeedbackByEntryId[entry.id] ? (

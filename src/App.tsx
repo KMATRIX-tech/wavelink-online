@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
@@ -22,8 +22,8 @@ import { recordSystemDomain } from './services/verificationService';
 import { triggerHaptic } from './utils/haptics';
 import { getCloudinaryTinyPlaceholderUrl } from './utils/mediaStorage';
 import { checkActionRateLimit } from './utils/safetyFilters';
-import { ActiveTab, CallRecipient, CreatorChallenge } from './types';
-import { AuthPage } from './components/AuthPage';
+import { computeDmConversationId, getOtherDmParticipantId } from './utils/chatIds';
+import { ActiveTab, CallRecipient, CreatorChallenge, UserProfile } from './types';
 import { TopHeader } from './components/TopHeader';
 import { Sidebar } from './components/Sidebar';
 import { RightSidebar } from './components/RightSidebar';
@@ -32,24 +32,19 @@ import { WarningBanner } from './components/WarningBanner';
 import { ClaimUsernameBanner } from './components/ClaimUsernameBanner';
 import { BannedView } from './components/BannedView';
 import { FeedView } from './components/FeedView';
-import { StudioEditorView } from './components/StudioEditorView';
-import { VideosHubView } from './components/VideosHubView';
-import { TrendingChallengesView } from './components/TrendingChallengesView';
-import { InterestPickerModal, hasUserCompletedOrSkippedInterests } from './components/InterestPickerModal';
-import { AnnouncementsView } from './components/AnnouncementsView';
+import { OfflineBanner } from './components/OfflineBanner';
+import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import {
-  ChatChannelsView,
-  computeDmConversationId,
-  getOtherDmParticipantId
-} from './components/ChatChannelsView';
-import { UserDirectoryView } from './components/UserDirectoryView';
-import { AdminDashboard } from './components/AdminDashboard';
+  ToastHost,
+  FeedSkeletonList,
+  ExploreReelsSkeleton,
+  ChatInboxSkeletonList,
+  ProfileSkeleton,
+  ChallengesSkeleton,
+  AdminPanelSkeleton
+} from './components/ui';
 import AdminGuard from './components/AdminGuard';
-import { SettingsView } from './components/SettingsView';
-import { CreatorAnalyticsView } from './components/CreatorAnalyticsView';
-import { MonetizationHub } from './components/MonetizationHub';
-import { CallingModal } from './components/CallingModal';
-import { WelinkAssistantDrawer, WelinkMode } from './components/WelinkAssistantDrawer';
+import type { WelinkMode } from './components/WelinkAssistantDrawer';
 import { useAdminUpdates } from './services/adminUpdatesService';
 import { SparkUploadQueueBanner } from './components/SparkUploadQueueBanner';
 import { VideoUploadProgressChip } from './components/VideoUploadProgressChip';
@@ -57,16 +52,95 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { validateFrontendEnvironment } from './utils/envValidation';
 import { setDataSaverPreference } from './services/dataSaverService';
 import { SimpleModeProvider, useSimpleMode } from './context/SimpleModeContext';
-import { FirstTimeTourModal } from './components/FirstTimeTourModal';
-import { HelpModal } from './components/HelpModal';
+import {
+  ProfileSheetProvider,
+  openProfileSheet,
+  isProfileSheetActiveOrJustClosed
+} from './context/ProfileSheetContext';
+import { ProfileSheet } from './components/ProfileSheet';
+
+function hasCompletedOnboarding(uid?: string | null, profile?: UserProfile | null): boolean {
+  if (!uid) return true;
+  if (profile?.interestsCompleted || (Array.isArray(profile?.interests) && profile.interests.length > 0)) {
+    return true;
+  }
+  try {
+    if (localStorage.getItem(`wavelink_onboarding_completed_v1_${uid}`) === '1') return true;
+    if (localStorage.getItem(`wavelink_interests_done_${uid}`) === '1') return true;
+    if (localStorage.getItem(`wavelink_first_tour_seen_${uid}`) === '1') return true;
+  } catch {
+    // ignore storage restriction
+  }
+  return false;
+}
+
+// Route-level & modal code splitting for faster initial mobile boot (zero extra Firestore reads)
+const AuthPage = lazy(() =>
+  import('./components/AuthPage').then((m) => ({ default: m.AuthPage }))
+);
+const InterestPickerModal = lazy(() =>
+  import('./components/InterestPickerModal').then((m) => ({ default: m.InterestPickerModal }))
+);
+const OnboardingFlowModal = lazy(() =>
+  import('./components/OnboardingFlowModal').then((m) => ({ default: m.OnboardingFlowModal }))
+);
+const FirstTimeTourModal = lazy(() =>
+  import('./components/FirstTimeTourModal').then((m) => ({ default: m.FirstTimeTourModal }))
+);
+const HelpModal = lazy(() =>
+  import('./components/HelpModal').then((m) => ({ default: m.HelpModal }))
+);
+const WinnerCelebrationModal = lazy(() =>
+  import('./components/WinnerCelebrationModal').then((m) => ({ default: m.WinnerCelebrationModal }))
+);
+const StudioEditorView = lazy(() =>
+  import('./components/StudioEditorView').then((m) => ({ default: m.StudioEditorView }))
+);
+const VideosHubView = lazy(() =>
+  import('./components/VideosHubView').then((m) => ({ default: m.VideosHubView }))
+);
+const TrendingChallengesView = lazy(() =>
+  import('./components/TrendingChallengesView').then((m) => ({ default: m.TrendingChallengesView }))
+);
+const AnnouncementsView = lazy(() =>
+  import('./components/AnnouncementsView').then((m) => ({ default: m.AnnouncementsView }))
+);
+const ChatChannelsView = lazy(() =>
+  import('./components/ChatChannelsView').then((m) => ({ default: m.ChatChannelsView }))
+);
+const UserDirectoryView = lazy(() =>
+  import('./components/UserDirectoryView').then((m) => ({ default: m.UserDirectoryView }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const CreatorAnalyticsView = lazy(() =>
+  import('./components/CreatorAnalyticsView').then((m) => ({ default: m.CreatorAnalyticsView }))
+);
+const MonetizationHub = lazy(() =>
+  import('./components/MonetizationHub').then((m) => ({ default: m.MonetizationHub }))
+);
+const CallingModal = lazy(() =>
+  import('./components/CallingModal').then((m) => ({ default: m.CallingModal }))
+);
+const WelinkAssistantDrawer = lazy(() =>
+  import('./components/WelinkAssistantDrawer').then((m) => ({ default: m.WelinkAssistantDrawer }))
+);
 import { CelebrationBanner } from './components/CelebrationBanner';
-import { WinnerCelebrationModal } from './components/WinnerCelebrationModal';
 import { fetchCustomBadgesCached } from './services/challengesService';
 import { PushNotificationPrompt } from './components/PushNotificationPrompt';
 import {
   subscribeToForegroundPushMessages,
   closeCallNotificationInSW
 } from './services/fcmService';
+import {
+  initOneSignal,
+  loginOneSignalUser,
+  ONESIGNAL_CLICK_EVENT
+} from './services/oneSignalService';
 import { GlobalServiceStatusBanner, ExternalLinkInterceptorModal } from './components/ExternalLinkModal';
 import { TeenLockScreen } from './components/TeenLockScreen';
 import {
@@ -95,7 +169,7 @@ interface AuthenticatedAppProps {
 const loadedCustomBgUrls = new Set<string>();
 
 function CustomAppBackgroundLayer({ hidden }: { hidden: boolean }) {
-  const { isCustomBackgroundActive, activeCustomBackground, reportCustomBgLoadError } = useTheme();
+  const { isCustomBackgroundActive, activeCustomBackground, reportCustomBgLoadError, isLiteMode } = useTheme();
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return false;
@@ -115,7 +189,7 @@ function CustomAppBackgroundLayer({ hidden }: { hidden: boolean }) {
     };
   }, []);
 
-  if (hidden || !isCustomBackgroundActive || !activeCustomBackground?.url) {
+  if (hidden || isLiteMode || !isCustomBackgroundActive || !activeCustomBackground?.url) {
     return null;
   }
 
@@ -394,8 +468,35 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   const profileOpenedFromReelsRef = useRef<boolean>(false);
   profileOpenedFromReelsRef.current = profileOpenedFromReels;
 
+  const [showOnboardingFlow, setShowOnboardingFlow] = useState<boolean>(false);
+  const [isTourOpen, setIsTourOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('wavelink_tour_completed') !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
+
   useEffect(() => {
-    const handlePopState = () => {
+    const handlePopState = (event: PopStateEvent) => {
+      // 0. Profile Sheet always closes first on Back without touching the underlying screen
+      if (isProfileSheetActiveOrJustClosed()) {
+        return;
+      }
+      // 1. Close open overlays/drawers cleanly before navigating away
+      if (isWelinkOpen) {
+        setIsWelinkOpen(false);
+        return;
+      }
+      if (isHelpOpen) {
+        setIsHelpOpen(false);
+        return;
+      }
+      if (isTourOpen) {
+        setIsTourOpen(false);
+        return;
+      }
       if (profileOpenedFromReelsRef.current) {
         // Returning via hardware/gesture/browser back from a creator profile opened inside Explore Reels
         setProfileOpenedFromReels(false);
@@ -410,14 +511,28 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       }
       if (activeTabRef.current === 'chat') {
         const urlChat = normalizeChatConversationId(readChatIdFromUrl());
-        setActiveChatId(urlChat);
-        activeChatIdRef.current = urlChat;
-        try {
-          if (urlChat) {
-            localStorage.setItem('wavelink_last_chat_channel', urlChat);
-          } else {
-            localStorage.removeItem('wavelink_last_chat_channel');
+        if (urlChat !== activeChatIdRef.current) {
+          setActiveChatId(urlChat);
+          activeChatIdRef.current = urlChat;
+          try {
+            if (urlChat) {
+              localStorage.setItem('wavelink_last_chat_channel', urlChat);
+            } else {
+              localStorage.removeItem('wavelink_last_chat_channel');
+            }
+          } catch {
+            // ignore
           }
+          return;
+        }
+      }
+      // 2. Restore previous tab from history state without looping
+      const stateTab = event.state?.wavelinkTab as ActiveTab | undefined;
+      if (stateTab && stateTab !== activeTabRef.current) {
+        setViewedProfileUserId(event.state?.viewedProfileUserId ?? null);
+        setActiveTabState(stateTab);
+        try {
+          localStorage.setItem('wavelink_last_active_tab', stateTab);
         } catch {
           // ignore
         }
@@ -425,7 +540,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [normalizeChatConversationId]);
+  }, [normalizeChatConversationId, isWelinkOpen, isHelpOpen, isTourOpen]);
 
   useEffect(() => {
     if (parentVerifyToken) {
@@ -493,14 +608,6 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     }
   })());
   const [showInterestPicker, setShowInterestPicker] = useState<boolean>(false);
-  const [isTourOpen, setIsTourOpen] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('wavelink_tour_completed') !== '1';
-    } catch {
-      return false;
-    }
-  });
-  const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [showHintBubble, setShowHintBubble] = useState<boolean>(() => {
     try {
       return (
@@ -681,13 +788,13 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     }
   }, [userProfile?.dataSaverEnabled]);
 
-  // Phase 3: Show skippable post-signup Interest Picker if the user hasn't picked or skipped yet
+  // Unified once-only skippable Onboarding flow for brand-new users (username -> interests -> suggested people -> quick tour)
   useEffect(() => {
     if (!currentUser?.uid || !userProfile) return;
-    if (!hasUserCompletedOrSkippedInterests(currentUser.uid, userProfile)) {
+    if (!hasCompletedOnboarding(currentUser.uid, userProfile)) {
       const timer = setTimeout(() => {
-        setShowInterestPicker(true);
-      }, 600);
+        setShowOnboardingFlow(true);
+      }, 650);
       return () => clearTimeout(timer);
     }
   }, [currentUser?.uid, userProfile]);
@@ -871,6 +978,16 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       markFeedVisitedNow();
     }
     setActiveTabState(tab);
+    if (tab !== activeTabRef.current) {
+      try {
+        window.history.pushState(
+          { ...(window.history.state || {}), wavelinkTab: tab, viewedProfileUserId: null },
+          ''
+        );
+      } catch {
+        // ignore history errors
+      }
+    }
     if (tab !== 'chat') {
       syncChatIdToUrl('', 'replace');
     } else if (activeChatIdRef.current) {
@@ -911,19 +1028,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   }, [markFeedVisitedNow]);
 
   const handleOpenCreatorProfileFromReels = useCallback(
-    (uid: string, postId: string, index: number) => {
-      setExploreReelsRestore({ postId, index });
-      setProfileOpenedFromReels(true);
-      try {
-        window.history.pushState(
-          { wavelinkNav: 'profile_from_reels', uid, postId, index },
-          ''
-        );
-      } catch {
-        // ignore history error
-      }
-      setViewedProfileUserId(uid);
-      setActiveTabState('settings');
+    (uid: string, _postId: string, _index: number) => {
+      // Open Profile Sheet directly over Reels: video pauses & resumes at exact position on close
+      openProfileSheet({ uid });
     },
     []
   );
@@ -975,11 +1082,16 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           : '');
       const actorId = payloadData.actorId || (nType === 'follow' ? payloadData.entityId : '');
 
-      if (nType === 'message' && (channelId || actorId)) {
-        const resolvedConvId = channelId
-          ? normalizeChatConversationId(channelId)
-          : actorId && currentUser?.uid && actorId !== currentUser.uid
-          ? computeDmConversationId(currentUser.uid, actorId)
+      if (
+        (nType === 'message' || nType === 'photo' || nType === 'voice') &&
+        (channelId || payloadData.conversationId || actorId || payloadData.senderUid)
+      ) {
+        const rawConv = payloadData.conversationId || channelId;
+        const rawSender = payloadData.senderUid || actorId;
+        const resolvedConvId = rawConv
+          ? normalizeChatConversationId(rawConv)
+          : rawSender && currentUser?.uid && rawSender !== currentUser.uid
+          ? computeDmConversationId(currentUser.uid, rawSender)
           : '';
         if (resolvedConvId) {
           handleSelectChatConversation(resolvedConvId);
@@ -991,8 +1103,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           // ignore
         }
       } else if (nType === 'follow' && actorId) {
-        setViewedProfileUserId(actorId);
-        setActiveTabState('settings');
+        openProfileSheet({ uid: actorId });
       } else if (postId) {
         setFocusedPostId(postId);
         setActiveTabState('feed');
@@ -1002,8 +1113,11 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         try {
           const parsed = new URL(payloadData.url, window.location.origin);
           const tabParam = parsed.searchParams.get('tab') as ActiveTab | null;
-          const chParam = parsed.searchParams.get('chat') || parsed.searchParams.get('channelId');
-          const uParam = parsed.searchParams.get('userId');
+          const chParam =
+            parsed.searchParams.get('openChat') ||
+            parsed.searchParams.get('chat') ||
+            parsed.searchParams.get('channelId');
+          const uParam = parsed.searchParams.get('userId') || parsed.searchParams.get('senderUid');
           const pParam = parsed.searchParams.get('postId');
           if (chParam) {
             handleSelectChatConversation(chParam);
@@ -1035,17 +1149,14 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       }
     };
     const handleGlobalMention = (e: Event) => {
-      const detail = (e as CustomEvent<string | { userId?: string; handle?: string; username?: string }>).detail;
-      if (typeof detail === 'object' && detail?.userId) {
-        setViewedProfileUserId(detail.userId);
-        setActiveTabState('settings');
+      const detail = (e as CustomEvent<string | { userId?: string; uid?: string; handle?: string; username?: string }>).detail;
+      if (typeof detail === 'object' && (detail?.userId || detail?.uid)) {
+        openProfileSheet({ uid: detail.userId || detail.uid, username: detail.username || detail.handle });
         return;
       }
       const mention = typeof detail === 'string' ? detail : detail?.handle || detail?.username || '';
       if (mention) {
-        const query = mention.startsWith('@') ? mention : `@${mention}`;
-        setSelectedHashtag(query);
-        setActiveTab('feed');
+        openProfileSheet({ username: mention.replace(/^@+/, '') });
       }
     };
     const handleGlobalChat = (e: Event) => {
@@ -1812,24 +1923,25 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       }
     };
 
-    // Check URL query params when opened from any push notification (call, chat, profile, post)
+    // Check URL query params when opened from any push notification (OneSignal call/chat or legacy)
     try {
       const params = new URLSearchParams(window.location.search);
       const urlCallAction = params.get('callAction');
-      const urlCallId = params.get('callId') || undefined;
-      const urlCallerId = params.get('callerId') || undefined;
+      const urlOpenCall = params.get('openCall') || undefined;
+      const urlCallId = params.get('callId') || urlOpenCall || undefined;
+      const urlCallerId = params.get('callerId') || params.get('senderUid') || undefined;
       const urlCallType = (params.get('callType') as 'video' | 'voice' | null) || undefined;
       const urlTab = params.get('tab') as ActiveTab | null;
-      const urlChannelId = params.get('channelId');
-      const urlUserId = params.get('userId');
+      const urlChannelId = params.get('openChat') || params.get('channelId');
+      const urlUserId = params.get('userId') || params.get('senderUid');
       const urlPostId = params.get('postId');
 
-      if (urlCallAction === 'answer' || urlCallAction === 'decline') {
-        executeCallActionById(urlCallAction, urlCallId, urlCallerId, undefined, urlCallType);
-        params.delete('callAction');
-        params.delete('callId');
-        params.delete('callerId');
-        params.delete('callType');
+      if (urlCallAction === 'answer' || urlCallAction === 'decline' || urlOpenCall) {
+        const resolvedAction = urlCallAction === 'decline' ? 'decline' : 'answer';
+        executeCallActionById(resolvedAction, urlCallId, urlCallerId, undefined, urlCallType);
+        ['callAction', 'callId', 'openCall', 'callerId', 'senderUid', 'callType'].forEach((k) =>
+          params.delete(k)
+        );
         const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
         window.history.replaceState({}, '', nextUrl);
       } else if (urlTab || urlChannelId || urlUserId || urlPostId) {
@@ -1847,7 +1959,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         } else if (urlTab) {
           setActiveTabState(urlTab);
         }
-        ['tab', 'channelId', 'userId', 'postId'].forEach((k) => params.delete(k));
+        ['tab', 'openChat', 'channelId', 'userId', 'senderUid', 'postId'].forEach((k) =>
+          params.delete(k)
+        );
         if (urlChannelId || (urlUserId && urlTab === 'chat')) {
           const resolved = urlChannelId
             ? normalizeChatConversationId(urlChannelId)
@@ -1864,6 +1978,24 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     } catch {
       // ignore URL parsing errors
     }
+
+    const handleOneSignalClick = (event: Event) => {
+      const detail = ((event as CustomEvent)?.detail || {}) as Record<string, string>;
+      const nType = String(detail.type || '');
+      const actionId = String(detail.actionId || '');
+      if (nType === 'call' || actionId === 'answer_call' || detail.callId) {
+        executeCallActionById(
+          'answer',
+          detail.callId || undefined,
+          detail.senderUid || detail.callerId || undefined,
+          detail.senderName || undefined,
+          detail.callType === 'voice' ? 'voice' : 'video'
+        );
+        return;
+      }
+      navigateFromNotificationPayload(detail);
+    };
+    window.addEventListener(ONESIGNAL_CLICK_EVENT, handleOneSignalClick);
 
     const handleSwMessage = (event: MessageEvent) => {
       const data = event.data;
@@ -1895,10 +2027,13 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
-      return () => {
-        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
-      };
     }
+    return () => {
+      window.removeEventListener(ONESIGNAL_CLICK_EVENT, handleOneSignalClick);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
   }, [
     currentUser?.uid,
     incomingCall,
@@ -1908,6 +2043,16 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     handleStartChatWithUser,
     normalizeChatConversationId
   ]);
+
+  // Initialize OneSignal Web Push SDK v16 once and link the signed-in Firebase UID
+  useEffect(() => {
+    initOneSignal().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser?.uid) return;
+    loginOneSignalUser(currentUser.uid).catch(() => {});
+  }, [currentUser?.uid]);
 
   // Subscribe to foreground FCM pushes and render a clean in-app banner when the tab is open & visible
   useEffect(() => {
@@ -1951,6 +2096,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       {/* Pro Custom App Background Layer (fixed, lazy-loaded, hidden behind call overlays) */}
       <CustomAppBackgroundLayer hidden={Boolean(activeCall || incomingCall)} />
 
+      {/* Global Offline Connectivity Banner */}
+      <OfflineBanner />
+
       {/* Global Service Status Banner & Force Password Reset Prompt */}
       <GlobalServiceStatusBanner />
 
@@ -1991,133 +2139,173 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           hasNewPosts={hasNewPosts}
         />
 
-        {/* Main Body View with subtle fade-in transition when switching tabs */}
+        {/* Main Body View with subtle GPU fade/slide transition when switching tabs */}
         <main
           key={activeTab}
-          className={`wavelink-main-content wavelink-tab-fade-in ${
+          className={`wavelink-main-content wl-page-enter ${
             activeTab === 'chat' ? 'wavelink-main-content--chat' : ''
           } ${activeTab === 'videos' ? 'wavelink-main-content--explore' : ''}`}
         >
           <ErrorBoundary key={`eb_${activeTab}`}>
-            {activeTab === 'feed' && (
-              <FeedView
-                onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
-                initialFilterTag={selectedHashtag}
-                onClearFilterTag={() => setSelectedHashtag(null)}
-                initialFocusPostId={focusedPostId}
-                onClearFocusPostId={() => setFocusedPostId(null)}
-                onOpenWelink={handleOpenWelink}
-                onStartChat={handleStartChatWithUser}
-                hasNewPosts={hasNewPosts}
-                onLoadNewPosts={markFeedVisitedNow}
-                hasUnreadNotifications={unreadNotificationIds.length > 0}
-                unreadNotificationCount={unreadNotificationIds.length}
-                joiningChallenge={joiningChallenge}
-                onClearJoiningChallenge={() => setJoiningChallenge(null)}
-              />
-            )}
-            {activeTab === 'trending' && (
-              <TrendingChallengesView
-                onSelectHashtag={(tag) => {
-                  setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
-                  setActiveTab('feed');
-                }}
-                onJoinChallengeWithTag={(tag) => {
-                  setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
-                  setActiveTab('feed');
-                }}
-                onJoinChallenge={(challenge) => {
-                  setJoiningChallenge(challenge);
-                  setActiveTab('feed');
-                }}
-                onViewProfile={(uid) => {
-                  setViewedProfileUserId(uid);
-                  setActiveTab('settings');
-                }}
-                onOpenAdminPanel={() => setActiveTab('admin')}
-              />
-            )}
-            {activeTab === 'studio' && (
-              <div className="wavelink-page-desktop-container">
-                <div className="wavelink-page-desktop-row">
-                  <div className="wavelink-page-desktop-center">
-                    <StudioEditorView onNavigateToFeed={() => setActiveTab('feed')} />
+            <Suspense
+              fallback={
+                <div className="max-w-4xl mx-auto px-4 py-6">
+                  {activeTab === 'videos' ? (
+                    <ExploreReelsSkeleton />
+                  ) : activeTab === 'chat' ? (
+                    <ChatInboxSkeletonList count={6} />
+                  ) : activeTab === 'settings' ? (
+                    <ProfileSkeleton />
+                  ) : activeTab === 'trending' ? (
+                    <ChallengesSkeleton />
+                  ) : activeTab === 'admin' ? (
+                    <AdminPanelSkeleton />
+                  ) : (
+                    <FeedSkeletonList count={3} />
+                  )}
+                </div>
+              }
+            >
+              {activeTab === 'feed' && (
+                <FeedView
+                  onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
+                  initialFilterTag={selectedHashtag}
+                  onClearFilterTag={() => setSelectedHashtag(null)}
+                  initialFocusPostId={focusedPostId}
+                  onClearFocusPostId={() => setFocusedPostId(null)}
+                  onOpenWelink={handleOpenWelink}
+                  onStartChat={handleStartChatWithUser}
+                  hasNewPosts={hasNewPosts}
+                  onLoadNewPosts={markFeedVisitedNow}
+                  hasUnreadNotifications={unreadNotificationIds.length > 0}
+                  unreadNotificationCount={unreadNotificationIds.length}
+                  joiningChallenge={joiningChallenge}
+                  onClearJoiningChallenge={() => setJoiningChallenge(null)}
+                  onJoinChallenge={(challenge) => setJoiningChallenge(challenge)}
+                />
+              )}
+              {activeTab === 'trending' && (
+                <TrendingChallengesView
+                  onSelectHashtag={(tag) => {
+                    setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
+                    setActiveTab('feed');
+                  }}
+                  onJoinChallengeWithTag={(tag) => {
+                    setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
+                    setActiveTab('feed');
+                  }}
+                  onJoinChallenge={(challenge) => {
+                    setJoiningChallenge(challenge);
+                    setActiveTab('feed');
+                  }}
+                  onViewProfile={(uid) => {
+                    openProfileSheet({ uid });
+                  }}
+                  onOpenAdminPanel={() => setActiveTab('admin')}
+                />
+              )}
+              {activeTab === 'studio' && (
+                <div className="wavelink-page-desktop-container">
+                  <div className="wavelink-page-desktop-row">
+                    <div className="wavelink-page-desktop-center">
+                      <StudioEditorView onNavigateToFeed={() => setActiveTab('feed')} />
+                    </div>
+                    <RightSidebar
+                      onNavigateTab={(tab) => setActiveTab(tab)}
+                      onSelectHashtag={(tag) => {
+                        setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
+                        setActiveTab('feed');
+                      }}
+                    />
                   </div>
-                  <RightSidebar
-                    onNavigateTab={(tab) => setActiveTab(tab)}
-                    onSelectHashtag={(tag) => {
-                      setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
-                      setActiveTab('feed');
+                </div>
+              )}
+              {activeTab === 'videos' && (
+                <VideosHubView
+                  onNavigateToFeed={() => setActiveTab('feed')}
+                  onExitExplore={handleExitExploreReels}
+                  onJoinChallenge={(challenge) => {
+                    setJoiningChallenge(challenge);
+                    setActiveTab('feed');
+                  }}
+                  onOpenChallengesTab={() => setActiveTab('trending')}
+                  onViewProfile={(uid) => {
+                    openProfileSheet({ uid });
+                  }}
+                  onOpenProfileFromReels={handleOpenCreatorProfileFromReels}
+                  restoreReelTarget={exploreReelsRestore}
+                  onClearRestoreReelTarget={() => setExploreReelsRestore(null)}
+                />
+              )}
+              {activeTab === 'announcements' && <AnnouncementsView />}
+              {activeTab === 'chat' && (
+                <ChatChannelsView
+                  onOpenCall={handleOpenCall}
+                  activeConversationId={activeChatId}
+                  onSelectConversation={handleSelectChatConversation}
+                />
+              )}
+              {activeTab === 'directory' && (
+                <UserDirectoryView onStartChat={handleStartChatWithUser} />
+              )}
+              {activeTab === 'analytics' && (
+                <CreatorAnalyticsView onOpenUpgradeModal={() => setActiveTab('settings')} />
+              )}
+              {activeTab === 'monetization' && (
+                <MonetizationHub onNavigateToFeed={() => setActiveTab('feed')} />
+              )}
+              {activeTab === 'admin' && (
+                <AdminGuard>
+                  <AdminDashboard onReturnToFeed={() => setActiveTab('settings')} />
+                </AdminGuard>
+              )}
+              {activeTab === 'settings' && (
+                <div className="wavelink-page-desktop-container">
+                  <SettingsView
+                    onOpenAdminPanel={() => setActiveTab('admin')}
+                    viewedUserId={viewedProfileUserId}
+                    onSelectUserProfile={(uid) => setViewedProfileUserId(uid)}
+                    onStartChatWithUser={handleStartChatWithUser}
+                    onStartCallWithUser={(recipient, callType) => handleOpenCall(callType, recipient)}
+                    initialSettingsSection={requestedSettingsSection}
+                    onClearInitialSettingsSection={() => setRequestedSettingsSection(null)}
+                    parentVerifyToken={parentVerifyToken}
+                    parentVerifyTeenUid={parentVerifyTeenUid}
+                    onClearParentVerify={() => {
+                      setParentVerifyToken(null);
+                      setParentVerifyTeenUid(null);
                     }}
+                    onBackFromProfile={profileOpenedFromReels ? handleBackFromReelsProfile : undefined}
                   />
                 </div>
-              </div>
-            )}
-            {activeTab === 'videos' && (
-              <VideosHubView
-                onNavigateToFeed={() => setActiveTab('feed')}
-                onExitExplore={handleExitExploreReels}
-                onJoinChallenge={(challenge) => {
-                  setJoiningChallenge(challenge);
-                  setActiveTab('feed');
-                }}
-                onOpenChallengesTab={() => setActiveTab('trending')}
-                onViewProfile={(uid) => {
-                  setProfileOpenedFromReels(false);
-                  setExploreReelsRestore(null);
-                  setViewedProfileUserId(uid);
-                  setActiveTabState('settings');
-                }}
-                onOpenProfileFromReels={handleOpenCreatorProfileFromReels}
-                restoreReelTarget={exploreReelsRestore}
-                onClearRestoreReelTarget={() => setExploreReelsRestore(null)}
-              />
-            )}
-            {activeTab === 'announcements' && <AnnouncementsView />}
-            {activeTab === 'chat' && (
-              <ChatChannelsView
-                onOpenCall={handleOpenCall}
-                activeConversationId={activeChatId}
-                onSelectConversation={handleSelectChatConversation}
-              />
-            )}
-            {activeTab === 'directory' && (
-              <UserDirectoryView onStartChat={handleStartChatWithUser} />
-            )}
-            {activeTab === 'analytics' && (
-              <CreatorAnalyticsView onOpenUpgradeModal={() => setActiveTab('settings')} />
-            )}
-            {activeTab === 'monetization' && (
-              <MonetizationHub onNavigateToFeed={() => setActiveTab('feed')} />
-            )}
-            {activeTab === 'admin' && (
-              <AdminGuard>
-                <AdminDashboard onReturnToFeed={() => setActiveTab('settings')} />
-              </AdminGuard>
-            )}
-            {activeTab === 'settings' && (
-              <div className="wavelink-page-desktop-container">
-                <SettingsView
-                  onOpenAdminPanel={() => setActiveTab('admin')}
-                  viewedUserId={viewedProfileUserId}
-                  onSelectUserProfile={(uid) => setViewedProfileUserId(uid)}
-                  onStartChatWithUser={handleStartChatWithUser}
-                  onStartCallWithUser={(recipient, callType) => handleOpenCall(callType, recipient)}
-                  initialSettingsSection={requestedSettingsSection}
-                  onClearInitialSettingsSection={() => setRequestedSettingsSection(null)}
-                  parentVerifyToken={parentVerifyToken}
-                  parentVerifyTeenUid={parentVerifyTeenUid}
-                  onClearParentVerify={() => {
-                    setParentVerifyToken(null);
-                    setParentVerifyTeenUid(null);
-                  }}
-                  onBackFromProfile={profileOpenedFromReels ? handleBackFromReelsProfile : undefined}
-                />
-              </div>
-            )}
+              )}
+            </Suspense>
           </ErrorBoundary>
         </main>
       </div>
+
+      {/* Shared Profile Sheet (Mobile ~85dvh bottom sheet / Desktop right panel) */}
+      <ProfileSheet
+        onOpenFullProfile={(uid) => {
+          setViewedProfileUserId(uid);
+          setActiveTab('settings');
+        }}
+        onMessageUser={handleStartChatWithUser}
+        onOpenPost={(post) => {
+          setFocusedPostId(post.id);
+          setActiveTab('feed');
+        }}
+        onOpenVideoInReels={(videoPost, queue) => {
+          setActiveTab('videos');
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent('wavelink:open-reels-queue', {
+                detail: { startPost: videoPost, queue }
+              })
+            );
+          }, 50);
+        }}
+      />
 
       {/* Teen Account Lock Screen (Daily Time Limit / Bedtime Hours / Parent Pause) */}
       {teenRestriction.lockReason && (
@@ -2128,13 +2316,25 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         />
       )}
 
-      {/* Phase 3: Skippable Post-Signup Interest Picker Modal */}
-      {showInterestPicker && (
-        <InterestPickerModal
-          isOpen={showInterestPicker}
-          onClose={() => setShowInterestPicker(false)}
-          initialInterests={userProfile?.interests || []}
-        />
+      {/* Unified Once-Only Skippable Onboarding Flow for New Users */}
+      {showOnboardingFlow && (
+        <Suspense fallback={null}>
+          <OnboardingFlowModal
+            isOpen={showOnboardingFlow}
+            onComplete={() => setShowOnboardingFlow(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Phase 3: Skippable Post-Signup Interest Picker Modal (retained for Settings/manual trigger) */}
+      {showInterestPicker && !showOnboardingFlow && (
+        <Suspense fallback={null}>
+          <InterestPickerModal
+            isOpen={showInterestPicker}
+            onClose={() => setShowInterestPicker(false)}
+            initialInterests={userProfile?.interests || []}
+          />
+        </Suspense>
       )}
 
       {/* Non-blocking Background Spark & Video Upload Queue Progress Trackers */}
@@ -2155,8 +2355,12 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         hasNewPosts={hasNewPosts}
       />
 
-      {/* Single Floating Assistant Button + Unseen Admin Updates Badge + Brief Toast */}
-      {!isWelinkOpen && !activeCall && activeTab !== 'chat' && activeTab !== 'studio' && (
+      {/* Single Floating Assistant Button + Unseen Admin Updates Badge + Brief Toast (hidden on Reels, Chat, Create & active calls) */}
+      {!isWelinkOpen &&
+        !activeCall &&
+        activeTab !== 'chat' &&
+        activeTab !== 'studio' &&
+        activeTab !== 'videos' && (
         <>
           {latestUnseenToast && (
             <div
@@ -2226,13 +2430,17 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         </>
       )}
 
-      {/* WELINK AI Assistant Drawer */}
-      <WelinkAssistantDrawer
-        isOpen={isWelinkOpen && !activeCall}
-        onClose={() => setIsWelinkOpen(false)}
-        onOpenUpgrade={() => setActiveTab('settings')}
-        initialMode={welinkInitialMode}
-      />
+      {/* WELINK AI Assistant Drawer (lazy-loaded only when opened) */}
+      {isWelinkOpen && !activeCall && (
+        <Suspense fallback={null}>
+          <WelinkAssistantDrawer
+            isOpen={true}
+            onClose={() => setIsWelinkOpen(false)}
+            onOpenUpgrade={() => setActiveTab('settings')}
+            initialMode={welinkInitialMode}
+          />
+        </Suspense>
+      )}
 
       {/* Full-Screen / Centered Incoming Call Screen */}
       {incomingCall && !activeCall && (() => {
@@ -2465,16 +2673,18 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         );
       })()}
 
-      {/* WebRTC Video & Voice Calling Overlay Modal */}
+      {/* WebRTC Video & Voice Calling Overlay Modal (lazy-loaded only during active call) */}
       {activeCall && !isWelinkOpen && (
-        <CallingModal
-          initialType={activeCall.type}
-          recipient={activeCall.recipient}
-          isInitiator={activeCall.isInitiator}
-          callId={activeCall.callId}
-          initialOffer={activeCall.initialOffer}
-          onClose={() => setActiveCall(null)}
-        />
+        <Suspense fallback={null}>
+          <CallingModal
+            initialType={activeCall.type}
+            recipient={activeCall.recipient}
+            isInitiator={activeCall.isInitiator}
+            callId={activeCall.callId}
+            initialOffer={activeCall.initialOffer}
+            onClose={() => setActiveCall(null)}
+          />
+        </Suspense>
       )}
 
       {/* Foreground In-App Push Notification Banner (when tab is open and visible) */}
@@ -2566,32 +2776,47 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       )}
 
       {/* 3-Step First-Time Welcome Tour Modal */}
-      <FirstTimeTourModal
-        isOpen={isTourOpen}
-        onClose={() => setIsTourOpen(false)}
-        onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
-      />
+      {isTourOpen && (
+        <Suspense fallback={null}>
+          <FirstTimeTourModal
+            isOpen={isTourOpen}
+            onClose={() => setIsTourOpen(false)}
+            onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
+          />
+        </Suspense>
+      )}
 
       {/* Friendly Help & Answers Modal */}
-      <HelpModal
-        isOpen={isHelpOpen}
-        onClose={() => setIsHelpOpen(false)}
-        onOpenWelink={handleOpenWelink}
-        onOpenTour={() => setIsTourOpen(true)}
-      />
+      {isHelpOpen && (
+        <Suspense fallback={null}>
+          <HelpModal
+            isOpen={isHelpOpen}
+            onClose={() => setIsHelpOpen(false)}
+            onOpenWelink={handleOpenWelink}
+            onOpenTour={() => setIsTourOpen(true)}
+          />
+        </Suspense>
+      )}
 
       {/* Weekly Challenge Winner Celebration Modal (respects prefers-reduced-motion & isSimpleMode, 0 extra reads) */}
-      <WinnerCelebrationModal
-        celebration={userProfile?.pendingWinnerCelebration}
-        isSimpleMode={isSimpleMode}
-        onDismiss={async () => {
-          await updateUserProfile({ pendingWinnerCelebration: null });
-        }}
-        onEquipBadge={async (badgeId) => {
-          await updateUserProfile({ highlightedBadgeId: badgeId });
-        }}
-        onOpenChallenges={() => setActiveTab('trending')}
-      />
+      {userProfile?.pendingWinnerCelebration && (
+        <Suspense fallback={null}>
+          <WinnerCelebrationModal
+            celebration={userProfile?.pendingWinnerCelebration}
+            isSimpleMode={isSimpleMode}
+            onDismiss={async () => {
+              await updateUserProfile({ pendingWinnerCelebration: null });
+            }}
+            onEquipBadge={async (badgeId) => {
+              await updateUserProfile({ highlightedBadgeId: badgeId });
+            }}
+            onOpenChallenges={() => setActiveTab('trending')}
+          />
+        </Suspense>
+      )}
+      {/* Global App Toasts & PWA Waiting Update Prompt */}
+      <ToastHost />
+      <PWAUpdateBanner />
     </div>
   );
 }
@@ -2640,7 +2865,17 @@ function RootAppContent() {
 
   // 3. Unauthenticated Screen
   if (!currentUser) {
-    return <AuthPage />;
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] text-[#0F172A]">
+            <p className="text-sm font-semibold text-[#64748B]">Loading sign in…</p>
+          </div>
+        }
+      >
+        <AuthPage />
+      </Suspense>
+    );
   }
 
   // 4. Authenticated Workspace
@@ -2655,7 +2890,9 @@ export default function App() {
           <PresenceProvider>
             <ThemeProvider>
               <SimpleModeProvider>
-                <RootAppContent />
+                <ProfileSheetProvider>
+                  <RootAppContent />
+                </ProfileSheetProvider>
               </SimpleModeProvider>
             </ThemeProvider>
           </PresenceProvider>

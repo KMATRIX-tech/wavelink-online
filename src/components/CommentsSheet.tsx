@@ -22,7 +22,8 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Pin
 } from 'lucide-react';
 import {
   db,
@@ -42,6 +43,9 @@ import { sendNotification } from '../services/notificationService';
 import { CrystalBadge } from './CrystalBadge';
 import { Avatar } from './Avatar';
 import { useBottomSheetLock } from '../utils/sheetLock';
+import { CommentsSkeletonList, EmptyState, ErrorState } from './ui';
+import { openProfileSheet } from '../context/ProfileSheetContext';
+import { togglePinnedCommentOnPost } from '../services/pinnedPostsService';
 import type { Post, PostComment, CommentReactionType, UserProfile } from '../types';
 
 interface CommentsSheetProps {
@@ -79,6 +83,8 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   const [serverComments, setServerComments] = useState<PostComment[]>([]);
   const [optimisticComments, setOptimisticComments] = useState<PostComment[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [commentsError, setCommentsError] = useState<{ message: string; isQuota: boolean } | null>(null);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [visibleLimit, setVisibleLimit] = useState<number>(20);
   const [hasMore, setHasMore] = useState<boolean>(false);
 
@@ -94,6 +100,35 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   // UGC Comment Report modal state
   const [reportingComment, setReportingComment] = useState<PostComment | null>(null);
   const [sheetToast, setSheetToast] = useState<string | null>(null);
+  const [pinnedCommentId, setPinnedCommentId] = useState<string | null>(post?.pinnedCommentId || null);
+
+  useEffect(() => {
+    setPinnedCommentId(post?.pinnedCommentId || null);
+  }, [post?.id, post?.pinnedCommentId]);
+
+  const isPostOwner = Boolean(currentUser?.uid && post?.authorId && currentUser.uid === post.authorId);
+
+  const handleTogglePinComment = useCallback(
+    async (commentId: string) => {
+      if (!post?.id || !isPostOwner) return;
+      try {
+        const nextPinned = await togglePinnedCommentOnPost(post.id, commentId, pinnedCommentId);
+        setPinnedCommentId(nextPinned);
+        triggerSheetToast(
+          nextPinned
+            ? language === 'sw'
+              ? 'Maoni yamebandikwa juu!'
+              : 'Comment pinned to top!'
+            : language === 'sw'
+            ? 'Maoni yameondolewa juu.'
+            : 'Comment unpinned.'
+        );
+      } catch {
+        triggerSheetToast(language === 'sw' ? 'Imeshindwa kubandika maoni.' : 'Could not update pinned comment.');
+      }
+    },
+    [post?.id, isPostOwner, pinnedCommentId, language]
+  );
 
   // Mobile swipe-down drag state
   const [dragOffsetY, setDragOffsetY] = useState<number>(0);
@@ -207,6 +242,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     }
 
     setIsLoading(true);
+    setCommentsError(null);
     const commentsRef = collection(db, 'posts', post.id, 'comments');
     const q = query(commentsRef, orderBy('createdAt', 'desc'), limit(visibleLimit));
 
@@ -217,9 +253,9 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
         snap.forEach((docSnap) => {
           list.push({ id: docSnap.id, ...docSnap.data(), clientStatus: 'sent' } as PostComment);
         });
-        // Reverse so chronological threads read naturally while fetching the latest `visibleLimit` first
         setServerComments(list);
         setHasMore(snap.docs.length >= visibleLimit);
+        setCommentsError(null);
         setIsLoading(false);
 
         // Remove any optimistic comment that now exists on the server
@@ -238,9 +274,16 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
         );
       },
       (err) => {
-        if (isFirestoreQuotaError(err)) {
+        const isQuota = isFirestoreQuotaError(err);
+        if (isQuota) {
           notifyQuotaExceeded(err);
         }
+        setCommentsError({
+          isQuota,
+          message: isQuota
+            ? 'Comments are temporarily busy due to service quota limits. Please retry shortly.'
+            : 'Could not load comments right now.'
+        });
         setIsLoading(false);
       }
     );
@@ -248,7 +291,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     return () => {
       unsubscribe();
     };
-  }, [isOpen, post?.id, post?.isSponsored, visibleLimit]);
+  }, [isOpen, post?.id, post?.isSponsored, visibleLimit, reloadNonce]);
 
   // Resolve and cache user profiles in memory so each author profile is fetched at most once
   useEffect(() => {
@@ -310,13 +353,19 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       }
     });
 
-    roots.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    roots.sort((a, b) => {
+      if (pinnedCommentId) {
+        if (a.id === pinnedCommentId && b.id !== pinnedCommentId) return -1;
+        if (b.id === pinnedCommentId && a.id !== pinnedCommentId) return 1;
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
     Object.values(byParent).forEach((arr) =>
       arr.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
     );
 
     return { rootComments: roots, repliesByParentId: byParent };
-  }, [allComments]);
+  }, [allComments, pinnedCommentId]);
 
   const totalDisplayedCount = Math.max(post?.commentsCount || 0, allComments.length);
 
@@ -644,21 +693,34 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
             fallbackName={displayName}
             size={isReply ? 28 : 32}
             showStatus={true}
-            className="shrink-0 mt-0.5"
+            onClick={() => openProfileSheet({ uid: comment.authorId })}
+            className="shrink-0 mt-0.5 cursor-pointer"
           />
 
           <div className="flex-1 min-w-0">
             {/* Soft rounded card for the comment text */}
             <div className="rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] px-3.5 py-2.5 shadow-2xs">
+              {!isReply && pinnedCommentId === comment.id && (
+                <div className="mb-1 inline-flex items-center gap-1 text-[10px] font-extrabold text-amber-600 dark:text-amber-400">
+                  <Pin size={10} />
+                  <span>{language === 'sw' ? 'Imebandikwa na mwandishi' : 'Pinned by author'}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2 mb-1">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <CrystalBadge
-                    userId={comment.authorId}
-                    email={comment.authorEmail}
-                    name={displayName}
-                    highlightedBadgeId={comment.authorHighlightedBadgeId}
-                    size="sm"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => openProfileSheet({ uid: comment.authorId })}
+                    className="text-left hover:underline cursor-pointer min-w-0"
+                  >
+                    <CrystalBadge
+                      userId={comment.authorId}
+                      email={comment.authorEmail}
+                      name={displayName}
+                      highlightedBadgeId={comment.authorHighlightedBadgeId}
+                      size="sm"
+                    />
+                  </button>
                   {comment.replyToName && (
                     <span className="text-[11px] font-semibold text-[var(--accent-primary)] truncate">
                       → @{comment.replyToName}
@@ -792,6 +854,30 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 <CornerDownRight size={12} />
                 <span>{language === 'sw' ? 'Jibu' : 'Reply'}</span>
               </button>
+
+              {/* Pin / Unpin top-level comment (post owner only) */}
+              {isPostOwner && !isReply && comment.clientStatus === 'sent' && (
+                <button
+                  type="button"
+                  onClick={() => handleTogglePinComment(comment.id)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold transition cursor-pointer ${
+                    pinnedCommentId === comment.id
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-[var(--text-secondary)] hover:text-amber-600'
+                  }`}
+                >
+                  <Pin size={11} />
+                  <span>
+                    {pinnedCommentId === comment.id
+                      ? language === 'sw'
+                        ? 'Ondoa bandiko'
+                        : 'Unpin'
+                      : language === 'sw'
+                      ? 'Bandika'
+                      : 'Pin'}
+                  </span>
+                </button>
+              )}
 
               {/* Report & Block comment author buttons (Google Play UGC requirement) */}
               {currentUser && comment.authorId !== currentUser.uid && (
@@ -950,32 +1036,27 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
           className="flex-1 overflow-y-auto overscroll-contain px-4 py-3 space-y-2"
         >
           {isLoading ? (
-            <div className="space-y-3 py-2" aria-busy="true">
-              {[0, 1, 2, 3].map((i) => (
-                <div key={i} className="flex items-start gap-2.5 animate-pulse">
-                  <div className="w-8 h-8 rounded-full bg-[var(--bg-subtle)] shrink-0" />
-                  <div className="flex-1 rounded-2xl bg-[var(--bg-subtle)] p-3 space-y-2">
-                    <div className="h-3 w-28 rounded bg-[var(--border-hairline)]" />
-                    <div className="h-3 w-full rounded bg-[var(--border-hairline)]" />
-                    <div className="h-3 w-2/3 rounded bg-[var(--border-hairline)]" />
-                  </div>
-                </div>
-              ))}
-            </div>
+            <CommentsSkeletonList count={4} />
+          ) : commentsError && rootComments.length === 0 ? (
+            <ErrorState
+              compact
+              isQuotaExceeded={commentsError.isQuota}
+              message={commentsError.message}
+              onRetry={() => setReloadNonce((n) => n + 1)}
+            />
           ) : rootComments.length === 0 ? (
-            <div className="py-12 text-center flex flex-col items-center justify-center gap-2.5">
-              <div className="w-12 h-12 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--accent-primary)]">
-                <MessageCircle size={22} />
-              </div>
-              <p className="text-sm font-extrabold text-[var(--text-primary)]">
-                {language === 'sw' ? 'Kuwa wa kwanza kutoa maoni' : 'Be the first to comment'}
-              </p>
-              <p className="text-xs text-[var(--text-secondary)] max-w-xs">
-                {language === 'sw'
+            <EmptyState
+              compact
+              icon={<MessageCircle size={22} />}
+              title={language === 'sw' ? 'Kuwa wa kwanza kutoa maoni' : 'No comments yet'}
+              message={
+                language === 'sw'
                   ? 'Anzisha mazungumzo kuhusu chapisho hili hapa chini.'
-                  : 'Start the conversation on this wave below.'}
-              </p>
-            </div>
+                  : 'Start the conversation on this post.'
+              }
+              actionLabel={post.allowComments === false ? undefined : language === 'sw' ? 'Andika maoni' : 'Write a comment'}
+              onAction={post.allowComments === false ? undefined : () => inputRef.current?.focus()}
+            />
           ) : (
             <>
               {rootComments.map((comment) => renderCommentItem(comment, false))}

@@ -20,11 +20,30 @@ export const LegalModal: React.FC<LegalModalProps> = ({
     setActiveDoc(initialDoc);
   }, [initialDoc]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-stone-900/40 backdrop-blur-xs animate-fade-in">
-      <div className="relative w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl bg-white border border-[var(--border-subtle)] text-[#1C1917] shadow-2xl overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-stone-900/40 backdrop-blur-xs wl-modal-enter"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="WaveLink Legal and Security Center"
+        className="relative w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl bg-white border border-[var(--border-subtle)] text-[#1C1917] shadow-2xl overflow-hidden"
+      >
         {/* Modal Header */}
         <div className="p-5 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[#FAF7F2]">
           <div className="flex items-center gap-3">
@@ -37,8 +56,10 @@ export const LegalModal: React.FC<LegalModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close legal center"
             onClick={onClose}
-            className="p-2 rounded-xl bg-white border border-[var(--border-subtle)] hover:bg-stone-100 text-[#57534E] hover:text-[#1C1917] transition"
+            className="min-w-[40px] min-h-[40px] p-2 rounded-xl bg-white border border-[var(--border-subtle)] hover:bg-stone-100 text-[#57534E] hover:text-[#1C1917] transition flex items-center justify-center cursor-pointer"
           >
             <X size={18} />
           </button>

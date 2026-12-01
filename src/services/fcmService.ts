@@ -13,6 +13,13 @@ import {
 import { db, cleanFirestoreData, getAuthHeaders } from '../firebase';
 import { UserNotificationSettings, FcmDeviceTokenDoc, FcmTokenEntry } from '../types';
 
+/**
+ * WaveLink push notifications now use OneSignal Web Push (see src/services/oneSignalService.ts).
+ * Legacy FCM code is kept intact below for reference, but turned off so no Firebase Web Push keys
+ * or extra Firestore token reads/writes are used.
+ */
+export const FCM_LEGACY_DISABLED = true;
+
 const LOCAL_TOKEN_KEY = 'wavelink_fcm_token';
 const LOCAL_TOKEN_ID_KEY = 'wavelink_fcm_token_id';
 const LOCAL_DEVICE_ID_KEY = 'wavelink_device_id';
@@ -26,13 +33,15 @@ export const DEFAULT_NOTIFICATION_SETTINGS: UserNotificationSettings = {
   reactions: true,
   replies: true,
   followedPosts: true,
+  dailyWave: true,
   challenges: true,
   announcements: true,
   payments: true,
   soundAndVibration: true,
   showMessagePreviews: true,
-  quietHoursEnabled: false,
-  quietHoursStart: '22:00',
+  dailyPushCap: 2,
+  quietHoursEnabled: true,
+  quietHoursStart: '21:00',
   quietHoursEnd: '07:00',
   timezoneOffsetMinutes: typeof window !== 'undefined' ? new Date().getTimezoneOffset() : -180
 };
@@ -159,6 +168,9 @@ export async function fetchDeviceTokenFromUserDoc(userId: string): Promise<{
   tokenInDoc: string | null;
   allTokens: FcmTokenEntry[];
 }> {
+  if (FCM_LEGACY_DISABLED) {
+    return { tokenInDoc: null, allTokens: [] };
+  }
   const snap = await getDocs(query(collection(db, 'users', userId, 'fcmTokens'), limit(25)));
   const allTokens: FcmTokenEntry[] = [];
   const localToken = getSavedDeviceToken();
@@ -370,6 +382,14 @@ export async function requestPushPermissionAndSaveToken(userId: string): Promise
   failedStep?: 'permission' | 'support' | 'service_worker' | 'token' | 'save';
   needsHomeScreenInstall?: boolean;
 }> {
+  if (FCM_LEGACY_DISABLED) {
+    return {
+      success: false,
+      permission: getBrowserNotificationPermission(),
+      failedStep: 'support',
+      error: 'Legacy FCM push is turned off. WaveLink uses OneSignal Web Push.'
+    };
+  }
   if (typeof window === 'undefined' || !('Notification' in window)) {
     if (isIOSDevice() && !isStandalonePWA()) {
       return {
@@ -541,6 +561,13 @@ export async function requestPushPermissionAndSaveToken(userId: string): Promise
  * Called on logout or when permission is revoked / user disables push on this device.
  */
 export async function removeCurrentDeviceFcmToken(userId?: string): Promise<void> {
+  if (FCM_LEGACY_DISABLED) {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(LOCAL_TOKEN_KEY);
+      localStorage.removeItem(LOCAL_TOKEN_ID_KEY);
+    }
+    return;
+  }
   if (typeof window === 'undefined') return;
 
   const savedToken = localStorage.getItem(LOCAL_TOKEN_KEY);
@@ -606,6 +633,7 @@ export async function syncExistingDeviceTokenState(
   userId: string,
   settings?: UserNotificationSettings
 ): Promise<void> {
+  if (FCM_LEGACY_DISABLED) return;
   if (typeof window === 'undefined' || !userId) return;
 
   const effectiveSettings = await fetchUserNotificationSettings(userId, settings).catch(
@@ -736,6 +764,9 @@ export function subscribeToForegroundPushMessages(
     data?: Record<string, string>;
   }) => void
 ): () => void {
+  if (FCM_LEGACY_DISABLED) {
+    return () => {};
+  }
   let unsub: (() => void) | null = null;
   let cancelled = false;
 

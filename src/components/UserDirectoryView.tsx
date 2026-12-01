@@ -20,12 +20,14 @@ import { MobileMoneyPaymentModal } from './MobileMoneyPaymentModal';
 import { toggleFollowUser } from '../services/notificationService';
 import { QuotaExceededBanner } from './QuotaExceededBanner';
 import { Avatar } from './Avatar';
+import { openProfileSheet } from '../context/ProfileSheetContext';
 import { usePresence } from '../context/PresenceContext';
 import {
   shouldHideTeenFromSearch,
   getTeenRestrictionState,
   submitTeenFollowRequest
 } from '../services/parentalService';
+import { EmptyState, ErrorState, SearchInput } from './ui';
 
 const DirectoryPresenceBadge: React.FC<{ user: UserProfile }> = ({ user }) => {
   const presence = usePresence(user.id, user);
@@ -57,6 +59,7 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  const [directoryError, setDirectoryError] = useState<{ message: string; isQuota: boolean } | null>(null);
   const [showAdminLockModal, setShowAdminLockModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
@@ -133,6 +136,7 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
   const loadDirectoryUsers = async (showSpinner = false) => {
     if (showSpinner) setIsRefreshing(true);
     else setIsLoading(true);
+    setDirectoryError(null);
     try {
       const q = query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(25));
       const snapshot = await getDocs(q);
@@ -140,9 +144,17 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
       snapshot.forEach((d) => list.push(normalizeUserProfileData(d.id, d.data()) as UserProfile));
       batchCacheUserProfiles(list);
       setUsers(list);
+      setDirectoryError(null);
     } catch (err) {
       console.warn('Directory users fetch notice:', err);
-      if (isFirestoreQuotaError(err)) notifyQuotaExceeded(err);
+      const isQuota = isFirestoreQuotaError(err);
+      if (isQuota) notifyQuotaExceeded(err);
+      setDirectoryError({
+        isQuota,
+        message: isQuota
+          ? 'Member directory is temporarily busy due to quota limits.'
+          : 'Could not load members right now.'
+      });
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -204,27 +216,39 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
         </div>
 
         {/* Search */}
-        <div className="relative w-full sm:w-64">
-          <Search className="absolute left-3.5 top-3 text-[#57534E]" size={16} />
-          <input
-            type="text"
+        <div className="w-full sm:w-64">
+          <SearchInput
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={setSearchTerm}
             placeholder="Search members..."
-            className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-[#FAF7F2] border border-[#D6D3CD] text-xs sm:text-sm text-[#1C1917] placeholder-[#57534E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+            ariaLabel="Search members"
           />
         </div>
       </div>
 
       {isLoading ? (
         <UserDirectorySkeleton count={6} />
+      ) : directoryError && users.length === 0 ? (
+        <ErrorState
+          isQuotaExceeded={directoryError.isQuota}
+          message={directoryError.message}
+          onRetry={() => loadDirectoryUsers(true)}
+        />
       ) : filteredUsers.length === 0 ? (
-        <div className="text-center py-16 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-3xl p-6">
-          <Users size={32} className="mx-auto text-[#57534E] mb-2" />
-          <p className="text-sm font-bold text-[#1C1917]">
-            {searchTerm ? 'No members found matching your search.' : 'No members registered yet.'}
-          </p>
-        </div>
+        <EmptyState
+          icon={<Users size={24} />}
+          title={searchTerm ? 'No matching members' : 'No members found yet'}
+          message={
+            searchTerm
+              ? 'Try another name, handle, or keyword.'
+              : 'Members who join WaveLink will appear here.'
+          }
+          actionLabel={searchTerm ? 'Clear search' : 'Refresh'}
+          onAction={() => {
+            if (searchTerm) setSearchTerm('');
+            else loadDirectoryUsers(true);
+          }}
+        />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredUsers.map((user) => {
@@ -245,7 +269,8 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
                       size={48}
                       showStatus={!user.isBanned}
                       targetProfile={user}
-                      ringClassName="ring-2 ring-[#2563EB]/20"
+                      onClick={() => openProfileSheet({ uid: user.id, initialProfile: user })}
+                      ringClassName="ring-2 ring-[#2563EB]/20 cursor-pointer"
                     />
 
                     <div>
@@ -266,14 +291,20 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
                   </div>
 
                   <div className="mb-2">
-                    <CrystalBadge
-                      email={user.email}
-                      name={user.displayName}
-                      isPro={user.isPro}
-                      hasBlueStar={user.hasBlueStar || user.isPro}
-                      isSubAdmin={user.isSubAdmin || user.role === 'sub_admin'}
-                      size="md"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => openProfileSheet({ uid: user.id, initialProfile: user })}
+                      className="text-left hover:underline cursor-pointer"
+                    >
+                      <CrystalBadge
+                        email={user.email}
+                        name={user.displayName}
+                        isPro={user.isPro}
+                        hasBlueStar={user.hasBlueStar || user.isPro}
+                        isSubAdmin={user.isSubAdmin || user.role === 'sub_admin'}
+                        size="md"
+                      />
+                    </button>
                     <div className="flex items-center gap-1.5 text-xs text-[#57534E] mt-0.5">
                       <span className="font-mono text-[#2563EB] font-bold">
                         {user.username || `@${user.email.split('@')[0]}`}

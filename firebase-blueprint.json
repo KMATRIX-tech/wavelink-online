@@ -22,6 +22,8 @@
         "warningMessage": { "type": "string", "maxLength": 500 },
         "isBanned": { "type": "boolean" },
         "savedPostIds": { "type": "array" },
+        "pinnedPostId": { "type": "string", "maxLength": 160 },
+        "pinnedPostIds": { "type": "array" },
         "followingIds": { "type": "array" },
         "blockedUserIds": { "type": "array" },
         "mutedUserIds": { "type": "array" },
@@ -102,6 +104,8 @@
         "reactionCounts": { "type": "object" },
         "commentsCount": { "type": "number" },
         "savesCount": { "type": "number" },
+        "viewCount": { "type": "number" },
+        "pinnedCommentId": { "type": "string", "maxLength": 160 },
         "songTitle": { "type": "string" },
         "songArtist": { "type": "string" },
         "songAlbumArt": { "type": "string" },
@@ -715,6 +719,32 @@
         "recoveredSource": { "type": "string", "maxLength": 160 }
       },
       "required": ["uid", "username", "usernameLower"]
+    },
+    "DailyWave": {
+      "title": "DailyWave",
+      "description": "Single daily prompt document for Home -> Today with admin-editable question and per-user bounded answers map",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "maxLength": 16 },
+        "question": { "type": "string", "maxLength": 220 },
+        "questionSw": { "type": "string", "maxLength": 220 },
+        "answersByUid": { "type": "object" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["dateKey", "question", "updatedAt"]
+    },
+    "UserStats": {
+      "title": "UserStats",
+      "description": "Aggregated owner-only view count statistics (counts only, never viewer identities) with 30-day rolling dayCounts map",
+      "type": "object",
+      "properties": {
+        "profileViews": { "type": "number" },
+        "dayCounts": { "type": "object" },
+        "lastUpdatedDay": { "type": "string", "maxLength": 16 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["dayCounts", "lastUpdatedDay", "updatedAt"]
     }
   },
   "firestore": {
@@ -861,6 +891,14 @@
     "/parentalDeletionRequests/{reqId}": {
       "schema": { "$ref": "#/entities/ParentalDeletionRequest" },
       "description": "Parent-verified requests to delete a teen account and its data (server-write only)"
+    },
+    "/daily_waves/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyWave" },
+      "description": "Single daily question and per-user answers map for the Home -> Today tab (1 getDoc read, zero listeners)"
+    },
+    "/stats/{userId}": {
+      "schema": { "$ref": "#/entities/UserStats" },
+      "description": "Owner-only aggregated profile and post view counts with 30-day rolling buckets (counts only, zero viewer identities)"
     }
   }
 }

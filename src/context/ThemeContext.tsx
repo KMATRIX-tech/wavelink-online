@@ -515,6 +515,25 @@ interface ThemeContextType {
   dismissSharedThemeMixCandidate: () => void;
 }
 
+const OPTIONAL_THEME_FONT_URLS: Partial<Record<ThemeMixFontFamily, string>> = {
+  outfit: 'https://fonts.googleapis.com/css2?family=Outfit:wght@500;700;800&display=swap',
+  space: 'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap',
+  playfair: 'https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&display=swap'
+};
+
+function ensureOptionalThemeFontLoaded(fontFamily?: ThemeMixFontFamily | null) {
+  if (typeof document === 'undefined' || !fontFamily) return;
+  const href = OPTIONAL_THEME_FONT_URLS[fontFamily];
+  if (!href) return;
+  const linkId = `wavelink-opt-font-${fontFamily}`;
+  if (document.getElementById(linkId)) return;
+  const link = document.createElement('link');
+  link.id = linkId;
+  link.rel = 'stylesheet';
+  link.href = href;
+  document.head.appendChild(link);
+}
+
 export function detectSlowPhoneForLowEffects(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
   try {
@@ -522,7 +541,7 @@ export function detectSlowPhoneForLowEffects(): boolean {
       return true;
     }
     const nav = navigator as any;
-    if (typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 2) {
+    if (typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 4) {
       return true;
     }
     if (typeof nav.hardwareConcurrency === 'number' && nav.hardwareConcurrency > 0 && nav.hardwareConcurrency <= 4) {
@@ -531,7 +550,7 @@ export function detectSlowPhoneForLowEffects(): boolean {
     const conn = nav.connection || nav.mozConnection || nav.webkitConnection;
     if (conn) {
       if (conn.saveData === true) return true;
-      if (typeof conn.effectiveType === 'string' && ['slow-2g', '2g'].includes(conn.effectiveType)) {
+      if (typeof conn.effectiveType === 'string' && ['slow-2g', '2g', '3g'].includes(conn.effectiveType.toLowerCase())) {
         return true;
       }
     }
@@ -839,12 +858,13 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       failedCustomBgUrl &&
       (failedCustomBgUrl === customBackground.url || failedCustomBgUrl === customBackground.mobileUrl)
   );
-  const isDataSaverBlockingCustomBg = Boolean(isDataSaverOn && isProEffective && customBackground?.url);
+  const isDataSaverBlockingCustomBg = Boolean((isDataSaverOn || isBatterySaver) && isProEffective && customBackground?.url);
   const isCustomBackgroundActive = Boolean(
     currentUser?.uid &&
       isProEffective &&
       customBackground?.url &&
       !isDataSaverOn &&
+      !isBatterySaver &&
       !customBgLoadFailed
   );
 
@@ -880,6 +900,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     if (activeThemeMix) {
+      ensureOptionalThemeFontLoaded(activeThemeMix.fontFamily);
       const contrast = evaluateAccentContrast(activeThemeMix.accentColor, effectiveDarkMode);
       const fontMeta = THEME_MIX_FONTS[activeThemeMix.fontFamily] || THEME_MIX_FONTS.jakarta;
       const radiusPx =
@@ -1035,16 +1056,16 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     void saveAppearanceTheme(next);
   }, [appearanceTheme, saveAppearanceTheme]);
 
-  const setBatterySaver = (enabled: boolean) => {
+  const setBatterySaver = useCallback((enabled: boolean) => {
     setIsBatterySaverState(enabled);
     try {
       localStorage.setItem('wavelink_lite_mode_manual', enabled ? 'true' : 'false');
     } catch {
       // ignore
     }
-  };
+  }, []);
 
-  const toggleBatterySaver = () => {
+  const toggleBatterySaver = useCallback(() => {
     setIsBatterySaverState((prev) => {
       const next = !prev;
       try {
@@ -1054,7 +1075,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       return next;
     });
-  };
+  }, []);
 
   const saveCustomBackground = useCallback(
     async (

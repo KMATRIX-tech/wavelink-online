@@ -72,6 +72,8 @@ export const ALLOWED_POST_CREATE_KEYS = new Set<string>([
   'sharesCount',
   'sharedBy',
   'viewsCount',
+  'viewCount',
+  'pinnedCommentId',
   'isBoosted',
   'tipsCount',
   'tipsTotalTZS',

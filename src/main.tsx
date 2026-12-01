@@ -21,11 +21,41 @@ if (typeof window !== 'undefined') {
   });
 }
 
-// Register PWA & FCM service worker for offline shell, installability, and push notifications
+// Register PWA & FCM service worker for offline shell, installability, update prompt, and push notifications
 if ('serviceWorker' in navigator) {
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (refreshing) return;
+    refreshing = true;
+    window.location.reload();
+  });
+
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('/firebase-messaging-sw.js', { scope: '/' })
+      .then((registration) => {
+        const notifyWaiting = (worker: ServiceWorker | null) => {
+          if (worker && navigator.serviceWorker.controller) {
+            window.dispatchEvent(
+              new CustomEvent('wavelink:sw-update-available', { detail: worker })
+            );
+          }
+        };
+
+        if (registration.waiting) {
+          notifyWaiting(registration.waiting);
+        }
+
+        registration.addEventListener('updatefound', () => {
+          const newWorker = registration.installing;
+          if (!newWorker) return;
+          newWorker.addEventListener('statechange', () => {
+            if (newWorker.state === 'installed') {
+              notifyWaiting(registration.waiting || newWorker);
+            }
+          });
+        });
+      })
       .catch((err) => {
         console.warn('ServiceWorker registration note:', err);
       });

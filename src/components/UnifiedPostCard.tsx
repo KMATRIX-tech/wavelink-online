@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Heart, Layers, Pin, Play } from 'lucide-react';
+import { Eye, Heart, Layers, Pin, Play } from 'lucide-react';
 import type { Post } from '../types';
 import { getCachedUserProfile } from '../firebase';
 import { cleanCaption } from '../utils/cleanCaption';
@@ -7,6 +7,13 @@ import { useAuth } from '../context/AuthContext';
 import { SensitiveMediaGate } from './SensitiveMediaGate';
 import { getMediaSafetyVisibility } from '../utils/contentModeration';
 import { resolveMediaDisplayUrl } from '../utils/mediaUrl';
+import { openProfileSheet } from '../context/ProfileSheetContext';
+import {
+  canShowPostViewCount,
+  formatViewCount,
+  getPostViewCount,
+  usePostViewTracker
+} from '../services/viewCountService';
 
 export interface UnifiedPostCardProps {
   post: Post;
@@ -244,9 +251,25 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
       () => activeGlobalPreviewPostId
     );
 
-    const { userProfile } = useAuth();
+    const { currentUser, userProfile } = useAuth();
     const mediaVisibility = getMediaSafetyVisibility(post.mediaSafety, userProfile);
     const creatorHandle = resolveCreatorHandle(post);
+    const cachedAuthor = post.authorId ? getCachedUserProfile(post.authorId) : null;
+    const showViewCount = canShowPostViewCount({
+      post,
+      viewerUid: currentUser?.uid,
+      authorProfile: cachedAuthor || (post.authorId === currentUser?.uid ? userProfile : null)
+    });
+    const resolvedViewCount = getPostViewCount(post);
+
+    usePostViewTracker({
+      post,
+      viewerUid: currentUser?.uid,
+      elementRef: cardRef,
+      videoRef,
+      isVideo,
+      enabled: mediaVisibility === 'show'
+    });
 
     // Subscribe to global single-active-preview coordinator
     useEffect(() => {
@@ -506,12 +529,28 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
             ) : null}
           </div>
 
-          {/* Bottom soft gradient + tiny creator @handle */}
+          {/* Bottom soft gradient + tiny creator @handle + optional owner view count */}
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/55 via-black/20 to-transparent" />
-          <div className="relative z-10 flex items-center justify-between">
-            <span className="text-[11px] font-bold text-white/95 truncate drop-shadow-xs">
+          <div className="relative z-10 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (post.authorId) openProfileSheet({ uid: post.authorId });
+              }}
+              className="text-[11px] font-bold text-white/95 truncate drop-shadow-xs hover:underline cursor-pointer"
+            >
               {creatorHandle}
-            </span>
+            </button>
+            {showViewCount && (
+              <span
+                title="Views"
+                className="inline-flex items-center gap-1 text-[10px] font-bold text-white/95 shrink-0 tabular-nums drop-shadow-xs"
+              >
+                <Eye size={11} />
+                <span>{formatViewCount(resolvedViewCount)}</span>
+              </span>
+            )}
           </div>
         </div>
       );
@@ -677,11 +716,27 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
           </button>
         )}
 
-        {/* Bottom soft gradient + creator's @handle in a tiny label */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/65 via-black/25 to-transparent z-10 flex items-end px-3 pb-2">
-          <span className="text-[11px] font-bold text-white/95 truncate drop-shadow-xs">
+        {/* Bottom soft gradient + creator's @handle + optional owner/public-video view count */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/65 via-black/25 to-transparent z-10 flex items-end justify-between gap-2 px-3 pb-2">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (post.authorId) openProfileSheet({ uid: post.authorId });
+            }}
+            className="pointer-events-auto text-[11px] font-bold text-white/95 truncate drop-shadow-xs hover:underline cursor-pointer"
+          >
             {creatorHandle}
-          </span>
+          </button>
+          {showViewCount && (
+            <span
+              title="Views"
+              className="inline-flex items-center gap-1 text-[10px] font-bold text-white/95 shrink-0 tabular-nums drop-shadow-xs"
+            >
+              <Eye size={11} />
+              <span>{formatViewCount(resolvedViewCount)}</span>
+            </span>
+          )}
         </div>
       </div>
     );

@@ -42,6 +42,7 @@ import {
   fetchUserProfileCached,
   getCachedUserProfile,
 } from '../firebase';
+import { triggerOneSignalNotifyNonBlocking } from '../services/oneSignalService';
 import {
   doc,
   setDoc,
@@ -60,7 +61,7 @@ import {
 import { sendWelinkChatMessage } from '../services/geminiService';
 import { sendNotification } from '../services/notificationService';
 import { Avatar } from './Avatar';
-import { computeDmConversationId } from './ChatChannelsView';
+import { computeDmConversationId } from '../utils/chatIds';
 import {
   fetchIceServersForCall,
   hasRelayIceServer,
@@ -1656,6 +1657,15 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         });
 
         if (meta.recipientId && meta.recipientId !== resolvedCallerUid) {
+          const dmConversationId = `dm_${[resolvedCallerUid, meta.recipientId].sort().join('_')}`;
+          triggerOneSignalNotifyNonBlocking({
+            type: 'call',
+            conversationId: dmConversationId,
+            recipientUid: meta.recipientId,
+            callId: activeCallId,
+            callType: normalizedMode,
+          });
+
           sendNotification({
             recipientId: meta.recipientId,
             actorId: resolvedCallerUid,

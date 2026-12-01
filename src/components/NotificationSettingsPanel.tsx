@@ -1,21 +1,27 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { UserNotificationSettings, FcmTokenEntry } from '../types';
+import { UserNotificationSettings } from '../types';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
-  fetchDeviceTokenFromUserDoc,
   fetchUserNotificationSettings,
-  getBrowserNotificationPermission,
-  getDeviceSavedTokenFromUserDoc,
-  getMessagingServiceWorkerRegistration,
-  getNotificationStatusKind,
-  getSavedDeviceToken,
-  requestPushPermissionAndSaveToken,
-  removeCurrentDeviceFcmToken,
-  saveUserNotificationSettings,
-  sendTestPushNotificationToSelf
+  saveUserNotificationSettings
 } from '../services/fcmService';
+import {
+  checkNotifyServerHealth,
+  clearRecentSendResults,
+  getOneSignalDiagnostics,
+  getRecentSendResults,
+  initOneSignal,
+  loginOneSignalUser,
+  NotifyServerHealthResult,
+  OneSignalDiagnostics,
+  OneSignalSendLogEntry,
+  optOutOneSignalPush,
+  requestOneSignalPushPermission,
+  sendOneSignalNotifyRequest,
+  subscribeToOneSignalStateChanges
+} from '../services/oneSignalService';
 import { AddToHomeScreenHintCard, PWAInstallButton } from './PWAInstallButton';
 import {
   Bell,
@@ -29,6 +35,7 @@ import {
   Eye,
   EyeOff,
   CheckCircle2,
+  XCircle,
   AlertCircle,
   Loader2,
   Smartphone,
@@ -36,7 +43,14 @@ import {
   Send,
   Volume2,
   Info,
-  RefreshCw
+  RefreshCw,
+  Trophy,
+  Megaphone,
+  Stethoscope,
+  BatteryCharging,
+  Trash2,
+  Share,
+  PlusSquare
 } from 'lucide-react';
 
 export const NotificationSettingsPanel: React.FC = () => {
@@ -48,13 +62,14 @@ export const NotificationSettingsPanel: React.FC = () => {
     ...(userProfile?.notificationSettings || {})
   }));
 
-  const [permissionState, setPermissionState] = useState<NotificationPermission | 'unsupported'>(() =>
-    getBrowserNotificationPermission()
+  const [diagnostics, setDiagnostics] = useState<OneSignalDiagnostics>(() =>
+    getOneSignalDiagnostics(currentUser?.uid)
   );
-  const [docDeviceToken, setDocDeviceToken] = useState<string | null>(() =>
-    getDeviceSavedTokenFromUserDoc(userProfile)
+  const [serverHealth, setServerHealth] = useState<NotifyServerHealthResult | null>(null);
+  const [sendHistory, setSendHistory] = useState<OneSignalSendLogEntry[]>(() =>
+    getRecentSendResults()
   );
-  const [registeredDevices, setRegisteredDevices] = useState<FcmTokenEntry[]>([]);
+
   const [isRechecking, setIsRechecking] = useState(false);
   const [isRequestingPermission, setIsRequestingPermission] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -64,7 +79,7 @@ export const NotificationSettingsPanel: React.FC = () => {
     text: string;
   } | null>(null);
 
-  // Load notification toggles from users/{uid}/settings/notifications
+  // Load notification preference toggles (existing feature; zero new Firestore reads)
   useEffect(() => {
     if (!currentUser?.uid) return;
     let cancelled = false;
@@ -73,55 +88,67 @@ export const NotificationSettingsPanel: React.FC = () => {
         if (!cancelled) setSettings(loaded);
       })
       .catch((err) => {
-        console.warn('[WaveLink Push] Could not load users/{uid}/settings/notifications:', err);
+        console.warn('[WaveLink Push] Could not load notification settings:', err);
       });
     return () => {
       cancelled = true;
     };
   }, [currentUser?.uid, userProfile?.notificationSettings]);
 
-  const refreshStatusFromBrowserAndFirestore = useCallback(
+  const runDoctorChecks = useCallback(
     async (showMessage = false) => {
-      const nextPermission = getBrowserNotificationPermission();
-      setPermissionState(nextPermission);
-
-      if (!currentUser?.uid) return;
       setIsRechecking(true);
       if (showMessage) setStatusFeedback(null);
       try {
-        const { tokenInDoc, allTokens } = await fetchDeviceTokenFromUserDoc(currentUser.uid);
-        setDocDeviceToken(tokenInDoc);
-        setRegisteredDevices(allTokens);
+        await initOneSignal().catch(() => false);
+        if (currentUser?.uid) {
+          await loginOneSignalUser(currentUser.uid).catch(() => false);
+        }
+        const [health] = await Promise.all([checkNotifyServerHealth()]);
+        const nextDiag = getOneSignalDiagnostics(currentUser?.uid);
+        setDiagnostics(nextDiag);
+        setServerHealth(health);
+        setSendHistory(getRecentSendResults());
+
         if (showMessage) {
-          if (nextPermission === 'denied') {
+          if (nextDiag.permission === 'denied') {
             setStatusFeedback({
               type: 'error',
-              text: 'Still blocked in the browser. Follow steps 1–3 above in Chrome, then tap Re-check.'
+              text: 'Notifications are blocked in your browser. Follow the Chrome unblock steps below and tap Re-check.'
             });
-          } else if (nextPermission === 'granted' && tokenInDoc) {
+          } else if (
+            nextDiag.permissionGranted &&
+            nextDiag.sdkReady &&
+            nextDiag.subscribed &&
+            nextDiag.userLinked &&
+            health.reachable &&
+            health.onesignalConfigured
+          ) {
             setStatusFeedback({
               type: 'success',
-              text: 'Notifications are On and this device token is saved in users/{uid}/fcmTokens.'
+              text: 'All 5 Notification Doctor checks are green! Ready to receive pushes even when WaveLink is closed.'
             });
-          } else if (nextPermission === 'granted' && !tokenInDoc) {
+          } else if (!nextDiag.appIdConfigured) {
+            setStatusFeedback({
+              type: 'error',
+              text: 'VITE_ONESIGNAL_APP_ID is not configured yet. Add your OneSignal App ID to your environment variables.'
+            });
+          } else if (!health.reachable) {
+            setStatusFeedback({
+              type: 'error',
+              text: health.error || 'Push server /health could not be reached.'
+            });
+          } else if (!health.onesignalConfigured) {
             setStatusFeedback({
               type: 'info',
-              text: 'Browser permission is now allowed! Tap "Enable notifications" to save your device token.'
+              text: 'Server is reachable, but ONESIGNAL_REST_API_KEY is not configured on the server yet.'
             });
           } else {
             setStatusFeedback({
               type: 'info',
-              text: 'Notifications are not set up yet. Tap "Enable notifications" to turn them on.'
+              text: 'Tap "Turn on notifications" above to finish subscribing this device.'
             });
           }
-        }
-      } catch (err: any) {
-        console.error('[WaveLink Push] Failed to check users/{uid}/fcmTokens:', err);
-        if (showMessage) {
-          setStatusFeedback({
-            type: 'error',
-            text: `Could not verify saved device token in Firestore: ${err?.message || String(err)}`
-          });
         }
       } finally {
         setIsRechecking(false);
@@ -130,44 +157,43 @@ export const NotificationSettingsPanel: React.FC = () => {
     [currentUser?.uid]
   );
 
-  // Verify Firestore subcollection token state when panel mounts
+  // Run Notification Doctor check on mount and subscribe to live OneSignal SDK / send-log updates
   useEffect(() => {
-    refreshStatusFromBrowserAndFirestore(false);
-  }, [refreshStatusFromBrowserAndFirestore]);
+    runDoctorChecks(false);
+    const unsub = subscribeToOneSignalStateChanges(() => {
+      setDiagnostics(getOneSignalDiagnostics(currentUser?.uid));
+      setSendHistory(getRecentSendResults());
+    });
+    return unsub;
+  }, [currentUser?.uid, runDoctorChecks]);
 
-  const handleEnableDevicePush = async () => {
+  const handleTurnOnNotifications = async () => {
     if (!currentUser) return;
     setIsRequestingPermission(true);
     setStatusFeedback(null);
-
     try {
-      const result = await requestPushPermissionAndSaveToken(currentUser.uid);
-      setPermissionState(result.permission);
-      if (result.success && result.token) {
-        setDocDeviceToken(result.token);
-        await refreshStatusFromBrowserAndFirestore(false);
+      const result = await requestOneSignalPushPermission(currentUser.uid);
+      setDiagnostics(getOneSignalDiagnostics(currentUser.uid));
+      if (result.success) {
         setStatusFeedback({
           type: 'success',
           text:
             language === 'sw'
-              ? 'Arifa za simu zimewashwa kwenye kifaa hiki!'
-              : 'Notifications are now On! Device token saved in users/{uid}/fcmTokens.'
+              ? 'Arifa za simu zimewashwa kupitia OneSignal!'
+              : 'Notifications are now On! Your device is subscribed and linked to your account.'
         });
         showGlobalToast(
           language === 'sw'
             ? 'Arifa zimewashwa kwenye kifaa hiki!'
-            : 'Notifications enabled on this device!'
+            : 'Notifications turned on for this device!'
         );
       } else {
         setStatusFeedback({
           type: 'error',
-          text:
-            result.error ||
-            'Could not enable notifications on this device.'
+          text: result.error || 'Could not turn on notifications on this device.'
         });
       }
     } catch (err: any) {
-      console.error('[WaveLink Push] Unexpected enable failure:', err);
       setStatusFeedback({
         type: 'error',
         text: err?.message || String(err) || 'Could not enable notifications.'
@@ -177,20 +203,19 @@ export const NotificationSettingsPanel: React.FC = () => {
     }
   };
 
-  const handleDisableDevicePush = async () => {
+  const handleTurnOffNotifications = async () => {
     if (!currentUser) return;
     setIsRequestingPermission(true);
     setStatusFeedback(null);
     try {
-      await removeCurrentDeviceFcmToken(currentUser.uid);
-      setDocDeviceToken(null);
-      await refreshStatusFromBrowserAndFirestore(false);
+      await optOutOneSignalPush();
+      setDiagnostics(getOneSignalDiagnostics(currentUser.uid));
       setStatusFeedback({
         type: 'success',
         text:
           language === 'sw'
-            ? 'Kifaa hiki kimeondolewa na hakitapokea tena arifa.'
-            : 'This device token has been removed from users/{uid}/fcmTokens.'
+            ? 'Arifa zimezimwa kwenye kifaa hiki.'
+            : 'Push notifications have been turned off on this device.'
       });
       showGlobalToast(
         language === 'sw'
@@ -198,10 +223,9 @@ export const NotificationSettingsPanel: React.FC = () => {
           : 'Push notifications turned off for this device.'
       );
     } catch (err: any) {
-      console.error('[WaveLink Push] Error removing device token:', err);
       setStatusFeedback({
         type: 'error',
-        text: `Could not turn off notifications on this device: ${err?.message || String(err)}`
+        text: `Could not turn off notifications: ${err?.message || String(err)}`
       });
     } finally {
       setIsRequestingPermission(false);
@@ -237,100 +261,29 @@ export const NotificationSettingsPanel: React.FC = () => {
     }
   };
 
-  const handleSendTestPush = async () => {
-    if (!currentUser) return;
+  const handleSendRealServerPush = async () => {
+    if (!currentUser?.uid) return;
     setIsSendingTest(true);
     setStatusFeedback(null);
-
     try {
-      if (typeof window === 'undefined' || !('Notification' in window)) {
+      const resp = await sendOneSignalNotifyRequest({
+        type: 'test',
+        recipientUid: currentUser.uid,
+        conversationId: 'notification_doctor'
+      });
+      setSendHistory(getRecentSendResults());
+      if (resp.ok) {
+        setStatusFeedback({
+          type: 'success',
+          text: `Real server push accepted by OneSignal${
+            resp.oneSignalId ? ` (ID: ${resp.oneSignalId})` : ''
+          }! You should receive it on this device within seconds.`
+        });
+      } else {
         setStatusFeedback({
           type: 'error',
-          text: 'Browser Notification API is not supported in this browser.'
-        });
-        return;
-      }
-
-      const currentPerm = Notification.permission;
-      setPermissionState(currentPerm);
-
-      if (currentPerm === 'denied') {
-        setStatusFeedback({
-          type: 'error',
-          text: 'Notifications are blocked in the browser. Follow the Chrome unblock steps above, then tap Re-check.'
-        });
-        return;
-      }
-
-      if (currentPerm !== 'granted') {
-        setStatusFeedback({
-          type: 'error',
-          text: 'Notification permission is not granted yet. Tap "Enable notifications" first.'
-        });
-        return;
-      }
-
-      // 1. Immediately verify device side using the service worker's showNotification
-      let swReg: ServiceWorkerRegistration;
-      try {
-        swReg = await getMessagingServiceWorkerRegistration();
-      } catch (swErr: any) {
-        console.error('[WaveLink Test Push] Service worker error:', swErr);
-        setStatusFeedback({
-          type: 'error',
-          text: `Service worker failed: ${swErr?.message || String(swErr)}`
-        });
-        return;
-      }
-
-      try {
-        await swReg.showNotification('WaveLink Test Notification', {
-          body: 'Device notifications are working! Checking server push...',
-          icon: '/pwa-192x192.png',
-          badge: '/pwa-192x192.png',
-          tag: 'wavelink-test-local'
-        } as any);
-      } catch (localErr: any) {
-        console.error('[WaveLink Test Push] Local showNotification error:', localErr);
-        setStatusFeedback({
-          type: 'error',
-          text: `Local notification failed (showNotification): ${localErr?.message || String(localErr)}`
-        });
-        return;
-      }
-
-      // 2. Also ask the server endpoint / function to send a real push if available
-      try {
-        const serverResult = await sendTestPushNotificationToSelf();
-        if (serverResult.sent && (serverResult.successCount || 0) > 0) {
-          setStatusFeedback({
-            type: 'success',
-            text:
-              language === 'sw'
-                ? `Arifa ya kifaa imeonyeshwa na arifa halisi ya seva imetumwa kwenye vifaa ${serverResult.successCount}!`
-                : `Local notification shown right away, and real server push delivered to ${serverResult.successCount} registered device${
-                    serverResult.successCount === 1 ? '' : 's'
-                  }!`
-          });
-        } else if (serverResult.reason === 'no_tokens') {
-          setStatusFeedback({
-            type: 'info',
-            text: 'Local notification worked on this device! No FCM token is saved on the server yet — tap "Enable notifications" to save your token.'
-          });
-        } else {
-          setStatusFeedback({
-            type: 'info',
-            text: `Local notification worked on this device! Server push response: ${
-              serverResult.error || serverResult.reason || 'Server push is not active in this environment.'
-            }`
-          });
-        }
-      } catch (serverErr: any) {
-        console.error('[WaveLink Test Push] Server push check failed:', serverErr);
-        setStatusFeedback({
-          type: 'info',
-          text: `Local notification worked on this device! Server push check failed: ${
-            serverErr?.message || String(serverErr)
+          text: `Server push failed (HTTP ${resp.httpStatus || 'network'}): ${
+            resp.error || 'Unknown error'
           }`
         });
       }
@@ -339,7 +292,13 @@ export const NotificationSettingsPanel: React.FC = () => {
     }
   };
 
-  const statusKind = getNotificationStatusKind(permissionState, docDeviceToken || getSavedDeviceToken());
+  const statusKind: 'on' | 'blocked' | 'not_set_up' =
+    diagnostics.permission === 'denied'
+      ? 'blocked'
+      : diagnostics.permissionGranted && diagnostics.subscribed
+      ? 'on'
+      : 'not_set_up';
+
   const isDeviceSubscribed = statusKind === 'on';
   const likesAndCommentsChecked =
     settings.likesAndComments !== undefined
@@ -350,11 +309,83 @@ export const NotificationSettingsPanel: React.FC = () => {
     statusKind === 'on'
       ? 'On'
       : statusKind === 'blocked'
-      ? 'Blocked in the browser'
+      ? 'Blocked in browser'
       : 'Not set up yet';
 
+  const doctorItems: Array<{
+    id: string;
+    label: string;
+    ok: boolean;
+    detail: string;
+  }> = [
+    {
+      id: 'permission',
+      label: 'Permission',
+      ok: diagnostics.permissionGranted,
+      detail:
+        diagnostics.permission === 'granted'
+          ? 'Allowed by browser'
+          : diagnostics.permission === 'denied'
+          ? 'Blocked in browser settings'
+          : diagnostics.permission === 'unsupported'
+          ? diagnostics.isIOS && !diagnostics.isStandalonePWA
+            ? 'Install to iPhone Home Screen first'
+            : 'Unsupported in this browser'
+          : 'Not asked yet — tap "Turn on notifications"'
+    },
+    {
+      id: 'sdk',
+      label: 'SDK ready',
+      ok: diagnostics.sdkReady,
+      detail: diagnostics.sdkReady
+        ? `OneSignal v16 active (${diagnostics.appIdPreview})`
+        : diagnostics.sdkError || 'Waiting for OneSignal SDK…'
+    },
+    {
+      id: 'subscribed',
+      label: 'Subscribed',
+      ok: diagnostics.subscribed,
+      detail: diagnostics.subscribed
+        ? diagnostics.subscriptionId
+          ? `Push subscription active (${diagnostics.subscriptionId.slice(0, 10)}…)`
+          : 'Opted in to OneSignal Web Push'
+        : 'Not subscribed yet'
+    },
+    {
+      id: 'linked',
+      label: 'User linked',
+      ok: diagnostics.userLinked,
+      detail: diagnostics.userLinked
+        ? `Linked as ${diagnostics.expectedUid?.slice(0, 10)}…`
+        : diagnostics.expectedUid
+        ? 'Not linked to your account ID yet'
+        : 'Sign in required'
+    },
+    {
+      id: 'server',
+      label: 'Server reachable',
+      ok: Boolean(serverHealth?.reachable && serverHealth?.onesignalConfigured),
+      detail: !serverHealth
+        ? 'Checking /health…'
+        : !serverHealth.reachable
+        ? serverHealth.error || `Unreachable (HTTP ${serverHealth.httpStatus})`
+        : !serverHealth.onesignalConfigured
+        ? `Reachable (${serverHealth.latencyMs}ms), but ONESIGNAL_REST_API_KEY / App ID missing on server`
+        : `Online & configured (${serverHealth.latencyMs}ms)`
+    }
+  ];
+
   const categoryItems: Array<{
-    key: 'messages' | 'calls' | 'followers' | 'likesAndComments' | 'followedPosts' | 'soundAndVibration';
+    key:
+      | 'messages'
+      | 'calls'
+      | 'followers'
+      | 'likesAndComments'
+      | 'followedPosts'
+      | 'dailyWave'
+      | 'challenges'
+      | 'announcements'
+      | 'soundAndVibration';
     label: string;
     desc: string;
     checked: boolean;
@@ -377,8 +408,8 @@ export const NotificationSettingsPanel: React.FC = () => {
       label: language === 'sw' ? 'Simu (Calls)' : 'Calls',
       desc:
         language === 'sw'
-          ? 'Arifa kubwa yenye vitufe vya Pokea (Answer) na Kataa (Decline)'
-          : 'High-priority incoming video & voice call alerts and missed call notices',
+          ? 'Arifa kubwa yenye kitufe cha Pokea (Answer)'
+          : 'High-priority incoming video & voice call alerts with Answer button',
       checked: settings.calls !== false,
       icon: <PhoneCall size={16} className="text-emerald-600" />,
       bg: 'bg-emerald-50'
@@ -420,6 +451,39 @@ export const NotificationSettingsPanel: React.FC = () => {
       bg: 'bg-amber-50'
     },
     {
+      key: 'dailyWave',
+      label: language === 'sw' ? 'Wimbi la Leo (Today’s Wave)' : "Today's Wave",
+      desc:
+        language === 'sw'
+          ? 'Kikumbusho kimoja chepesi cha swali la leo'
+          : 'A gentle reminder for the daily question',
+      checked: settings.dailyWave !== false,
+      icon: <Sparkles size={16} className="text-sky-600" />,
+      bg: 'bg-sky-50'
+    },
+    {
+      key: 'challenges',
+      label: language === 'sw' ? 'Mashindano (Challenges)' : 'Weekly Challenges',
+      desc:
+        language === 'sw'
+          ? 'Mwanzo wa mashindano mapya, upigaji kura na washindi'
+          : 'New weekly challenges, voting windows and winners',
+      checked: settings.challenges !== false,
+      icon: <Trophy size={16} className="text-amber-600" />,
+      bg: 'bg-amber-50'
+    },
+    {
+      key: 'announcements',
+      label: language === 'sw' ? 'Matangazo (Announcements)' : 'Announcements',
+      desc:
+        language === 'sw'
+          ? 'Taarifa muhimu za WaveLink na maboresho mapya'
+          : 'Important WaveLink updates and community notices',
+      checked: settings.announcements !== false,
+      icon: <Megaphone size={16} className="text-indigo-600" />,
+      bg: 'bg-indigo-50'
+    },
+    {
       key: 'soundAndVibration',
       label: language === 'sw' ? 'Sauti na Mtetemo (Sound / vibration)' : 'Sound and vibration',
       desc:
@@ -440,7 +504,7 @@ export const NotificationSettingsPanel: React.FC = () => {
         <AddToHomeScreenHintCard />
       </div>
 
-      {/* 1. Device Push Registration Card */}
+      {/* 1. OneSignal Device Push Card */}
       <div className="bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs space-y-4">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex items-start gap-3.5 max-w-xl">
@@ -464,7 +528,7 @@ export const NotificationSettingsPanel: React.FC = () => {
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-base font-extrabold text-stone-900">
-                  {language === 'sw' ? 'Arifa (Notifications)' : 'Notifications'}
+                  {language === 'sw' ? 'Arifa za Simu (Push Notifications)' : 'Push Notifications'}
                 </h3>
                 {statusKind === 'on' ? (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
@@ -487,27 +551,16 @@ export const NotificationSettingsPanel: React.FC = () => {
                 {t('notif.kind_explanation')}
               </p>
               <p className="text-[11px] text-stone-500 mt-1.5 font-medium">
-                Browser permission: <strong>{permissionState}</strong> • User profile token:{' '}
-                <strong>{docDeviceToken ? 'Saved on this device' : 'Not saved yet'}</strong>
+                Powered by <strong>OneSignal Web Push</strong> • Delivers messages &amp; calls even when WaveLink is closed.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap shrink-0">
-            <button
-              type="button"
-              onClick={handleSendTestPush}
-              disabled={isSendingTest}
-              className="px-3.5 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
-            >
-              {isSendingTest ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-              <span>{language === 'sw' ? 'Tuma arifa ya jaribio' : 'Send test notification'}</span>
-            </button>
-
             {isDeviceSubscribed ? (
               <button
                 type="button"
-                onClick={handleDisableDevicePush}
+                onClick={handleTurnOffNotifications}
                 disabled={isRequestingPermission}
                 className="px-3.5 py-2.5 rounded-xl bg-stone-100 hover:bg-rose-50 text-stone-700 hover:text-rose-600 border border-stone-200 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
               >
@@ -517,19 +570,19 @@ export const NotificationSettingsPanel: React.FC = () => {
             ) : (
               <button
                 type="button"
-                onClick={handleEnableDevicePush}
+                onClick={handleTurnOnNotifications}
                 disabled={isRequestingPermission}
                 className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-sm transition active:scale-95 cursor-pointer"
               >
                 {isRequestingPermission ? (
                   <>
                     <Loader2 size={15} className="animate-spin" />
-                    <span>{language === 'sw' ? 'Inawasha...' : 'Enabling...'}</span>
+                    <span>{language === 'sw' ? 'Inawasha...' : 'Turning on...'}</span>
                   </>
                 ) : (
                   <>
                     <Bell size={15} />
-                    <span>{language === 'sw' ? 'Washa arifa' : 'Enable notifications'}</span>
+                    <span>{language === 'sw' ? 'Washa arifa' : 'Turn on notifications'}</span>
                   </>
                 )}
               </button>
@@ -547,7 +600,7 @@ export const NotificationSettingsPanel: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => refreshStatusFromBrowserAndFirestore(true)}
+                onClick={() => runDoctorChecks(true)}
                 disabled={isRechecking}
                 className="px-3 py-1.5 rounded-lg bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
               >
@@ -563,27 +616,9 @@ export const NotificationSettingsPanel: React.FC = () => {
                 Open <strong>Notifications</strong> (or <strong>Permissions → Notifications</strong>) and change it from <strong>Block</strong> to <strong>Allow</strong>.
               </li>
               <li>
-                Tap <strong>Re-check</strong> above, then tap <strong>Enable notifications</strong>.
+                Tap <strong>Re-check</strong> above, then tap <strong>Turn on notifications</strong>.
               </li>
             </ol>
-          </div>
-        )}
-
-        {registeredDevices.length > 0 && (
-          <div className="pt-2 border-t border-stone-100">
-            <div className="text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1.5">
-              Registered devices ({registeredDevices.length})
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {registeredDevices.map((dev, idx) => (
-                <div
-                  key={`${dev.token || dev.deviceId || idx}`}
-                  className="px-2.5 py-1 rounded-lg bg-stone-50 border border-stone-200 text-[11px] text-stone-700 font-semibold"
-                >
-                  {dev.deviceName || dev.platform || 'Device'}
-                </div>
-              ))}
-            </div>
           </div>
         )}
 
@@ -609,7 +644,206 @@ export const NotificationSettingsPanel: React.FC = () => {
         )}
       </div>
 
-      {/* 2. Master Switch */}
+      {/* 2. Notification Doctor */}
+      <div className="bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs space-y-4">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2.5 rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-100">
+              <Stethoscope size={18} />
+            </div>
+            <div>
+              <h4 className="text-sm font-extrabold text-stone-900">Notification Doctor</h4>
+              <p className="text-xs text-stone-500">
+                Live health check for OneSignal Web Push &amp; your Render push server
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => runDoctorChecks(true)}
+              disabled={isRechecking}
+              className="px-3 py-2 rounded-xl bg-stone-100 hover:bg-stone-200/80 text-stone-700 border border-stone-200 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <RefreshCw size={13} className={isRechecking ? 'animate-spin' : ''} />
+              <span>{isRechecking ? 'Checking...' : 'Re-check'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSendRealServerPush}
+              disabled={isSendingTest}
+              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer"
+            >
+              {isSendingTest ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+              <span>
+                {isSendingTest ? 'Sending...' : 'Send me a REAL push through the server'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* 5 Green/Red Status Marks */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          {doctorItems.map((item) => (
+            <div
+              key={item.id}
+              className={`p-3 rounded-xl border ${
+                item.ok
+                  ? 'bg-emerald-50/70 border-emerald-200/90'
+                  : 'bg-rose-50/70 border-rose-200/90'
+              }`}
+            >
+              <div className="flex items-center gap-1.5">
+                {item.ok ? (
+                  <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
+                ) : (
+                  <XCircle size={15} className="text-rose-600 shrink-0" />
+                )}
+                <span
+                  className={`text-xs font-extrabold ${
+                    item.ok ? 'text-emerald-900' : 'text-rose-900'
+                  }`}
+                >
+                  {item.label}
+                </span>
+              </div>
+              <p
+                className={`text-[11px] mt-1 leading-snug break-words ${
+                  item.ok ? 'text-emerald-800/90' : 'text-rose-800/90'
+                }`}
+              >
+                {item.detail}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        {/* Last 5 Send Results with Exact Errors */}
+        <div className="pt-3 border-t border-stone-100 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-stone-500">
+              Last 5 push send results
+            </span>
+            {sendHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearRecentSendResults();
+                  setSendHistory([]);
+                }}
+                className="text-[11px] font-bold text-stone-500 hover:text-rose-600 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 size={11} />
+                <span>Clear log</span>
+              </button>
+            )}
+          </div>
+
+          {sendHistory.length === 0 ? (
+            <div className="p-3 rounded-xl bg-stone-50 border border-stone-200/70 text-xs text-stone-500">
+              No push attempts recorded on this device yet. Tap{' '}
+              <strong>Send me a REAL push through the server</strong> above to test end-to-end delivery.
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {sendHistory.map((entry) => (
+                <div
+                  key={entry.id}
+                  className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-3 ${
+                    entry.ok
+                      ? 'bg-emerald-50/50 border-emerald-200/80 text-emerald-950'
+                      : 'bg-rose-50/60 border-rose-200/80 text-rose-950'
+                  }`}
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    {entry.ok ? (
+                      <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle size={14} className="text-rose-600 shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap font-bold">
+                        <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-black/5">
+                          {entry.type}
+                        </span>
+                        <span>HTTP {entry.httpStatus || 'ERR'}</span>
+                        {entry.oneSignalId && (
+                          <span className="text-[10px] font-mono text-emerald-700 truncate">
+                            id: {entry.oneSignalId}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] mt-0.5 break-words opacity-90">
+                        {entry.ok
+                          ? entry.detail || 'Delivered to OneSignal'
+                          : entry.error || 'Unknown push error'}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] text-stone-500 shrink-0 whitespace-nowrap">
+                    {new Date(entry.timestamp).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit'
+                    })}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 3. Android Battery Help Card & iPhone Home Screen Note */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="p-4 rounded-2xl bg-emerald-50/80 border border-emerald-200 text-xs text-emerald-950 space-y-2">
+          <div className="flex items-center gap-2 font-extrabold text-emerald-900">
+            <BatteryCharging size={16} className="shrink-0 text-emerald-700" />
+            <span>Android phones: keep background pushes instant</span>
+          </div>
+          <p className="text-[11px] text-emerald-900/90 leading-relaxed">
+            Some Android phones (Samsung, Tecno, Infinix, Xiaomi, Oppo) pause browser notifications when the app is closed to save battery. Set Battery to <strong>Unrestricted</strong>:
+          </p>
+          <ol className="list-decimal pl-4 space-y-1 text-[11px] text-emerald-900/90 leading-relaxed">
+            <li>
+              Open Android <strong>Settings → Apps → Chrome</strong> (and <strong>WaveLink</strong> if installed).
+            </li>
+            <li>
+              Tap <strong>Battery</strong> (or <strong>App battery usage</strong>).
+            </li>
+            <li>
+              Select <strong>Unrestricted</strong> so messages and calls arrive immediately when the app is closed.
+            </li>
+          </ol>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-amber-50/90 border border-amber-200 text-xs text-amber-950 space-y-2">
+          <div className="flex items-center gap-2 font-extrabold text-amber-900">
+            <Info size={16} className="shrink-0 text-amber-700" />
+            <span>iPhone &amp; iPad note (iOS 16.4 or newer)</span>
+          </div>
+          <p className="text-[11px] text-amber-900/90 leading-relaxed">
+            Apple only allows Web Push notifications on iPhone when WaveLink is installed to your <strong>Home Screen</strong> on <strong>iOS 16.4 or newer</strong>:
+          </p>
+          <ol className="list-decimal pl-4 space-y-1 text-[11px] text-amber-900/90 leading-relaxed">
+            <li className="flex items-center gap-1.5">
+              <Share size={12} className="shrink-0 text-amber-700" />
+              <span>
+                Open WaveLink in <strong>Safari</strong> and tap the <strong>Share</strong> button.
+              </span>
+            </li>
+            <li className="flex items-center gap-1.5">
+              <PlusSquare size={12} className="shrink-0 text-amber-700" />
+              <span>
+                Tap <strong>Add to Home Screen</strong>, then open WaveLink from that Home Screen icon and tap <strong>Turn on notifications</strong>.
+              </span>
+            </li>
+          </ol>
+        </div>
+      </div>
+
+      {/* 4. Master Switch */}
       <div className="bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -662,7 +896,7 @@ export const NotificationSettingsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* 3. Per-Category Notification Toggles */}
+      {/* 5. Per-Category Notification Toggles */}
       <div
         className={`bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs space-y-4 transition-opacity ${
           settings.masterEnabled ? 'opacity-100' : 'opacity-50 pointer-events-none'
@@ -675,7 +909,7 @@ export const NotificationSettingsPanel: React.FC = () => {
           <p className="text-xs text-stone-500 mt-0.5">
             {language === 'sw'
               ? 'Chagua ni arifa zipi ungependa kupokea kutoka kwenye seva ya WaveLink.'
-              : 'Choose which push alerts WaveLink sends to your phone and computer.'}
+              : 'Choose which alerts WaveLink sends to your phone and computer.'}
           </p>
         </div>
 
@@ -713,7 +947,7 @@ export const NotificationSettingsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* 4. Message Preview Privacy Control */}
+      {/* 6. Message Preview Privacy Control */}
       <div
         className={`bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs space-y-3 transition-opacity ${
           settings.masterEnabled ? 'opacity-100' : 'opacity-50 pointer-events-none'
@@ -729,7 +963,7 @@ export const NotificationSettingsPanel: React.FC = () => {
                 Show Short Message Previews
               </h4>
               <p className="text-xs text-stone-500 mt-0.5">
-                Display a short snippet in message alerts, or hide previews completely on your lock screen.
+                Push alerts always use private fixed labels (&ldquo;New message&rdquo;, &ldquo;Sent a photo&rdquo;, &ldquo;Voice note&rdquo;); this switch controls in-app previews.
               </p>
             </div>
           </div>
@@ -754,7 +988,7 @@ export const NotificationSettingsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* 5. Quiet Hours */}
+      {/* 7. Quiet Hours */}
       <div
         className={`bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs space-y-4 transition-opacity ${
           settings.masterEnabled ? 'opacity-100' : 'opacity-50 pointer-events-none'
@@ -768,7 +1002,7 @@ export const NotificationSettingsPanel: React.FC = () => {
             <div>
               <h4 className="text-sm font-extrabold text-stone-900">Quiet Hours</h4>
               <p className="text-xs text-stone-500 mt-0.5">
-                Silence non-urgent push notifications from the server during your rest hours.
+                Silence non-urgent alerts during rest hours (default 21:00–07:00).
               </p>
             </div>
           </div>
@@ -800,7 +1034,7 @@ export const NotificationSettingsPanel: React.FC = () => {
               </label>
               <input
                 type="time"
-                value={settings.quietHoursStart || '22:00'}
+                value={settings.quietHoursStart || '21:00'}
                 onChange={(e) => handleUpdateSetting({ quietHoursStart: e.target.value })}
                 className="w-full px-3.5 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs font-bold text-stone-900 focus:outline-none focus:border-blue-600"
               />
@@ -820,27 +1054,11 @@ export const NotificationSettingsPanel: React.FC = () => {
         )}
       </div>
 
-      {/* 6. Honest Web Push Limits */}
-      <div className="p-4 rounded-2xl bg-amber-50/90 border border-amber-200 text-xs text-amber-950 space-y-1.5">
-        <div className="flex items-center gap-2 font-extrabold text-amber-900">
-          <Info size={15} className="shrink-0 text-amber-700" />
-          <span>How mobile notifications work on a web app</span>
-        </div>
-        <ul className="list-disc pl-5 space-y-1 text-[11px] text-amber-900/90 leading-relaxed">
-          <li>
-            <strong>Incoming calls:</strong> Web apps cannot take over the whole phone screen while your phone is locked like a native carrier call. Instead, incoming calls arrive as a loud, high-priority notification with <strong>Answer</strong> and <strong>Decline</strong> buttons.
-          </li>
-          <li>
-            <strong>iPhone &amp; iPad:</strong> Apple requires installing WaveLink to your Home Screen (Safari <strong>Share → Add to Home Screen</strong> on iOS 16.4+) and opening it from your Home Screen icon to receive push alerts.
-          </li>
-        </ul>
-      </div>
-
       {/* Security Note */}
       <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/80 flex items-center gap-2.5 text-[11px] text-stone-500">
         <ShieldCheck size={15} className="text-emerald-600 shrink-0" />
         <span>
-          Push notifications are sent exclusively by WaveLink Firebase Cloud Functions using your saved preferences, capped at 20 alerts/hour, and removed automatically when you sign out.
+          Privacy-first push: server-built fixed alert text (&ldquo;New message&rdquo;, &ldquo;Sent a photo&rdquo;, &ldquo;Voice note&rdquo;, &ldquo;Incoming call&rdquo;), strict sign-in verification, rate limits, and automatic OneSignal logout when you sign out.
         </span>
       </div>
     </div>

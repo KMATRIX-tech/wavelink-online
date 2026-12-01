@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { db } from '../firebase';
+import { db, isFirestoreQuotaError, notifyQuotaExceeded } from '../firebase';
 import { useAuth } from '../context/AuthContext';
+import { NotificationsSkeletonList, EmptyState, ErrorState } from './ui';
+import { openProfileSheet } from '../context/ProfileSheetContext';
 import {
   collection,
   query,
@@ -17,13 +19,14 @@ import {
   sendNotification
 } from '../services/notificationService';
 import {
-  fetchDeviceTokenFromUserDoc,
-  getBrowserNotificationPermission,
-  getDeviceSavedTokenFromUserDoc,
-  getNotificationStatusKind,
-  getSavedDeviceToken,
-  requestPushPermissionAndSaveToken
+  getNotificationStatusKind
 } from '../services/fcmService';
+import {
+  getBrowserPermission,
+  getOneSignalDiagnostics,
+  requestOneSignalPushPermission,
+  subscribeToOneSignalStateChanges
+} from '../services/oneSignalService';
 import {
   Bell,
   CheckCheck,
@@ -62,30 +65,26 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
   const [filterType, setFilterType] = useState<string>('all');
   const [isLoading, setIsLoading] = useState(true);
   const [permissionState, setPermissionState] = useState<NotificationPermission | 'unsupported'>(() =>
-    getBrowserNotificationPermission()
+    getBrowserPermission()
   );
-  const [savedTokenInDoc, setSavedTokenInDoc] = useState<string | null>(() =>
-    getDeviceSavedTokenFromUserDoc(userProfile) || getSavedDeviceToken()
-  );
+  const [savedTokenInDoc, setSavedTokenInDoc] = useState<string | null>(() => {
+    const diag = getOneSignalDiagnostics(currentUser?.uid);
+    return diag.subscribed ? diag.subscriptionId || 'onesignal_subscribed' : null;
+  });
   const [isEnablingPush, setIsEnablingPush] = useState(false);
   const [popoverError, setPopoverError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{ message: string; isQuota: boolean } | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
-    setPermissionState(getBrowserNotificationPermission());
-    setSavedTokenInDoc(getDeviceSavedTokenFromUserDoc(userProfile) || getSavedDeviceToken());
-    if (!currentUser?.uid) return;
-    let cancelled = false;
-    fetchDeviceTokenFromUserDoc(currentUser.uid)
-      .then((res) => {
-        if (!cancelled && res.tokenInDoc) {
-          setSavedTokenInDoc(res.tokenInDoc);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
+    const syncState = () => {
+      const diag = getOneSignalDiagnostics(currentUser?.uid);
+      setPermissionState(diag.permission);
+      setSavedTokenInDoc(diag.subscribed ? diag.subscriptionId || 'onesignal_subscribed' : null);
     };
-  }, [currentUser?.uid, userProfile, isOpen]);
+    syncState();
+    return subscribeToOneSignalStateChanges(syncState);
+  }, [currentUser?.uid, isOpen]);
 
   const statusKind = getNotificationStatusKind(permissionState, savedTokenInDoc);
   const isPushEnabled = statusKind === 'on';
@@ -127,10 +126,23 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
       limit(15)
     );
 
+    setLoadError(null);
     const unsub = onSnapshot(
       q,
-      applySnapshot,
-      () => {
+      (snap) => {
+        setLoadError(null);
+        applySnapshot(snap);
+      },
+      (err) => {
+        if (isFirestoreQuotaError(err)) {
+          notifyQuotaExceeded(err);
+          setLoadError({
+            isQuota: true,
+            message: 'Notifications are temporarily unavailable due to quota limits.'
+          });
+          setIsLoading(false);
+          return;
+        }
         // Fallback to single-field query if composite index is still building
         const simpleQ = query(
           collection(db, 'notifications'),
@@ -139,8 +151,21 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
         );
         fallbackUnsub = onSnapshot(
           simpleQ,
-          applySnapshot,
-          () => setIsLoading(false)
+          (snap) => {
+            setLoadError(null);
+            applySnapshot(snap);
+          },
+          (fallbackErr) => {
+            const isQuota = isFirestoreQuotaError(fallbackErr);
+            if (isQuota) notifyQuotaExceeded(fallbackErr);
+            setLoadError({
+              isQuota,
+              message: isQuota
+                ? 'Notifications are temporarily unavailable due to quota limits.'
+                : 'Could not load notifications right now.'
+            });
+            setIsLoading(false);
+          }
         );
       }
     );
@@ -149,7 +174,7 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
       unsub();
       if (fallbackUnsub) fallbackUnsub();
     };
-  }, [currentUser, userProfile?.blockedUserIds]);
+  }, [currentUser, userProfile?.blockedUserIds, reloadNonce]);
 
   // Click outside to close
   useEffect(() => {
@@ -206,7 +231,9 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
         onNavigateTab('feed');
       }
     } else if (notif.type === 'follow') {
-      if (onNavigateTab) {
+      if (notif.actorId) {
+        openProfileSheet({ uid: notif.actorId });
+      } else if (onNavigateTab) {
         onNavigateTab('directory');
       }
     }
@@ -271,11 +298,11 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
     setIsEnablingPush(true);
     setPopoverError(null);
     try {
-      const res = await requestPushPermissionAndSaveToken(currentUser.uid);
+      const res = await requestOneSignalPushPermission(currentUser.uid);
       setPermissionState(res.permission);
-      if (res.success && res.token) {
-        setSavedTokenInDoc(res.token);
-        showGlobalToast('Notifications enabled on this device!');
+      if (res.success) {
+        setSavedTokenInDoc(res.subscriptionId || 'onesignal_subscribed');
+        showGlobalToast('Notifications turned on! You will get alerts even when WaveLink is closed.');
       } else if (res.error) {
         setPopoverError(res.error);
         showGlobalToast(res.error);
@@ -324,18 +351,18 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
           setIsOpen((prev) => !prev);
           window.dispatchEvent(new CustomEvent('wavelink:bell-opened'));
         }}
-        className="relative min-h-[44px] min-w-[44px] p-2 rounded-xl bg-stone-100 hover:bg-stone-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 border border-stone-200/80 dark:border-stone-700 flex items-center justify-center transition active:scale-95 cursor-pointer"
+        className="relative w-11 h-11 min-h-[44px] min-w-[44px] rounded-xl bg-[var(--bg-subtle)] hover:opacity-90 text-[var(--text-primary)] border border-[var(--border-hairline)] flex items-center justify-center wl-pressable cursor-pointer shrink-0"
         title="Notifications"
         aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'}
       >
-        <Bell size={16} />
+        <Bell size={20} />
         {unreadCount > 0 ? (
-          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#F43F5E] text-white text-[10px] font-extrabold flex items-center justify-center ring-2 ring-white dark:ring-stone-900 shadow-xs">
+          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#F43F5E] text-white text-[10px] font-extrabold tabular-nums flex items-center justify-center ring-2 ring-[var(--bg-surface)] shadow-xs">
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         ) : (
           hasUnreadNotifications && (
-            <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-[#F43F5E] ring-2 ring-white dark:ring-stone-900" />
+            <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-[#F43F5E] ring-2 ring-[var(--bg-surface)]" />
           )
         )}
       </button>
@@ -378,15 +405,19 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
                 </button>
               )}
               <button
+                type="button"
                 onClick={handleOpenNotificationSettings}
-                className="p-1.5 rounded-lg text-slate-500 hover:text-[#3B82F6] hover:bg-blue-50 transition"
+                aria-label="Notification Settings"
+                className="p-2 rounded-lg text-slate-500 hover:text-[#3B82F6] hover:bg-blue-50 transition cursor-pointer"
                 title="Notification Settings"
               >
                 <Settings size={15} />
               </button>
               <button
+                type="button"
                 onClick={() => setIsOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-[#0F172A]"
+                aria-label="Close notifications"
+                className="p-2 rounded-lg text-slate-400 hover:text-[#0F172A] cursor-pointer"
               >
                 <X size={16} />
               </button>
@@ -472,28 +503,35 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
           {/* List Content */}
           <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
             {isLoading ? (
-              <div className="p-8 text-center text-slate-400 text-xs">
-                <div className="w-5 h-5 border-2 border-[#3B82F6] border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-                <span>Loading your notifications...</span>
+              <NotificationsSkeletonList count={4} />
+            ) : loadError && filteredNotifications.length === 0 ? (
+              <div className="p-3">
+                <ErrorState
+                  compact
+                  isQuotaExceeded={loadError.isQuota}
+                  message={loadError.message}
+                  onRetry={() => {
+                    setIsLoading(true);
+                    setReloadNonce((n) => n + 1);
+                  }}
+                />
               </div>
             ) : filteredNotifications.length === 0 ? (
-              <div className="p-8 text-center text-slate-400 space-y-2">
-                <Bell size={28} className="mx-auto opacity-30 text-[#3B82F6]" />
-                <p className="text-xs font-semibold text-[#0F172A]">
-                  {filterType === 'all'
-                    ? 'You have zero notifications right now'
-                    : `No ${filterType} alerts at this time`}
-                </p>
-                <p className="text-[11px]">
-                  Alerts for direct messages, WebRTC calls, post likes &amp; follows will appear here in real-time.
-                </p>
-                <button
-                  onClick={handleSendSampleAlert}
-                  className="mt-2 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-[#3B82F6] text-xs font-bold transition hover:bg-blue-100 inline-flex items-center gap-1.5 active:scale-95"
-                >
-                  <Sparkles size={13} className="text-[#10B981]" />
-                  <span>Simulate Community Alert</span>
-                </button>
+              <div className="p-3">
+                <EmptyState
+                  compact
+                  icon={<Bell size={22} />}
+                  title={
+                    filterType === 'all'
+                      ? 'All caught up'
+                      : `No ${filterType} alerts yet`
+                  }
+                  message="Alerts for messages, calls, likes, and follows appear here in real time."
+                  actionLabel={filterType !== 'all' ? 'Show all alerts' : 'Test notification'}
+                  onAction={
+                    filterType !== 'all' ? () => setFilterType('all') : handleSendSampleAlert
+                  }
+                />
               </div>
             ) : (
               filteredNotifications.map((n) => (
@@ -507,7 +545,18 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
                   }`}
                 >
                   <div className="flex items-start gap-2.5 min-w-0">
-                    <div className="relative shrink-0 mt-0.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (n.actorId) {
+                          setIsOpen(false);
+                          openProfileSheet({ uid: n.actorId });
+                        }
+                      }}
+                      aria-label={`View ${n.actorName || 'member'} profile`}
+                      className="relative shrink-0 mt-0.5 cursor-pointer rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
                       <img
                         src={n.actorPhotoURL || `https://api.dicebear.com/7.x/shapes/svg?seed=${n.actorId}`}
                         alt="Actor"
@@ -516,7 +565,7 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
                       <div className="absolute -bottom-1 -right-1 p-0.5 rounded-full bg-white ring-1 ring-slate-200">
                         {renderIcon(n.type)}
                       </div>
-                    </div>
+                    </button>
 
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">

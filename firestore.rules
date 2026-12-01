@@ -294,7 +294,18 @@ service cloud.firestore {
         (!('showReadReceipts' in p) || p.showReadReceipts == null || p.showReadReceipts is bool) &&
         (!('showTypingIndicator' in p) || p.showTypingIndicator == null || p.showTypingIndicator is bool) &&
         (!('showAchievementsAndChallenges' in p) || p.showAchievementsAndChallenges == null || p.showAchievementsAndChallenges is bool) &&
-        (!('isTeenAccount' in p) || p.isTeenAccount == null || p.isTeenAccount is bool)
+        (!('isTeenAccount' in p) || p.isTeenAccount == null || p.isTeenAccount is bool) &&
+        (!('showPublicViewCounts' in p) || p.showPublicViewCounts == null || p.showPublicViewCounts is bool)
+      );
+    }
+
+    function isValidPinnedPostIds(data) {
+      return !('pinnedPostIds' in data) || data.pinnedPostIds == null || (
+        data.pinnedPostIds is list &&
+        data.pinnedPostIds.size() <= 3 &&
+        (data.pinnedPostIds.size() < 1 || (data.pinnedPostIds[0] is string && data.pinnedPostIds[0].size() >= 1 && data.pinnedPostIds[0].size() <= 160)) &&
+        (data.pinnedPostIds.size() < 2 || (data.pinnedPostIds[1] is string && data.pinnedPostIds[1].size() >= 1 && data.pinnedPostIds[1].size() <= 160)) &&
+        (data.pinnedPostIds.size() < 3 || (data.pinnedPostIds[2] is string && data.pinnedPostIds[2].size() >= 1 && data.pinnedPostIds[2].size() <= 160))
       );
     }
 
@@ -323,6 +334,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'coverPresetId', 80) &&
         isValidOptionalString(data, 'coverType', 32) &&
         isValidOptionalString(data, 'pinnedPostId', 160) &&
+        isValidPinnedPostIds(data) &&
         isValidOptionalString(data, 'appearanceTheme', 40) &&
         isValidOptionalString(data, 'language', 16) &&
         isValidOptionalString(data, 'panAfricanLanguage', 24) &&
@@ -392,6 +404,7 @@ service cloud.firestore {
         (!changed.hasAny(['coverPresetId']) || isValidOptionalString(data, 'coverPresetId', 80)) &&
         (!changed.hasAny(['coverType']) || isValidOptionalString(data, 'coverType', 32)) &&
         (!changed.hasAny(['pinnedPostId']) || isValidOptionalString(data, 'pinnedPostId', 160)) &&
+        (!changed.hasAny(['pinnedPostIds']) || isValidPinnedPostIds(data)) &&
         (!changed.hasAny(['appearanceTheme']) || isValidOptionalString(data, 'appearanceTheme', 40)) &&
         (!changed.hasAny(['language']) || isValidOptionalString(data, 'language', 16)) &&
         (!changed.hasAny(['panAfricanLanguage']) || isValidOptionalString(data, 'panAfricanLanguage', 24)) &&
@@ -476,10 +489,11 @@ service cloud.firestore {
         (!('suspendedUntilMs' in data) || data.suspendedUntilMs == null || data.suspendedUntilMs == 0) &&
         (!('strikeHistory' in data)) &&
         (
-          !(data.get('isUnder18', false) == true || data.get('privacySettings', {}).get('isTeenAccount', false) == true) ||
+          !(data.get('isUnder18', false) == true || safeMap(data, 'privacySettings').get('isTeenAccount', false) == true) ||
           (
             data.get('sensitiveContentFilter', true) == true &&
-            data.get('parentalStatus', 'unverified_teen') == 'unverified_teen'
+            data.get('parentalStatus', 'unverified_teen') == 'unverified_teen' &&
+            safeMap(data, 'privacySettings').get('showPublicViewCounts', false) == false
           )
         ) &&
         (!('parentalLinkId' in data) || data.parentalLinkId == null) &&
@@ -552,10 +566,13 @@ service cloud.firestore {
           !(
             existing.get('isUnder18', false) == true ||
             incoming.get('isUnder18', false) == true ||
-            existing.get('privacySettings', {}).get('isTeenAccount', false) == true ||
-            incoming.get('privacySettings', {}).get('isTeenAccount', false) == true
+            safeMap(existing, 'privacySettings').get('isTeenAccount', false) == true ||
+            safeMap(incoming, 'privacySettings').get('isTeenAccount', false) == true
           ) ||
-          incoming.get('sensitiveContentFilter', true) == true
+          (
+            incoming.get('sensitiveContentFilter', true) == true &&
+            safeMap(incoming, 'privacySettings').get('showPublicViewCounts', false) == false
+          )
         ) &&
         (!existing.get('isUnder18', false) || incoming.get('isUnder18', true) == true) &&
         // Owner may only dismiss (clear to null) pendingWinnerCelebration, never forge one
@@ -644,6 +661,43 @@ service cloud.firestore {
           'usernameRecoveredBy',
           'usernameRecoveredSource'
         ]);
+    }
+
+    // Bounded self-progression update rule (daily check-in, post/comment/challenge XP, streak & earned badges)
+    // Enforces monotonic non-negative XP/level/streak bounds so users can persist their progression via client SDK without spoofing privileges.
+    function isSafeUserProgressionUpdate(userId) {
+      let incoming = request.resource.data;
+      let existing = resource.data;
+      let changed = incoming.diff(existing).affectedKeys();
+      let prevXp = existing.get('xp', 0) is number ? existing.get('xp', 0) : 0;
+      let nextXp = incoming.get('xp', 0);
+      let nextLevel = incoming.get('level', 1);
+      return isOwner(userId) &&
+        isNotBanned() &&
+        changed.hasOnly([
+          'xp',
+          'level',
+          'streak',
+          'longestStreak',
+          'daysActive',
+          'totalLikesReceived',
+          'badges',
+          'challengeStats',
+          'recentChallenges',
+          'xpDailyTracker',
+          'updatedAt'
+        ]) &&
+        nextXp is number && nextXp >= prevXp && nextXp <= prevXp + 2500 &&
+        nextLevel is number && nextLevel >= 1 && nextLevel <= 200 &&
+        (!('streak' in incoming) || (incoming.streak is number && incoming.streak >= 0 && incoming.streak <= 36500)) &&
+        (!('longestStreak' in incoming) || (incoming.longestStreak is number && incoming.longestStreak >= 0 && incoming.longestStreak <= 36500)) &&
+        (!('daysActive' in incoming) || (incoming.daysActive is number && incoming.daysActive >= 0 && incoming.daysActive <= 36500)) &&
+        (!('totalLikesReceived' in incoming) || (incoming.totalLikesReceived is number && incoming.totalLikesReceived >= 0)) &&
+        (!('badges' in incoming) || (incoming.badges is list && incoming.badges.size() <= 50)) &&
+        (!('recentChallenges' in incoming) || (incoming.recentChallenges is list && incoming.recentChallenges.size() <= 10)) &&
+        (!('challengeStats' in incoming) || incoming.challengeStats is map) &&
+        (!('xpDailyTracker' in incoming) || incoming.xpDailyTracker is map) &&
+        isValidOptionalString(incoming, 'updatedAt', 64);
     }
 
     // Admins can moderate user accounts or award official challenge prizes & badges
@@ -815,6 +869,8 @@ service cloud.firestore {
         data.get('savesCount', 0) == 0 &&
         data.get('sharesCount', 0) == 0 &&
         data.get('viewsCount', 0) == 0 &&
+        data.get('viewCount', 0) == 0 &&
+        (!('pinnedCommentId' in data) || data.pinnedCommentId == null) &&
         data.get('isBoosted', false) == false &&
         data.get('tipsCount', 0) == 0 &&
         data.get('tipsTotalTZS', 0) == 0 &&
@@ -833,7 +889,9 @@ service cloud.firestore {
         isPostMediaFieldValidOnUpdate(data, 'thumbnailUrl') &&
         isPostMediaFieldValidOnUpdate(data, 'imageUrl') &&
         isPostMediaFieldValidOnUpdate(data, 'videoUrl') &&
-        data.get('duration', 0) is number && data.get('duration', 0) >= 0 && data.get('duration', 0) <= 90.5;
+        data.get('duration', 0) is number && data.get('duration', 0) >= 0 && data.get('duration', 0) <= 90.5 &&
+        (!('viewCount' in data) || data.viewCount == null || (data.viewCount is number && data.viewCount >= 0)) &&
+        (!('pinnedCommentId' in data) || data.pinnedCommentId == null || (data.pinnedCommentId is string && data.pinnedCommentId.size() <= 160));
     }
 
     // Teen account posting safeguard (evaluates getUserDoc() at most once, null-safe on parentalSettings)
@@ -972,7 +1030,7 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isSignedIn();
       allow create: if isValidId(userId) && (isSafeUserProfileCreate(userId) || isOwnerBootstrapProfile(userId));
-      allow update: if isValidId(userId) && (isSafeUserProfileUpdate(userId) || isAdminModerationUserUpdate() || isAdminUsernameRecoveryUpdate(userId));
+      allow update: if isValidId(userId) && (isSafeUserProfileUpdate(userId) || isSafeUserProgressionUpdate(userId) || isAdminModerationUserUpdate() || isAdminUsernameRecoveryUpdate(userId));
       allow delete: if isSuperAdmin() || (isValidId(userId) && isOwner(userId));
 
       // Device FCM Push Notification Tokens — strictly private to the user
@@ -1163,6 +1221,88 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
+    // Today's Wave — 1 small daily document (/daily_waves/{YYYY-MM-DD}) for Home -> Today tab
+    // Single-doc get only for signed-in users; admin can set daily question; users can only write their own answersByUid[uid] entry.
+    function isValidDailyWaveDateKey(dateKey) {
+      return dateKey is string && dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidDailyWaveAnswer(ans) {
+      return ans is map &&
+        ans.keys().hasAll(['uid', 'authorName', 'type', 'createdAt']) &&
+        ans.keys().hasOnly([
+          'uid',
+          'authorName',
+          'authorUsername',
+          'authorPhotoURL',
+          'type',
+          'text',
+          'mediaUrl',
+          'voiceDurationSec',
+          'createdAt'
+        ]) &&
+        ans.uid == request.auth.uid &&
+        ans.authorName is string && ans.authorName.size() >= 1 && ans.authorName.size() <= 80 &&
+        isValidOptionalString(ans, 'authorUsername', 40) &&
+        isOptionalHttpsUrl(ans, 'authorPhotoURL') &&
+        ans.type in ['text', 'photo', 'voice'] &&
+        isValidOptionalString(ans, 'text', 280) &&
+        isOptionalHttpsUrl(ans, 'mediaUrl') &&
+        (!('voiceDurationSec' in ans) || ans.voiceDurationSec == null || (ans.voiceDurationSec is number && ans.voiceDurationSec >= 0 && ans.voiceDurationSec <= 30)) &&
+        ans.createdAt is string && ans.createdAt.size() >= 10 && ans.createdAt.size() <= 64;
+    }
+
+    match /daily_waves/{dateKey} {
+      allow get: if isSignedIn() && isValidDailyWaveDateKey(dateKey);
+      allow list: if isAdmin();
+      allow create: if isValidDailyWaveDateKey(dateKey) && (
+        (
+          isAdmin() &&
+          request.resource.data.dateKey == dateKey &&
+          request.resource.data.question is string &&
+          request.resource.data.question.size() >= 4 &&
+          request.resource.data.question.size() <= 220 &&
+          isValidOptionalString(request.resource.data, 'questionSw', 220)
+        ) || (
+          isSignedIn() && isNotBanned() &&
+          request.resource.data.keys().hasOnly(['dateKey', 'question', 'questionSw', 'answersByUid', 'updatedAt']) &&
+          request.resource.data.dateKey == dateKey &&
+          request.resource.data.question is string &&
+          request.resource.data.question.size() >= 4 &&
+          request.resource.data.question.size() <= 220 &&
+          isValidOptionalString(request.resource.data, 'questionSw', 220) &&
+          request.resource.data.answersByUid is map &&
+          request.resource.data.answersByUid.keys().hasOnly([request.auth.uid]) &&
+          isValidDailyWaveAnswer(request.resource.data.answersByUid[request.auth.uid])
+        )
+      );
+      allow update: if isValidDailyWaveDateKey(dateKey) && (
+        (
+          isAdmin() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'dateKey',
+            'question',
+            'questionSw',
+            'updatedBy',
+            'updatedAt'
+          ]) &&
+          request.resource.data.question is string &&
+          request.resource.data.question.size() >= 4 &&
+          request.resource.data.question.size() <= 220 &&
+          isValidOptionalString(request.resource.data, 'questionSw', 220)
+        ) || (
+          isSignedIn() && isNotBanned() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answersByUid', 'updatedAt']) &&
+          request.resource.data.answersByUid is map &&
+          request.resource.data.answersByUid.size() <= 80 &&
+          request.resource.data.answersByUid.diff(resource.data.get('answersByUid', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+          (request.auth.uid in request.resource.data.answersByUid) &&
+          isValidDailyWaveAnswer(request.resource.data.answersByUid[request.auth.uid])
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
     // Top-level private 'Saved Posts' collection
     match /savedPosts/{savedPostId} {
       allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
@@ -1184,7 +1324,14 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidPostPayload(request.resource.data) && (
         (
           resource.data.authorId == request.auth.uid &&
-          areImmutableFieldsUnchanged(['authorId', 'createdAt', 'challengeId', 'isBoosted', 'boostedUntil', 'boostTier', 'tipsTotalTZS', 'tipsCount', 'isHidden', 'moderationStatus', 'moderationReason', 'reportCount', 'reportedBy'])
+          areImmutableFieldsUnchanged(['authorId', 'createdAt', 'challengeId', 'isBoosted', 'boostedUntil', 'boostTier', 'tipsTotalTZS', 'tipsCount', 'isHidden', 'moderationStatus', 'moderationReason', 'reportCount', 'reportedBy', 'viewCount'])
+        ) ||
+        (
+          resource.data.authorId != request.auth.uid &&
+          !isBlockedMutual(resource.data.get('authorId', '')) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewCount']) &&
+          request.resource.data.viewCount is int &&
+          request.resource.data.viewCount == (resource.data.get('viewCount', 0) is number ? resource.data.get('viewCount', 0) : 0) + 1
         ) ||
         (
           !isBlockedMutual(resource.data.get('authorId', '')) &&
@@ -2107,6 +2254,103 @@ service cloud.firestore {
       allow get: if isValidId(reqId) && (isSuperAdmin() || isParentOrTeenParticipant(resource.data));
       allow list: if isSuperAdmin() || isParentOrTeenParticipant(resource.data);
       allow create, update, delete: if false;
+    }
+
+    // ===============================================================
+    // AGGREGATED CREATOR INSIGHTS / VIEW COUNTS (/stats/{userId})
+    // - Strictly owner-only read (counts only; zero viewer identities).
+    // - Non-owners may only increment today's bucket by bounded amounts
+    //   (profile: 0..1, posts: 0..10 per batched flush, sum >= 1).
+    // - Owners may only prune stale >30-day keys from dayCounts without
+    //   adding or modifying any count.
+    // ===============================================================
+    function isValidStatsDateKey(d) {
+      return d is string && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidStatsCreate(userId) {
+      let data = request.resource.data;
+      let d = data.get('lastUpdatedDay', '');
+      let day = (data.get('dayCounts', null) is map && d in data.dayCounts && data.dayCounts[d] is map)
+        ? data.dayCounts[d]
+        : {};
+      let p = day.get('profile', 0);
+      let pv = day.get('posts', 0);
+      return isValidId(userId) &&
+        isSignedIn() &&
+        !isOwner(userId) &&
+        !isBlockedMutual(userId) &&
+        data.keys().hasOnly(['profileViews', 'dayCounts', 'lastUpdatedDay', 'updatedAt']) &&
+        isValidStatsDateKey(d) &&
+        isValidOptionalString(data, 'updatedAt', 64) &&
+        ('dayCounts' in data) && data.dayCounts is map && data.dayCounts.size() == 1 &&
+        (d in data.dayCounts) && data.dayCounts[d] is map &&
+        day.keys().hasOnly(['profile', 'posts']) &&
+        p is int && p >= 0 && p <= 1 &&
+        pv is int && pv >= 0 && pv <= 10 &&
+        (p + pv) >= 1 &&
+        data.get('profileViews', 0) is int &&
+        data.get('profileViews', 0) == p;
+    }
+
+    function isValidStatsDayBucketDelta(prevDay, nextDay, prevTotal, nextTotal) {
+      let nextP = nextDay.get('profile', 0);
+      let prevP = prevDay.get('profile', 0);
+      let nextPv = nextDay.get('posts', 0);
+      let prevPv = prevDay.get('posts', 0);
+      let pDelta = nextP - prevP;
+      let pvDelta = nextPv - prevPv;
+      return nextDay.keys().hasOnly(['profile', 'posts']) &&
+        nextP is int && nextPv is int &&
+        pDelta >= 0 && pDelta <= 1 &&
+        pvDelta >= 0 && pvDelta <= 10 &&
+        (pDelta + pvDelta) >= 1 &&
+        nextTotal is int &&
+        nextTotal == prevTotal + pDelta;
+    }
+
+    function isValidStatsViewerIncrement(userId) {
+      let incoming = request.resource.data;
+      let existing = resource.data;
+      let d = incoming.get('lastUpdatedDay', '');
+      let prevDays = safeMap(existing, 'dayCounts');
+      let nextDays = incoming.get('dayCounts', null);
+      let prevDay = (d in prevDays && prevDays[d] is map) ? prevDays[d] : {};
+      let nextDay = (nextDays is map && d in nextDays && nextDays[d] is map) ? nextDays[d] : {};
+      return isValidId(userId) &&
+        isSignedIn() &&
+        !isOwner(userId) &&
+        !isBlockedMutual(userId) &&
+        incoming.diff(existing).affectedKeys().hasOnly(['profileViews', 'dayCounts', 'lastUpdatedDay', 'updatedAt']) &&
+        isValidStatsDateKey(d) &&
+        isValidOptionalString(incoming, 'updatedAt', 64) &&
+        nextDays is map &&
+        nextDays.diff(prevDays).affectedKeys().hasOnly([d]) &&
+        (d in nextDays) && nextDays[d] is map &&
+        isValidStatsDayBucketDelta(prevDay, nextDay, existing.get('profileViews', 0), incoming.get('profileViews', 0));
+    }
+
+    function isValidStatsOwnerPrune(userId) {
+      let incoming = request.resource.data;
+      let existing = resource.data;
+      let prevDays = safeMap(existing, 'dayCounts');
+      let nextDays = incoming.get('dayCounts', null);
+      return isValidId(userId) &&
+        isOwner(userId) &&
+        incoming.diff(existing).affectedKeys().hasOnly(['dayCounts', 'updatedAt']) &&
+        isValidOptionalString(incoming, 'updatedAt', 64) &&
+        nextDays is map &&
+        nextDays.diff(prevDays).addedKeys().size() == 0 &&
+        nextDays.diff(prevDays).changedKeys().size() == 0 &&
+        nextDays.diff(prevDays).removedKeys().size() >= 1;
+    }
+
+    match /stats/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidStatsCreate(userId);
+      allow update: if isValidStatsViewerIncrement(userId) || isValidStatsOwnerPrune(userId);
+      allow delete: if isAdmin();
     }
   }
 }

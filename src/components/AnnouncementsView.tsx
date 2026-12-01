@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType, cleanFirestoreData } from '../firebase';
+import {
+  db,
+  handleFirestoreError,
+  OperationType,
+  cleanFirestoreData,
+  isFirestoreQuotaError,
+  notifyQuotaExceeded
+} from '../firebase';
+import { FeedSkeletonList, EmptyState, ErrorState, SearchInput, Button } from './ui';
 import {
   collection,
   query,
@@ -40,6 +48,8 @@ export const AnnouncementsView: React.FC = () => {
   const { currentUser, userProfile, isAdmin, isProEffective, showGlobalToast } = useAuth();
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<{ message: string; isQuota: boolean } | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [activeFilter, setActiveFilter] = useState<'all' | 'event' | 'schedule' | 'announcement'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -63,6 +73,8 @@ export const AnnouncementsView: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    setIsLoading(true);
+    setLoadError(null);
     const q = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(20));
     const unsub = onSnapshot(
       q,
@@ -76,16 +88,25 @@ export const AnnouncementsView: React.FC = () => {
           return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
         });
         setAnnouncements(list);
+        setLoadError(null);
         setIsLoading(false);
       },
       (err) => {
         console.warn('Notice board listener notice:', err);
+        const isQuota = isFirestoreQuotaError(err);
+        if (isQuota) notifyQuotaExceeded(err);
+        setLoadError({
+          isQuota,
+          message: isQuota
+            ? 'Community notices are temporarily busy due to service quota limits.'
+            : 'Could not load community notices right now.'
+        });
         setIsLoading(false);
       }
     );
 
     return () => unsub();
-  }, []);
+  }, [reloadNonce]);
 
   const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -375,54 +396,44 @@ export const AnnouncementsView: React.FC = () => {
           </button>
         </div>
 
-        <div className="relative w-full sm:w-64 shrink-0">
-          <Search size={14} className="absolute left-3 top-2.5 text-slate-400 pointer-events-none" />
-          <input
-            type="text"
+        <div className="w-full sm:w-64 shrink-0">
+          <SearchInput
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={setSearchQuery}
             placeholder="Filter by title or venue..."
-            className="w-full pl-8 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-blue-500"
+            ariaLabel="Filter notices and events"
           />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
-            >
-              <X size={13} />
-            </button>
-          )}
         </div>
       </div>
 
       {/* Announcements & Events Feed List */}
       <div className="space-y-4">
         {isLoading ? (
-          <div className="py-16 text-center bg-white border border-slate-200/90 rounded-2xl text-slate-500 text-xs flex flex-col items-center gap-2">
-            <Loader2 size={24} className="animate-spin text-blue-600" />
-            <span>Loading community notice board...</span>
-          </div>
+          <FeedSkeletonList count={3} />
+        ) : loadError && filteredAnnouncements.length === 0 ? (
+          <ErrorState
+            isQuotaExceeded={loadError.isQuota}
+            message={loadError.message}
+            onRetry={() => setReloadNonce((n) => n + 1)}
+          />
         ) : filteredAnnouncements.length === 0 ? (
-          <div className="text-center py-16 bg-white border border-slate-200/90 rounded-2xl p-8 shadow-2xs">
-            <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 mx-auto flex items-center justify-center mb-3">
-              <CalendarDays size={24} />
-            </div>
-            <h4 className="text-base font-extrabold text-slate-900">
-              No Events or Notices Found
-            </h4>
-            <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-              Be the first to publish an upcoming community event, gathering, or service schedule on the Notice Board.
-            </p>
-            <button
-              type="button"
-              onClick={() => setIsCreateModalOpen(true)}
-              className="mt-4 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-xs"
-            >
-              <PlusCircle size={15} />
-              <span>Post First Event</span>
-            </button>
-          </div>
+          <EmptyState
+            icon={<CalendarDays size={24} />}
+            title="No events or notices yet"
+            message={
+              searchQuery.trim()
+                ? 'No notices match your current search filter.'
+                : 'Share an upcoming community event, gathering, or announcement.'
+            }
+            actionLabel={searchQuery.trim() ? 'Clear search' : 'Post Event / Notice'}
+            onAction={() => {
+              if (searchQuery.trim()) {
+                setSearchQuery('');
+              } else {
+                setIsCreateModalOpen(true);
+              }
+            }}
+          />
         ) : (
           filteredAnnouncements.map((ann) => (
             <RichEventCard

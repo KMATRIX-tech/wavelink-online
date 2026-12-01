@@ -5,6 +5,7 @@ import {
   Bookmark,
   CheckCircle2,
   Crown,
+  Eye,
   Flame,
   Heart,
   MessageCircle,
@@ -40,6 +41,12 @@ import {
   uploadImageToCloudinary
 } from '../utils/mediaStorage';
 import { useBottomSheetLock } from '../utils/sheetLock';
+import { openProfileSheet } from '../context/ProfileSheetContext';
+import {
+  canShowPostViewCount,
+  formatViewCount,
+  getPostViewCount
+} from '../services/viewCountService';
 
 export interface ProfileBadgeInfo {
   id: 'streak' | 'pro' | 'verified' | 'early_member' | 'top_supporter';
@@ -457,6 +464,7 @@ interface ProfilePostViewerModalProps {
   onClose: () => void;
   currentUserId?: string;
   pinnedPostId?: string;
+  pinnedPostIds?: string[];
   savedPostIds: string[];
   isOwnProfile: boolean;
   language: 'en' | 'sw';
@@ -472,6 +480,7 @@ export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
   onClose,
   currentUserId,
   pinnedPostId,
+  pinnedPostIds,
   savedPostIds,
   isOwnProfile,
   language,
@@ -564,7 +573,19 @@ export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
         {posts.map((post) => {
           const isLiked = Boolean(currentUserId && post.likes?.includes(currentUserId));
           const isSaved = savedPostIds.includes(post.id);
-          const isPinned = pinnedPostId === post.id;
+          const effectivePinned = Array.isArray(pinnedPostIds)
+            ? pinnedPostIds
+            : pinnedPostId
+            ? [pinnedPostId]
+            : [];
+          const isPinned = effectivePinned.includes(post.id);
+          const authorProfileCached = post.authorId ? getCachedUserProfile(post.authorId) : null;
+          const showViews = canShowPostViewCount({
+            post,
+            viewerUid: currentUserId,
+            authorProfile: authorProfileCached
+          });
+          const resolvedViews = getPostViewCount(post);
           const images = (
             Array.isArray(post.imageUrls) && post.imageUrls.length > 0
               ? post.imageUrls
@@ -598,13 +619,18 @@ export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
                     fallbackName={post.authorName}
                     size={40}
                     showStatus={true}
-                    className="border border-[var(--border-hairline)] rounded-full"
+                    onClick={() => openProfileSheet({ uid: post.authorId })}
+                    className="border border-[var(--border-hairline)] rounded-full cursor-pointer"
                   />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-extrabold text-sm text-[var(--text-primary)] truncate">
+                      <button
+                        type="button"
+                        onClick={() => openProfileSheet({ uid: post.authorId })}
+                        className="font-extrabold text-sm text-[var(--text-primary)] truncate hover:underline cursor-pointer"
+                      >
                         {post.authorName}
-                      </span>
+                      </button>
                       {isPinned && (
                         <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-extrabold inline-flex items-center gap-1">
                           <Pin size={10} />
@@ -715,6 +741,16 @@ export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
                     <Share2 size={15} />
                     <span>{language === 'sw' ? 'Shiriki' : 'Share'}</span>
                   </button>
+
+                  {showViews && (
+                    <span
+                      title="Views"
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-hairline)] text-xs font-extrabold inline-flex items-center gap-1.5 tabular-nums"
+                    >
+                      <Eye size={14} />
+                      <span>{formatViewCount(resolvedViews)}</span>
+                    </span>
+                  )}
                 </div>
 
                 <button
