@@ -89,6 +89,11 @@ import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import { saveFeedSnapshot, loadFeedSnapshot } from '../utils/offlineCache';
 import { TodayView } from './TodayView';
 import {
+  useBackCloseLayer,
+  saveScrollPosition,
+  restoreScrollPosition
+} from '../utils/scrollAndBack';
+import {
   ThumbsUp,
   Heart,
   MessageCircle,
@@ -511,6 +516,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [inlineVideoTrimEnd, setInlineVideoTrimEnd] = useState<number>(90);
   const [inlineVideoNeedsTrim, setInlineVideoNeedsTrim] = useState<boolean>(false);
   const [isSubmittingPost, setIsSubmittingPost] = useState(false);
+  const isSubmittingPostRef = useRef(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [postNotice, setPostNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [cachedInlineUploadedUrl, setCachedInlineUploadedUrl] = useState<string>('');
@@ -519,7 +525,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
     caption: string;
     previewUrl: string | null;
     mediaType: 'image' | 'text';
-    status: 'posting' | 'failed';
+    status: 'posting' | 'sent' | 'failed';
     progress: number;
     error?: string;
   } | null>(null);
@@ -577,10 +583,32 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [pendingSaveIds, setPendingSaveIds] = useState<Record<string, boolean>>({});
   const [pendingFollowIds, setPendingFollowIds] = useState<Record<string, boolean>>({});
   const [submittingCommentMap, setSubmittingCommentMap] = useState<Record<string, boolean>>({});
+  const [confirmedInlineCommentIds, setConfirmedInlineCommentIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [toastNotice, setToastNotice] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [feedLoadError, setFeedLoadError] = useState<{ message: string; isQuota: boolean } | null>(null);
   const toastTimeoutRef = useRef<any>(null);
+
+  // Predictable Back Button & Scroll Memory for Feed overlays, sheets, and lightboxes
+  useBackCloseLayer('feed_focused_post', Boolean(focusedPost), () => setFocusedPost(null));
+  useBackCloseLayer('feed_comments_sheet', Boolean(activeCommentsPost), () => setActiveCommentsPost(null));
+  useBackCloseLayer('feed_share_sheet', Boolean(activeSharePost), () => setActiveSharePost(null));
+  useBackCloseLayer('feed_ai_info', Boolean(activeAiInfoPost), () => setActiveAiInfoPost(null));
+  useBackCloseLayer('feed_report_modal', Boolean(reportingPost), () => setReportingPost(null));
+  useBackCloseLayer('feed_tip_modal', Boolean(tippingPost), () => setTippingPost(null));
+  useBackCloseLayer('feed_boost_modal', Boolean(boostingPost), () => setBoostingPost(null));
+  useBackCloseLayer('feed_spark_modal', Boolean(postsForSpark), () => setPostsForSpark(null));
+  useBackCloseLayer('feed_lightbox', Boolean(lightboxState), () => setLightboxState(null));
+
+  const prevFocusedPostRef = useRef<Post | null>(null);
+  useEffect(() => {
+    if (focusedPost && !prevFocusedPostRef.current) {
+      saveScrollPosition('feed_before_modal');
+    } else if (!focusedPost && prevFocusedPostRef.current) {
+      restoreScrollPosition('feed_before_modal');
+    }
+    prevFocusedPostRef.current = focusedPost;
+  }, [focusedPost]);
 
   useEffect(() => {
     return () => {
@@ -819,6 +847,13 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
     const previousFollowedIds = [...followedIds];
     const isAlreadyFollowing = previousFollowedIds.includes(targetUser.id);
+    const nextFollowing = isAlreadyFollowing
+      ? previousFollowedIds.filter((id) => id !== targetUser.id)
+      : [...previousFollowedIds, targetUser.id];
+
+    // 0ms optimistic UI update
+    setFollowedIds(nextFollowing);
+
     if (!isAlreadyFollowing) {
       const cachedTarget = getCachedUserProfile(targetUser.id) || (targetUser as UserProfile);
       if (cachedTarget) {
@@ -828,6 +863,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
           );
           const targetTeen = getTeenRestrictionState(cachedTarget);
           if (targetTeen.isTeen && targetTeen.requireFollowerApproval) {
+            setFollowedIds(previousFollowedIds);
             await submitTeenFollowRequest(targetUser.id);
             showToast('Follow request sent!', 'success');
             setPendingFollowIds((prev) => ({ ...prev, [targetUser.id]: false }));
@@ -838,10 +874,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
         }
       }
     }
-    const nextFollowing = isAlreadyFollowing
-      ? previousFollowedIds.filter((id) => id !== targetUser.id)
-      : [...previousFollowedIds, targetUser.id];
-    setFollowedIds(nextFollowing);
     try {
       await updateUserProfile({ followingIds: nextFollowing });
       if (!isAlreadyFollowing) {
@@ -854,7 +886,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
       }
     } catch (err) {
       setFollowedIds(previousFollowedIds);
-      showToast('Could not update follow status. Please try again.', 'error');
+      emitAppToast("Couldn't save action. Try again.", 'error');
+      showToast("Couldn't save action. Try again.", 'error');
       console.warn('Follow update notice:', err);
     } finally {
       setPendingFollowIds((prev) => ({ ...prev, [targetUser.id]: false }));
@@ -1318,6 +1351,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
     setPosts((prev) => prev.map(applyOptimisticPatch));
     setTrendingCreatorPost((prev) => (prev && prev.id === rawPost.id ? applyOptimisticPatch(prev) : prev));
+    setFocusedPost((prev) => (prev && prev.id === rawPost.id ? applyOptimisticPatch(prev) : prev));
 
     try {
       await updateDoc(doc(db, 'posts', rawPost.id), {
@@ -1369,7 +1403,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
           : p;
       setPosts((prev) => prev.map(rollbackPatch));
       setTrendingCreatorPost((prev) => (prev && prev.id === rawPost.id ? rollbackPatch(prev) : prev));
-      showToast('Could not save like. Please check your connection.', 'error');
+      setFocusedPost((prev) => (prev && prev.id === rawPost.id ? rollbackPatch(prev) : prev));
+      emitAppToast("Couldn't save action. Try again.", 'error');
+      showToast("Couldn't save action. Try again.", 'error');
       handleFirestoreError(error, OperationType.UPDATE, `posts/${rawPost.id}`);
     } finally {
       setPendingLikeIds((prev) => ({ ...prev, [lockKey]: false }));
@@ -1387,6 +1423,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
         p.id === postId ? { ...p, savesCount: Math.max(0, (p.savesCount || 0) + delta) } : p
       )
     );
+    setFocusedPost((prev) =>
+      prev && prev.id === postId
+        ? { ...prev, savesCount: Math.max(0, (prev.savesCount || 0) + delta) }
+        : prev
+    );
     try {
       await toggleSavePost(postId);
     } catch {
@@ -1395,7 +1436,13 @@ export const FeedView: React.FC<FeedViewProps> = ({
           p.id === postId ? { ...p, savesCount: Math.max(0, (p.savesCount || 0) - delta) } : p
         )
       );
-      showToast('Could not update saved post. Please try again.', 'error');
+      setFocusedPost((prev) =>
+        prev && prev.id === postId
+          ? { ...prev, savesCount: Math.max(0, (prev.savesCount || 0) - delta) }
+          : prev
+      );
+      emitAppToast("Couldn't save action. Try again.", 'error');
+      showToast("Couldn't save action. Try again.", 'error');
     } finally {
       setPendingSaveIds((prev) => ({ ...prev, [postId]: false }));
     }
@@ -1606,6 +1653,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   // Submit inline post with direct browser-to-Cloudinary unsigned upload (monarcking72 / monarcking72)
   const handleCreatePost = async () => {
     if (!currentUser || (!inlineContent.trim() && !inlineMediaPreview && !inlineMediaFile)) return;
+    if (isSubmittingPostRef.current || isSubmittingPost) return;
 
     let postModCheckedAt = new Date().toISOString();
     if (inlineContent.trim()) {
@@ -1784,6 +1832,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       sanitizeUserText(`${challengeHashPrefix}${inlineContent.trim()}`, 2000)
     );
 
+    isSubmittingPostRef.current = true;
     setIsSubmittingPost(true);
     setUploadProgress(8);
     setPostNotice(null);
@@ -1933,7 +1982,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
       }
 
       setUploadProgress(100);
-      setOptimisticPostingCard(null);
+      setOptimisticPostingCard((prev) =>
+        prev ? { ...prev, status: 'sent', progress: 100 } : null
+      );
+      setTimeout(() => {
+        setOptimisticPostingCard((prev) => (prev?.id === postId ? null : prev));
+      }, 900);
       setCachedInlineUploadedUrl('');
       triggerCelebration('post');
 
@@ -1971,6 +2025,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       const rawMsg = err instanceof Error ? err.message : String(err || '');
       if (rawMsg === 'UPLOAD_CANCELLED') {
         setOptimisticPostingCard(null);
+        isSubmittingPostRef.current = false;
         setIsSubmittingPost(false);
         setUploadProgress(0);
         return;
@@ -1991,7 +2046,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
         type: 'error',
         text: plainErr,
       });
+      emitAppToast("Couldn't save action. Try again.", 'error');
     } finally {
+      isSubmittingPostRef.current = false;
       setIsSubmittingPost(false);
       setUploadProgress(0);
     }
@@ -2172,7 +2229,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
         userProfile
       ),
       content: text,
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      clientStatus: 'sending'
     };
 
     const previousInput = commentInput[postId] || '';
@@ -2183,6 +2241,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }));
     setPosts((prev) =>
       prev.map((p) => (p.id === postId ? { ...p, commentsCount: (p.commentsCount || 0) + 1 } : p))
+    );
+    setFocusedPost((prev) =>
+      prev && prev.id === postId
+        ? { ...prev, commentsCount: (prev.commentsCount || 0) + 1 }
+        : prev
     );
 
     try {
@@ -2203,9 +2266,17 @@ export const FeedView: React.FC<FeedViewProps> = ({
       setCommentsMap((prev) => ({
         ...prev,
         [postId]: (prev[postId] || []).map((c) =>
-          c.id === optimisticComment.id ? { ...c, id: createdRef.id } : c
+          c.id === optimisticComment.id ? { ...c, id: createdRef.id, clientStatus: 'sent' } : c
         )
       }));
+      setConfirmedInlineCommentIds((prev) => ({ ...prev, [createdRef.id]: true }));
+      setTimeout(() => {
+        setConfirmedInlineCommentIds((prev) => {
+          const next = { ...prev };
+          delete next[createdRef.id];
+          return next;
+        });
+      }, 2500);
 
       const post = posts.find((p) => p.id === postId);
       const newCount = (post?.commentsCount || 0) + 1;
@@ -2239,7 +2310,13 @@ export const FeedView: React.FC<FeedViewProps> = ({
           p.id === postId ? { ...p, commentsCount: Math.max(0, (p.commentsCount || 1) - 1) } : p
         )
       );
-      showToast('Could not post comment. Please try again.', 'error');
+      setFocusedPost((prev) =>
+        prev && prev.id === postId
+          ? { ...prev, commentsCount: Math.max(0, (prev.commentsCount || 1) - 1) }
+          : prev
+      );
+      emitAppToast("Couldn't save action. Try again.", 'error');
+      showToast("Couldn't save action. Try again.", 'error');
       handleFirestoreError(error, OperationType.CREATE, `posts/${postId}/comments`);
     } finally {
       setSubmittingCommentMap((prev) => ({ ...prev, [postId]: false }));
@@ -2639,7 +2716,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       <div className="wavelink-feed-row relative z-10">
         {/* Center Main Feed (Mobile <= 767px: Full Width Single Column; Desktop >= 1024px: Centered max 680px) */}
         <div className="wavelink-feed-column overflow-hidden">
-          {/* Floating "New posts" Pill (Tapping scrolls up and loads new posts without auto-inserting while reading) */}
+          {/* Floating "↑ New posts" Pill (Tapping scrolls up and loads new posts without auto-inserting while reading) */}
           {hasNewPosts && (
             <div className="sticky top-3 z-30 flex justify-center pointer-events-none my-1 wl-item-enter">
               <button
@@ -2653,7 +2730,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 className="pointer-events-auto min-h-[44px] px-4 py-2 rounded-full bg-[#F43F5E] hover:bg-rose-600 text-white text-xs font-extrabold shadow-lg flex items-center gap-2 ring-2 ring-white/80 dark:ring-slate-900 wl-pressable cursor-pointer"
               >
                 <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-                <span>{language === 'sw' ? 'Machapisho mapya ↑' : 'New posts ↑'}</span>
+                <span>{language === 'sw' ? '↑ Machapisho mapya' : '↑ New posts'}</span>
               </button>
             </div>
           )}
@@ -3531,19 +3608,23 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
             <VideoUploadingFeedPostList />
 
-            {/* Optimistic "Posting..." Placeholder Card for Inline Photo & Text Posts */}
+            {/* Optimistic "Sending..." / "Sent" Placeholder Card for Inline Photo & Text Posts */}
             {optimisticPostingCard && (
               <div className="w-full rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-4 shadow-md space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     {optimisticPostingCard.status === 'posting' ? (
                       <div className="w-4 h-4 rounded-full border-2 border-[var(--accent-primary)] border-t-transparent animate-spin" />
+                    ) : optimisticPostingCard.status === 'sent' ? (
+                      <Check size={15} className="text-emerald-500" />
                     ) : (
                       <span className="text-rose-500 font-extrabold text-sm">!</span>
                     )}
                     <span className="text-xs font-extrabold text-[var(--text-primary)]">
                       {optimisticPostingCard.status === 'posting'
-                        ? `Posting... (${optimisticPostingCard.progress}%)`
+                        ? `Sending... (${optimisticPostingCard.progress}%)`
+                        : optimisticPostingCard.status === 'sent'
+                        ? 'Sent'
                         : 'Could not post'}
                     </span>
                   </div>
@@ -3558,20 +3639,23 @@ export const FeedView: React.FC<FeedViewProps> = ({
                         <span>Try again</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (inlineUploadCancelRef.current) {
-                          inlineUploadCancelRef.current();
-                          inlineUploadCancelRef.current = null;
-                        }
-                        setOptimisticPostingCard(null);
-                        setIsSubmittingPost(false);
-                      }}
-                      className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] text-xs font-bold cursor-pointer"
-                    >
-                      Cancel
-                    </button>
+                    {optimisticPostingCard.status !== 'sent' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (inlineUploadCancelRef.current) {
+                            inlineUploadCancelRef.current();
+                            inlineUploadCancelRef.current = null;
+                          }
+                          setOptimisticPostingCard(null);
+                          isSubmittingPostRef.current = false;
+                          setIsSubmittingPost(false);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] text-xs font-bold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -3596,6 +3680,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     className={`h-full transition-all duration-200 rounded-full ${
                       optimisticPostingCard.status === 'failed'
                         ? 'bg-rose-500'
+                        : optimisticPostingCard.status === 'sent'
+                        ? 'bg-emerald-500'
                         : 'bg-gradient-to-r from-[var(--accent-primary)] to-[var(--accent-secondary)]'
                     }`}
                     style={{ width: `${Math.max(6, optimisticPostingCard.progress)}%` }}
@@ -3626,28 +3712,30 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   feedSearchQuery.trim()
                     ? `No posts matching "${feedSearchQuery.trim()}"`
                     : language === 'sw'
-                    ? 'Hakuna machapisho bado'
-                    : 'Nothing here yet'
+                    ? 'Mlisho wako umetulia — Tafuta watu wa kuwafuata'
+                    : 'Your feed is quiet — Find people to follow'
                 }
                 description={
                   feedSearchQuery.trim()
                     ? 'Try a different keyword or clear your search filter.'
                     : language === 'sw'
-                    ? 'Kuwa wa kwanza kuchapisha wimbi jipya kwenye jamii.'
-                    : 'Be the first to share a moment with the WaveLink community.'
+                    ? 'Fuata waundaji au uwe wa kwanza kuchapisha wimbi jipya kwenye jamii.'
+                    : 'Follow creators to fill your stream or be the first to share a moment with the community.'
                 }
                 actionLabel={
                   feedSearchQuery.trim()
                     ? 'Clear Search'
+                    : feedMode === 'following'
+                    ? 'Find people to follow'
                     : language === 'sw'
                     ? '+ Chapisha Sasa'
-                    : '+ Create Post'
+                    : 'Find people to follow'
                 }
                 onAction={() => {
                   if (feedSearchQuery.trim()) {
                     setFeedSearchQuery('');
                   } else if (onNavigateTab) {
-                    onNavigateTab('studio');
+                    onNavigateTab('directory');
                   } else {
                     fileInputRef.current?.click();
                   }
@@ -4945,11 +5033,17 @@ export const FeedView: React.FC<FeedViewProps> = ({
                               highlightedBadgeId={comment.authorHighlightedBadgeId}
                               size="sm"
                             />
-                            <span className="text-[10px] text-[#78716C] font-mono">
-                              {new Date(comment.createdAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit'
-                              })}
+                            <span className="text-[10px] text-[#78716C] font-mono inline-flex items-center gap-1">
+                              {comment.clientStatus === 'sending' || comment.id.startsWith('temp_') ? (
+                                <span className="text-sky-600 font-bold">Sending...</span>
+                              ) : confirmedInlineCommentIds[comment.id] ? (
+                                <span className="text-emerald-600 font-bold">Sent</span>
+                              ) : (
+                                new Date(comment.createdAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit'
+                                })
+                              )}
                             </span>
                           </div>
                           <p className="mt-1 text-[#1C1917] leading-relaxed">{comment.content}</p>

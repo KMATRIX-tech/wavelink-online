@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { db, isFirestoreQuotaError } from '../firebase';
-import { ChallengesSkeleton, EmptyState, ErrorState } from './ui';
+import { ChallengesSkeleton, EmptyState, ErrorState, emitAppToast } from './ui';
 import {
   collection,
   query,
@@ -643,7 +643,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
     }
   };
 
-  // Vote on an entry (Server-Authoritative: 1 vote/person, no self-vote)
+  // Vote on an entry (0ms Optimistic UI + Server-Authoritative rollback on error)
   const handleVoteOnEntry = async (entry: ChallengeEntry) => {
     const entryKey = entry.id || entry.postId;
     if (!user) {
@@ -658,7 +658,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
       setVoteFeedbackByEntryId((prev) => ({ ...prev, [entryKey]: { type: 'info', text: msg } }));
       return;
     }
-    if (votedEntryIds.has(entryKey)) {
+    if (votedEntryIds.has(entryKey) || votingEntryId === entryKey) {
       const msg = 'You already voted for this entry (1 vote per person).';
       setStatusBanner({ type: 'info', text: msg });
       setVoteFeedbackByEntryId((prev) => ({ ...prev, [entryKey]: { type: 'info', text: msg } }));
@@ -666,16 +666,35 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
     }
     if (!selectedChallenge) return;
 
+    const challengeId = selectedChallenge.id;
+    const prevVotes = Number(entry.votesCount ?? entry.likesCount ?? 0);
+    const optimisticVotes = prevVotes + 1;
+
+    // 0ms optimistic UI update before Firestore write finishes
     setVotingEntryId(entryKey);
     setStatusBanner(null);
-    setVoteFeedbackByEntryId((prev) => {
-      const next = { ...prev };
-      delete next[entryKey];
-      return next;
-    });
+    setVotedEntryIds((prev) => new Set(prev).add(entryKey));
+    setEntries((prev) =>
+      prev.map((item) =>
+        (item.id || item.postId) === entryKey
+          ? { ...item, votesCount: optimisticVotes, likesCount: optimisticVotes }
+          : item
+      )
+    );
+    setChallenges((prev) =>
+      prev.map((c) =>
+        c.id === challengeId
+          ? { ...c, votesCount: Number(c.votesCount || 0) + 1 }
+          : c
+      )
+    );
+    setVoteFeedbackByEntryId((prev) => ({
+      ...prev,
+      [entryKey]: { type: 'success', text: 'Vote counted!' },
+    }));
+
     try {
-      const res = await voteOnChallengeEntry(selectedChallenge.id, entryKey);
-      setVotedEntryIds((prev) => new Set(prev).add(entryKey));
+      const res = await voteOnChallengeEntry(challengeId, entryKey);
       setEntries((prev) =>
         prev.map((item) =>
           (item.id || item.postId) === entryKey
@@ -683,25 +702,35 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
             : item
         )
       );
+      const okMsg = `Vote counted for ${entry.authorName}!`;
+      setStatusBanner({ type: 'success', text: okMsg });
+    } catch (err: any) {
+      // Roll back optimistic vote state cleanly
+      setVotedEntryIds((prev) => {
+        const next = new Set(prev);
+        next.delete(entryKey);
+        return next;
+      });
+      setEntries((prev) =>
+        prev.map((item) =>
+          (item.id || item.postId) === entryKey
+            ? { ...item, votesCount: prevVotes, likesCount: prevVotes }
+            : item
+        )
+      );
       setChallenges((prev) =>
         prev.map((c) =>
-          c.id === selectedChallenge.id
-            ? { ...c, votesCount: Number(c.votesCount || 0) + 1 }
+          c.id === challengeId
+            ? { ...c, votesCount: Math.max(0, Number(c.votesCount || 1) - 1) }
             : c
         )
       );
-      const okMsg = `Vote counted for ${entry.authorName}!`;
-      setStatusBanner({ type: 'success', text: okMsg });
+      const errMsg = "Couldn't save action. Try again.";
+      emitAppToast(errMsg, 'error');
+      setStatusBanner({ type: 'error', text: err?.message || errMsg });
       setVoteFeedbackByEntryId((prev) => ({
         ...prev,
-        [entryKey]: { type: 'success', text: 'Vote counted!' },
-      }));
-    } catch (err: any) {
-      const errMsg = err?.message || 'Could not record your vote.';
-      setStatusBanner({ type: 'error', text: errMsg });
-      setVoteFeedbackByEntryId((prev) => ({
-        ...prev,
-        [entryKey]: { type: 'error', text: errMsg },
+        [entryKey]: { type: 'error', text: err?.message || errMsg },
       }));
     } finally {
       setVotingEntryId(null);

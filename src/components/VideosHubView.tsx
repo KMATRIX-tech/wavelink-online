@@ -33,7 +33,7 @@ import { Avatar } from './Avatar';
 import { UnifiedPostCard } from './UnifiedPostCard';
 import { ActiveChallengeBanner } from './ActiveChallengeBanner';
 import { WinnersWallView } from './WinnersWallView';
-import { ExploreReelsSkeleton, EmptyState, ErrorState } from './ui';
+import { ExploreReelsSkeleton, EmptyState, ErrorState, emitAppToast } from './ui';
 import { fetchChallengesCached, getActiveChallengeFromList } from '../services/challengesService';
 import {
   InterestPickerModal,
@@ -2147,13 +2147,13 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         });
         setReelsQueue((prev) => prev.map(rollbackPost));
         setSelectedDetailPost((prev) => (prev && prev.id === post.id ? rollbackPost(prev) : prev));
-        showGlobalToast('Could not save like. Please check your connection.');
+        emitAppToast("Couldn't save action. Try again.", 'error');
         handleFirestoreError(error, OperationType.UPDATE, `posts/${post.id}`);
       } finally {
         pendingLikeIdsRef.current.delete(post.id);
       }
     },
-    [currentUser, showGlobalToast]
+    [currentUser]
   );
 
   // Double-tap always likes (never unlikes) if not yet liked
@@ -2178,6 +2178,12 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
       const previousFollowedIds = [...followedIds];
       const isAlreadyFollowing = previousFollowedIds.includes(targetUid);
+      const nextFollowing = isAlreadyFollowing
+        ? previousFollowedIds.filter((id) => id !== targetUid)
+        : [...previousFollowedIds, targetUid];
+
+      // 0ms optimistic update
+      setFollowedIds(nextFollowing);
 
       if (!isAlreadyFollowing) {
         const cachedAuthor = getCachedUserProfile(targetUid);
@@ -2188,6 +2194,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
             );
             const targetTeen = getTeenRestrictionState(cachedAuthor);
             if (targetTeen.isTeen && targetTeen.requireFollowerApproval) {
+              setFollowedIds(previousFollowedIds);
               await submitTeenFollowRequest(targetUid);
               showGlobalToast('Follow request sent.');
               pendingFollowIdsRef.current.delete(targetUid);
@@ -2198,11 +2205,6 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
           }
         }
       }
-
-      const nextFollowing = isAlreadyFollowing
-        ? previousFollowedIds.filter((id) => id !== targetUid)
-        : [...previousFollowedIds, targetUid];
-      setFollowedIds(nextFollowing);
 
       try {
         await updateUserProfile({ followingIds: nextFollowing });
@@ -2215,7 +2217,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         }
       } catch (err) {
         setFollowedIds(previousFollowedIds);
-        showGlobalToast('Could not update follow status. Please try again.');
+        emitAppToast("Couldn't save action. Try again.", 'error');
         console.warn('Follow update notice:', err);
       } finally {
         pendingFollowIdsRef.current.delete(targetUid);
@@ -2363,8 +2365,24 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   const handleToggleSave = async (postId: string) => {
     if (pendingSaveIdsRef.current.has(postId)) return;
     pendingSaveIdsRef.current.add(postId);
+    const wasSaved = Boolean((userProfile?.savedPostIds || []).includes(postId));
+    const delta = wasSaved ? -1 : 1;
+    const patchSaveCount = (item: Post) =>
+      item.id === postId
+        ? { ...item, savesCount: Math.max(0, (item.savesCount || 0) + delta) }
+        : item;
+    const rollbackSaveCount = (item: Post) =>
+      item.id === postId
+        ? { ...item, savesCount: Math.max(0, (item.savesCount || 0) - delta) }
+        : item;
+    setExplorePosts((prev) => prev.map(patchSaveCount));
+    setReelsQueue((prev) => prev.map(patchSaveCount));
     try {
       await toggleSavePost(postId);
+    } catch {
+      setExplorePosts((prev) => prev.map(rollbackSaveCount));
+      setReelsQueue((prev) => prev.map(rollbackSaveCount));
+      emitAppToast("Couldn't save action. Try again.", 'error');
     } finally {
       pendingSaveIdsRef.current.delete(postId);
     }

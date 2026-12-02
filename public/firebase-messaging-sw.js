@@ -1,11 +1,15 @@
 /* eslint-disable no-undef */
 // Unified WaveLink Progressive Web App + Firebase Cloud Messaging Service Worker
 
-const CACHE_NAME = 'wavelink-pwa-v8';
+const CACHE_NAME = 'wavelink-pwa-v10';
+const SW_LIFECYCLE_CONFIG = {
+  skipWaiting: true,
+  clientsClaim: true,
+  cleanupOutdatedCaches: true
+};
 const FCM_LEGACY_DISABLED = true; // Replaced by OneSignal Web Push (legacy FCM code kept intact but turned off)
+// Never precache '/' or '/index.html' or JS chunk hashes so new deployments never load stale HTML/chunk references
 const ASSETS_TO_CACHE = [
-  '/',
-  '/index.html',
   '/offline.html',
   '/manifest.json',
   '/icon.svg',
@@ -258,39 +262,52 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// PWA install, activate, and static-only offline-resilient fetch caching
-// IMPORTANT: Never cache private user data, /api/*, Firestore, Auth, or third-party media.
+// PWA install, activate, and offline-resilient fetch strategy
+// skipWaiting: true, clientsClaim: true, cleanupOutdatedCaches: true
+// IMPORTANT: Never cache index.html, mismatched JS chunk hashes, /api/*, Firestore, Auth, or OneSignalSDKWorker.js.
 self.addEventListener('install', (event) => {
+  if (SW_LIFECYCLE_CONFIG.skipWaiting) {
+    self.skipWaiting();
+  }
   event.waitUntil(
     caches
       .open(CACHE_NAME)
       .then((cache) => cache.addAll(ASSETS_TO_CACHE))
       .catch(() => {})
   );
-  // Wait for user-approved refresh (PWAUpdateBanner posts SKIP_WAITING) when replacing an existing SW
-  if (!self.registration.active) {
-    self.skipWaiting();
-  }
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) =>
-      Promise.all(
-        cacheNames
-          .filter((name) => name !== CACHE_NAME)
-          .map((name) => caches.delete(name))
-      )
-    )
+    (async () => {
+      if (SW_LIFECYCLE_CONFIG.cleanupOutdatedCaches) {
+        const cacheNames = await caches.keys();
+        await Promise.all(
+          cacheNames
+            .filter((name) => name !== CACHE_NAME && !name.toLowerCase().includes('onesignal'))
+            .map((name) => caches.delete(name))
+        );
+      }
+      // Also ensure / and /index.html are never left in the current cache
+      try {
+        const activeCache = await caches.open(CACHE_NAME);
+        await activeCache.delete('/');
+        await activeCache.delete('/index.html');
+      } catch {
+        // ignore
+      }
+      if (SW_LIFECYCLE_CONFIG.clientsClaim) {
+        await self.clients.claim();
+      }
+    })()
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
-  // Strictly ignore cross-origin, API, Auth, Firestore, FCM, Cloudinary, and SW script requests
+  // Strictly ignore cross-origin, API, Auth, Firestore, FCM, Cloudinary, and OneSignal / SW script requests
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
@@ -308,33 +325,66 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests: network-first, fallback to cached app shell, then /offline.html
-  if (event.request.mode === 'navigate') {
+  // 1. Navigation & HTML requests (/, /index.html): NEVER cache index.html; always fetch fresh from network
+  if (
+    event.request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname === '/index.html' ||
+    (url.pathname.endsWith('.html') && url.pathname !== '/offline.html')
+  ) {
+    event.respondWith(
+      fetch(event.request, { cache: 'no-store' }).catch(async () => {
+        const offlinePage = await caches.match('/offline.html');
+        return offlinePage || new Response('Offline', { status: 503 });
+      })
+    );
+    return;
+  }
+
+  // 2. JS & CSS build chunks (/assets/* or *.js/*.mjs/*.css):
+  // Network-first and NEVER cache text/html fallback responses or 404 mismatched chunk hashes
+  const isCodeChunk =
+    url.pathname.startsWith('/assets/') || /\.(?:js|mjs|css)$/i.test(url.pathname);
+
+  if (isCodeChunk) {
     event.respondWith(
       fetch(event.request)
-        .then((response) => {
-          if (response && response.ok && url.pathname === '/') {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone)).catch(() => {});
+        .then((networkResponse) => {
+          const contentType = (networkResponse.headers.get('content-type') || '').toLowerCase();
+          const isHtmlFallback = contentType.includes('text/html');
+          if (!networkResponse.ok || isHtmlFallback) {
+            // Evict any stale cache entry for this chunk URL and return 404 if server returned HTML fallback
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.delete(event.request))
+              .catch(() => {});
+            if (isHtmlFallback) {
+              return new Response('Chunk not found', {
+                status: 404,
+                statusText: 'Not Found',
+                headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+              });
+            }
           }
-          return response;
+          return networkResponse;
         })
         .catch(async () => {
-          const cachedShell = await caches.match('/index.html');
-          if (cachedShell) return cachedShell;
-          const offlinePage = await caches.match('/offline.html');
-          return offlinePage || new Response('Offline', { status: 503 });
+          const cachedChunk = await caches.match(event.request);
+          if (cachedChunk) {
+            const cachedType = (cachedChunk.headers.get('content-type') || '').toLowerCase();
+            if (!cachedType.includes('text/html')) {
+              return cachedChunk;
+            }
+          }
+          return new Response('', { status: 504 });
         })
     );
     return;
   }
 
-  // Static build assets (/assets/*, icons, manifest, fonts): cache-first with safe static fill
-  const isStaticAsset =
-    url.pathname.startsWith('/assets/') ||
-    /\.(?:js|css|svg|png|ico|woff2?|json)$/i.test(url.pathname);
-
-  if (!isStaticAsset) return;
+  // 3. Static icons, manifest, and fonts: cache-first with safe static fill
+  const isStaticIconOrFont = /\.(?:svg|png|ico|woff2?|json)$/i.test(url.pathname);
+  if (!isStaticIconOrFont) return;
 
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
@@ -343,7 +393,13 @@ self.addEventListener('fetch', (event) => {
       }
       return fetch(event.request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
+          const contentType = (networkResponse.headers.get('content-type') || '').toLowerCase();
+          if (
+            networkResponse &&
+            networkResponse.ok &&
+            networkResponse.type === 'basic' &&
+            !contentType.includes('text/html')
+          ) {
             const clone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
           }

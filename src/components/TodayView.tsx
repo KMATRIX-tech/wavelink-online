@@ -31,7 +31,7 @@ import {
 import { emitAppToast, Skeleton } from './ui';
 import { Avatar } from './Avatar';
 import { openProfileSheet } from '../context/ProfileSheetContext';
-import type { CreatorChallenge } from '../types';
+import type { CreatorChallenge, UserProfile } from '../types';
 import {
   Flame,
   Sparkles,
@@ -119,7 +119,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
     let cancelled = false;
 
     if (currentUser?.uid) {
-      recordDailyStreakCheckIn(currentUser.uid, userProfile, updateUserProfile).then((res) => {
+      recordDailyStreakCheckIn(currentUser.uid, userProfile, updateUserProfile as (data: Partial<UserProfile>) => Promise<void>).then((res) => {
         if (!cancelled) setStreakDays(res.streak);
       });
       setUnreadChats(loadCachedUnreadChatsPreview(currentUser.uid));
@@ -305,7 +305,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
         const res = await fetch(compressedDataUrl);
         const blob = await res.blob();
         const compressedFile = new File([blob], `wave_${Date.now()}.jpg`, { type: 'image/jpeg' });
-        uploadedMediaUrl = await uploadImageToCloudinary(compressedFile);
+        const uploadedImg = await uploadImageToCloudinary(compressedFile);
+        uploadedMediaUrl = uploadedImg.secureUrl;
       } else if (answerMode === 'voice') {
         if (!voiceBlob) {
           throw new Error(
@@ -315,8 +316,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
         const voiceFile = new File([voiceBlob], `daily_wave_${Date.now()}.webm`, {
           type: voiceBlob.type || 'audio/webm'
         });
-        const uploaded = await uploadChatFileToCloudinary(voiceFile, 'audio');
-        uploadedMediaUrl = uploaded.url;
+        const uploaded = await uploadChatFileToCloudinary(voiceFile);
+        uploadedMediaUrl = uploaded.secureUrl;
       }
 
       const updatedDoc = await submitDailyWaveAnswer({
@@ -896,7 +897,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
               <a
                 href={buildChallengeEntryWhatsAppUrl({
-                  challengeTitle: activeChallenge.title || activeChallenge.theme,
+                  challengeTitle: activeChallenge.title || activeChallenge.theme || 'Weekly Challenge',
                   hashtag: activeChallenge.hashtag,
                   excerpt: activeChallenge.description
                 })}

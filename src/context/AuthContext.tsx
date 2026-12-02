@@ -18,7 +18,7 @@ import {
   reauthenticateWithPopup,
   linkWithCredential
 } from 'firebase/auth';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, onSnapshot, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, onSnapshot, serverTimestamp, increment } from 'firebase/firestore';
 import {
   auth,
   db,
@@ -2052,8 +2052,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     mutedUserIds?: string[];
   }) => {
     if (!currentUser) return;
+    const previousProfileSnapshot = userProfile;
     try {
       const userRef = doc(db, 'users', currentUser.uid);
+
+      // Instant 0ms optimistic patch for synchronous profile fields (followingIds, appearanceTheme, etc.)
+      const optimisticSyncFields: Partial<UserProfile> = {};
+      if (data.followingIds !== undefined) optimisticSyncFields.followingIds = data.followingIds;
+      if (data.closeFriendIds !== undefined) optimisticSyncFields.closeFriendIds = data.closeFriendIds;
+      if (data.appearanceTheme !== undefined) optimisticSyncFields.appearanceTheme = data.appearanceTheme;
+      if (data.mutedChannelIds !== undefined) optimisticSyncFields.mutedChannelIds = data.mutedChannelIds;
+      if (data.pinnedChannelIds !== undefined) optimisticSyncFields.pinnedChannelIds = data.pinnedChannelIds;
+      if (data.archivedChannelIds !== undefined) optimisticSyncFields.archivedChannelIds = data.archivedChannelIds;
+      if (data.mutedUserIds !== undefined) optimisticSyncFields.mutedUserIds = data.mutedUserIds;
+      if (Object.keys(optimisticSyncFields).length > 0) {
+        setUserProfile((prev) => {
+          if (!prev) return null;
+          const nextProfile = { ...prev, ...optimisticSyncFields } as UserProfile;
+          setCachedUserProfile(currentUser.uid, nextProfile);
+          return nextProfile;
+        });
+      }
 
       // Clean username formatting & atomic transaction reservation when username changes
       let formattedUsername = data.username?.trim();
@@ -2461,6 +2480,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return nextProfile;
       });
     } catch (error) {
+      if (previousProfileSnapshot) {
+        setUserProfile(previousProfileSnapshot);
+        setCachedUserProfile(currentUser.uid, previousProfileSnapshot);
+      }
       handleFirestoreError(error, OperationType.UPDATE, `users/${currentUser.uid}`);
     }
   };
@@ -2714,51 +2737,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ? currentSaves.filter((id) => id !== postId)
       : [...currentSaves, postId];
 
+    // Instant 0ms optimistic update before Firestore round-trip
+    setUserProfile((prev) => {
+      if (!prev) return null;
+      const next = { ...prev, savedPostIds: updatedSaves };
+      setCachedUserProfile(currentUser.uid, next);
+      return next;
+    });
+
     try {
       // 1. Update user profile saved IDs array
       const userRef = doc(db, 'users', currentUser.uid);
       await setDoc(userRef, { savedPostIds: updatedSaves, updatedAt: new Date().toISOString() }, { merge: true });
-      setUserProfile((prev) => (prev ? { ...prev, savedPostIds: updatedSaves } : null));
 
       // 2. Persist to private 'savedPosts' subcollection: /users/{userId}/savedPosts/{postId}
       const userSavedDocRef = doc(db, 'users', currentUser.uid, 'savedPosts', postId);
-      if (isSaved) {
-        await deleteDoc(userSavedDocRef).catch(() => {});
-      } else {
-        await setDoc(userSavedDocRef, {
-          id: postId,
-          postId,
-          userId: currentUser.uid,
-          savedAt: new Date().toISOString()
-        }, { merge: true }).catch(() => {});
-      }
-
       // 3. Persist to top-level private 'savedPosts' collection: /savedPosts/{userId_postId}
       const topLevelSavedRef = doc(db, 'savedPosts', `${currentUser.uid}_${postId}`);
-      if (isSaved) {
-        await deleteDoc(topLevelSavedRef).catch(() => {});
-      } else {
-        await setDoc(topLevelSavedRef, {
-          id: `${currentUser.uid}_${postId}`,
-          postId,
-          userId: currentUser.uid,
-          savedAt: new Date().toISOString()
-        }, { merge: true }).catch(() => {});
-      }
-
-      // 4. Update post savesCount
+      // 4. Update post savesCount with atomic increment (0 extra getDoc reads)
       const postRef = doc(db, 'posts', postId);
-      const postSnap = await getDoc(postRef);
-      if (postSnap.exists()) {
-        const postData = postSnap.data();
-        const currentCount = postData.savesCount || 0;
-        await setDoc(postRef, { savesCount: Math.max(0, isSaved ? currentCount - 1 : currentCount + 1) }, { merge: true });
-      }
+      const nowIso = new Date().toISOString();
+
+      await Promise.all([
+        isSaved
+          ? deleteDoc(userSavedDocRef).catch(() => {})
+          : setDoc(
+              userSavedDocRef,
+              { id: postId, postId, userId: currentUser.uid, savedAt: nowIso },
+              { merge: true }
+            ).catch(() => {}),
+        isSaved
+          ? deleteDoc(topLevelSavedRef).catch(() => {})
+          : setDoc(
+              topLevelSavedRef,
+              { id: `${currentUser.uid}_${postId}`, postId, userId: currentUser.uid, savedAt: nowIso },
+              { merge: true }
+            ).catch(() => {}),
+        updateDoc(postRef, { savesCount: increment(isSaved ? -1 : 1) }).catch(() => {})
+      ]);
 
       return !isSaved;
     } catch (err) {
+      // Roll back optimistic state on error
+      setUserProfile((prev) => {
+        if (!prev) return null;
+        const reverted = { ...prev, savedPostIds: currentSaves };
+        setCachedUserProfile(currentUser.uid, reverted);
+        return reverted;
+      });
       console.error('Error toggling save post in Firestore:', err);
-      return isSaved;
+      throw err;
     }
   };
 

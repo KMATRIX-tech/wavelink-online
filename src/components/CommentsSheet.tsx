@@ -43,7 +43,7 @@ import { sendNotification } from '../services/notificationService';
 import { CrystalBadge } from './CrystalBadge';
 import { Avatar } from './Avatar';
 import { useBottomSheetLock } from '../utils/sheetLock';
-import { CommentsSkeletonList, EmptyState, ErrorState } from './ui';
+import { CommentsSkeletonList, EmptyState, ErrorState, emitAppToast } from './ui';
 import { openProfileSheet } from '../context/ProfileSheetContext';
 import { togglePinnedCommentOnPost } from '../services/pinnedPostsService';
 import type { Post, PostComment, CommentReactionType, UserProfile } from '../types';
@@ -89,6 +89,9 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   const [hasMore, setHasMore] = useState<boolean>(false);
 
   const [commentText, setCommentText] = useState<string>('');
+  const [isSubmittingComment, setIsSubmittingComment] = useState<boolean>(false);
+  const isSubmittingCommentRef = useRef<boolean>(false);
+  const [recentlyConfirmedIds, setRecentlyConfirmedIds] = useState<Record<string, boolean>>({});
   const [showEmojiStrip, setShowEmojiStrip] = useState<boolean>(false);
   const [replyingTo, setReplyingTo] = useState<PostComment | null>(null);
   const [expandedThreadIds, setExpandedThreadIds] = useState<Record<string, boolean>>({});
@@ -158,7 +161,13 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     }
     setVisibleLimit(20);
     setOptimisticComments([]);
-  }, [isOpen, post?.id]);
+    if (post.allowComments !== false) {
+      const focusTimer = window.setTimeout(() => {
+        inputRef.current?.focus();
+      }, 120);
+      return () => window.clearTimeout(focusTimer);
+    }
+  }, [isOpen, post?.id, post?.allowComments]);
 
   useBottomSheetLock(Boolean(isOpen && post), 'comments-sheet');
 
@@ -446,12 +455,17 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
         firestorePayload.replyToName = optimisticItem.replyToName;
       }
 
-      await addDoc(collection(db, 'posts', post.id, 'comments'), firestorePayload);
+      const createdRef = await addDoc(collection(db, 'posts', post.id, 'comments'), firestorePayload);
       await updateDoc(doc(db, 'posts', post.id), {
         commentsCount: nextCount
       }).catch(() => {});
 
-      // Mark optimistic item as sent until snapshot reconciles it
+      // Mark optimistic item as sent ("Sent") until snapshot reconciles it, and flag the server ID as "Sent"
+      setRecentlyConfirmedIds((prev) => ({
+        ...prev,
+        [tempId]: true,
+        [createdRef.id]: true
+      }));
       setOptimisticComments((prev) =>
         prev.map((item) => (item.id === tempId ? { ...item, clientStatus: 'sent' } : item))
       );
@@ -479,6 +493,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       setOptimisticComments((prev) =>
         prev.map((item) => (item.id === tempId ? { ...item, clientStatus: 'failed' } : item))
       );
+      emitAppToast("Couldn't save action. Try again.", 'error');
       triggerSheetToast(
         language === 'sw'
           ? 'Imeshindwa kutuma maoni. Gusa Jaribu Tena.'
@@ -488,32 +503,45 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   };
 
   const handleSendComment = async () => {
-    if (!commentText.trim() || !currentUser || !post) return;
+    if (!commentText.trim() || !currentUser || !post || isSubmittingCommentRef.current) return;
+    const rawTrimmed = commentText.trim();
     const rateRes = checkActionRateLimit(currentUser.uid, 'comment');
     if (!rateRes.allowed) {
       triggerSheetToast(rateRes.message || 'You are commenting too fast. Please wait a moment.');
       return;
     }
-    const spamRes = checkClientSpam('comment', commentText.trim());
+    const spamRes = checkClientSpam('comment', rawTrimmed);
     if (spamRes.isSpam) {
       triggerSheetToast(spamRes.reason || 'Please slow down before commenting again.');
       return;
     }
-    const modVerdict = await validateAndModerateText(
-      commentText.trim(),
-      replyingTo ? 'reply' : 'comment',
-      userProfile
-    );
-    if (!modVerdict.allowed) {
-      triggerSheetToast(modVerdict.friendlyMessage);
-      return;
-    }
+
+    isSubmittingCommentRef.current = true;
+    setIsSubmittingComment(true);
     const textToSend = commentText;
     const parentToUse = replyingTo;
+    // Clear draft immediately at 0ms so user sees instant response
     setCommentText('');
     setReplyingTo(null);
     setShowEmojiStrip(false);
-    await submitCommentPayload(textToSend, parentToUse);
+
+    try {
+      const modVerdict = await validateAndModerateText(
+        rawTrimmed,
+        parentToUse ? 'reply' : 'comment',
+        userProfile
+      );
+      if (!modVerdict.allowed) {
+        setCommentText(textToSend);
+        setReplyingTo(parentToUse);
+        triggerSheetToast(modVerdict.friendlyMessage);
+        return;
+      }
+      await submitCommentPayload(textToSend, parentToUse);
+    } finally {
+      isSubmittingCommentRef.current = false;
+      setIsSubmittingComment(false);
+    }
   };
 
   const handleDiscardFailedComment = (tempId: string) => {
@@ -569,7 +597,10 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       wow: nextWow.length
     };
 
-    // Optimistic local state update
+    const previousReactions = comment.reactions;
+    const previousCounts = comment.reactionCounts;
+
+    // Optimistic local state update (0ms)
     setServerComments((prev) =>
       prev.map((c) =>
         c.id === comment.id
@@ -586,6 +617,14 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       });
     } catch (err) {
       console.warn('Comment reaction update notice:', err);
+      setServerComments((prev) =>
+        prev.map((c) =>
+          c.id === comment.id
+            ? { ...c, reactions: previousReactions, reactionCounts: previousCounts }
+            : c
+        )
+      );
+      emitAppToast("Couldn't save action. Try again.", 'error');
     }
   };
 
@@ -732,6 +771,10 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                     ? language === 'sw'
                       ? 'Inatuma...'
                       : 'Sending...'
+                    : recentlyConfirmedIds[comment.id]
+                    ? language === 'sw'
+                      ? 'Imetumwa'
+                      : 'Sent'
                     : formatCommentRelativeTime(comment.createdAt, language)}
                 </span>
               </div>
@@ -1194,10 +1237,10 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 <button
                   type="button"
                   onClick={handleSendComment}
-                  disabled={!commentText.trim()}
+                  disabled={!commentText.trim() || isSubmittingComment}
                   aria-label={language === 'sw' ? 'Tuma maoni' : 'Send comment'}
                   style={
-                    commentText.trim()
+                    commentText.trim() && !isSubmittingComment
                       ? {
                           background:
                             'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
@@ -1205,7 +1248,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                       : undefined
                   }
                   className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition shrink-0 cursor-pointer ${
-                    commentText.trim()
+                    commentText.trim() && !isSubmittingComment
                       ? 'text-white shadow-md active:scale-95'
                       : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] opacity-50 cursor-not-allowed border border-[var(--border-hairline)]'
                   }`}

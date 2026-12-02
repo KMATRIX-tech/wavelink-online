@@ -72,6 +72,11 @@ import { ChatInboxSkeletonList, EmptyState, emitAppToast } from './ui';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import { computeDmConversationId, getOtherDmParticipantId } from '../utils/chatIds';
 import { getChatId, sendMessage, listenMessages, listenUserChats } from '../services/chatService';
+import {
+  useBackCloseLayer,
+  saveScrollPosition,
+  restoreScrollPosition
+} from '../utils/scrollAndBack';
 export { computeDmConversationId, getOtherDmParticipantId, getChatId };
 import {
   Send,
@@ -922,6 +927,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     Record<string, { text: string; senderId: string; senderName: string; createdAt: string }>
   >({});
   const [inputText, setInputText] = useState('');
+  const isSendingMessageRef = useRef<boolean>(false);
+  const chatDraftsRef = useRef<Record<string, string>>({});
+  const draftsLoadedForUidRef = useRef<string>('');
   const [replyingTo, setReplyingTo] = useState<ChannelMessage | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
@@ -1187,22 +1195,25 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       ? Array.from(new Set([...currentIds, targetPerson.id]))
       : currentIds.filter((id) => id !== targetPerson.id);
 
-    updateUserProfile({ followingIds: nextIds }).catch(() => {});
     try {
-      const serverResult = await toggleFollowUser(
-        currentUser.uid,
-        userProfile?.displayName || currentUser.displayName || 'A waver',
-        targetPerson.id,
-        targetPerson.displayName
-      );
-      setFollowingMap((prev) => ({ ...prev, [targetPerson.id]: serverResult }));
+      await Promise.all([
+        updateUserProfile({ followingIds: nextIds }),
+        toggleFollowUser(
+          currentUser.uid,
+          userProfile?.displayName || currentUser.displayName || 'A waver',
+          targetPerson.id,
+          targetPerson.displayName,
+          currentlyFollowed
+        )
+      ]);
       showGlobalToast(
-        serverResult
+        nextState
           ? `You are now following ${targetPerson.displayName}! You can text them anytime.`
           : `Unfollowed ${targetPerson.displayName}.`
       );
     } catch {
-      // keep optimistic update
+      setFollowingMap((prev) => ({ ...prev, [targetPerson.id]: currentlyFollowed }));
+      emitAppToast("Couldn't save action. Try again.", 'error');
     }
   };
 
@@ -1427,6 +1438,90 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const rowLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [confirmDeleteChannelId, setConfirmDeleteChannelId] = useState<string | null>(null);
   const [focusedRowIndex, setFocusedRowIndex] = useState<number>(-1);
+
+  // Predictable Back Button: close open modals, sheets, and image viewers in Chat first before closing the conversation
+  useBackCloseLayer('chat_lightbox', Boolean(lightboxPhotoUrl), () => setLightboxPhotoUrl(null));
+  useBackCloseLayer('chat_action_sheet', Boolean(actionSheetMsg), () => setActionSheetMsg(null));
+  useBackCloseLayer('chat_theme_picker', Boolean(isThemePickerOpen), () => setIsThemePickerOpen(false));
+  useBackCloseLayer('chat_group_info', Boolean(isGroupInfoOpen), () => setIsGroupInfoOpen(false));
+  useBackCloseLayer('chat_create_group', Boolean(isCreateGroupOpen), () => setIsCreateGroupOpen(false));
+  useBackCloseLayer('chat_new_chat_sheet', Boolean(isNewChatSheetOpen), () => setIsNewChatSheetOpen(false));
+  useBackCloseLayer('chat_note_modal', Boolean(isNoteModalOpen), () => setIsNoteModalOpen(false));
+  useBackCloseLayer('chat_settings_modal', Boolean(isChatSettingsModalOpen), () => setIsChatSettingsModalOpen(false));
+  useBackCloseLayer('chat_confirm_delete', Boolean(confirmDeleteChannelId), () => setConfirmDeleteChannelId(null));
+  useBackCloseLayer('chat_row_action_menu', Boolean(actionMenuRowId), () => setActionMenuRowId(null));
+  useBackCloseLayer('chat_payment_modal', Boolean(showPaymentModal), () => setShowPaymentModal(false));
+  useBackCloseLayer('chat_report_modal', Boolean(chatReportTarget), () => setChatReportTarget(null));
+
+  // Preserve Chat Inbox scroll position when opening a conversation and returning to Inbox
+  const prevChannelForScrollRef = useRef<string>(activeChannel);
+  useEffect(() => {
+    const prev = prevChannelForScrollRef.current;
+    if (!prev && activeChannel) {
+      saveScrollPosition('chat_inbox_scroll', lastChatListScrollTopRef.current, chatHomeScrollRef.current);
+    } else if (prev && !activeChannel) {
+      window.setTimeout(() => {
+        restoreScrollPosition('chat_inbox_scroll', chatHomeScrollRef.current);
+      }, 15);
+    }
+    prevChannelForScrollRef.current = activeChannel;
+  }, [activeChannel]);
+
+  // Preserve unsent message drafts per conversation across channel switches and tab navigation
+  const draftChannelSwitchGuardRef = useRef<boolean>(false);
+  useEffect(() => {
+    const uid = currentUser?.uid || 'guest';
+    if (draftsLoadedForUidRef.current !== uid) {
+      draftsLoadedForUidRef.current = uid;
+      try {
+        const raw = localStorage.getItem(`wavelink_chat_drafts_v1_${uid}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            chatDraftsRef.current = parsed;
+          }
+        }
+      } catch {
+        // ignore storage read error
+      }
+    }
+    draftChannelSwitchGuardRef.current = true;
+    const savedDraft = activeChannel ? chatDraftsRef.current[activeChannel] || '' : '';
+    setInputText(savedDraft);
+    window.setTimeout(() => {
+      draftChannelSwitchGuardRef.current = false;
+    }, 0);
+  }, [activeChannel, currentUser?.uid]);
+
+  useEffect(() => {
+    if (!activeChannel || draftChannelSwitchGuardRef.current) return;
+    const uid = currentUser?.uid || 'guest';
+    if (inputText) {
+      chatDraftsRef.current[activeChannel] = inputText;
+    } else {
+      delete chatDraftsRef.current[activeChannel];
+    }
+    try {
+      localStorage.setItem(`wavelink_chat_drafts_v1_${uid}`, JSON.stringify(chatDraftsRef.current));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [inputText, activeChannel, currentUser?.uid]);
+
+  // Auto-focus message input when replying to a message
+  useEffect(() => {
+    if (!replyingTo) return;
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setIsMobileComposerOpen(true);
+      window.setTimeout(() => {
+        mobileChatInputRef.current?.focus();
+      }, 40);
+    } else {
+      window.setTimeout(() => {
+        chatInputRef.current?.focus();
+      }, 20);
+    }
+  }, [replyingTo]);
 
   // Detect virtual keyboard open/close on mobile via window.visualViewport and adjust chat bounds without clipping
   useEffect(() => {
@@ -3913,12 +4008,40 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
     let settled = false;
 
+    const offlineQueueStorageKey = `wavelink_offline_chat_queue_v1_${currentUser.uid}`;
+    const removeFromLocalOfflineQueue = (msgIdToRemove: string) => {
+      try {
+        const raw = localStorage.getItem(offlineQueueStorageKey);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return;
+        const next = parsed.filter((item: any) => item?.id !== msgIdToRemove);
+        if (next.length > 0) {
+          localStorage.setItem(offlineQueueStorageKey, JSON.stringify(next));
+        } else {
+          localStorage.removeItem(offlineQueueStorageKey);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    };
+
     const commitPromise = executeSendCommit();
 
     if (!onlineNow) {
-      // Offline: keep showing Clock ("Waiting for connection...") so Firestore delivers automatically on reconnect
+      // Offline: persist in localStorage queue + keep visible in chat as "Queued" so it auto-sends on reconnect
+      try {
+        const raw = localStorage.getItem(offlineQueueStorageKey);
+        const existing = raw ? JSON.parse(raw) : [];
+        const list = Array.isArray(existing) ? existing.filter((i: any) => i?.id !== entry.id) : [];
+        list.push(entry);
+        localStorage.setItem(offlineQueueStorageKey, JSON.stringify(list.slice(-40)));
+      } catch {
+        // ignore storage quota errors
+      }
       commitPromise
         .then(() => {
+          removeFromLocalOfflineQueue(entry.id);
           clearPendingOutgoing();
           setFailedMessagesByChannel((prev) => {
             const list = prev[entry.targetChannel];
@@ -3930,6 +4053,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           });
         })
         .catch((err) => {
+          removeFromLocalOfflineQueue(entry.id);
           recordFailure(err);
         });
       return true;
@@ -4040,9 +4164,66 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     }
   };
 
+  // Hydrate & auto-flush any persisted offline queued chat messages when internet connectivity returns
+  useEffect(() => {
+    if (!currentUser?.uid) return;
+    const offlineQueueStorageKey = `wavelink_offline_chat_queue_v1_${currentUser.uid}`;
+    let queuedEntries: Parameters<typeof commitChatMessageBatch>[0][] = [];
+    try {
+      const raw = localStorage.getItem(offlineQueueStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) {
+        queuedEntries = parsed.filter((item) => item && item.id && item.targetChannel && item.message);
+      }
+    } catch {
+      queuedEntries = [];
+    }
+    if (queuedEntries.length === 0) return;
+
+    // Ensure queued items remain visible in their conversation even after a refresh while offline
+    setPendingOutgoingByChannel((prev) => {
+      const next = { ...prev };
+      queuedEntries.forEach((entry) => {
+        const list = next[entry.targetChannel] || [];
+        if (!list.some((m) => m.id === entry.id)) {
+          next[entry.targetChannel] = [...list, { ...entry.message, _hasPendingWrites: true }];
+        }
+      });
+      return next;
+    });
+
+    if (isBrowserOnline) {
+      queuedEntries.forEach((entry) => {
+        void commitChatMessageBatch(entry).then((ok) => {
+          if (ok) {
+            try {
+              const rawNow = localStorage.getItem(offlineQueueStorageKey);
+              const listNow = rawNow ? JSON.parse(rawNow) : [];
+              if (Array.isArray(listNow)) {
+                const remaining = listNow.filter((i: any) => i?.id !== entry.id);
+                if (remaining.length > 0) {
+                  localStorage.setItem(offlineQueueStorageKey, JSON.stringify(remaining));
+                } else {
+                  localStorage.removeItem(offlineQueueStorageKey);
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+        });
+      });
+    }
+  }, [currentUser?.uid, isBrowserOnline]);
+
   // Send message (atomic writeBatch for message + parent channel metadata, serverTimestamp createdAt, real delivery confirmation)
   const handleSendMessage = async (customGifUrl?: string) => {
     if ((!inputText.trim() && !customGifUrl && !chatMediaUrl) || !currentUser || !activeChannel) return;
+    if (isSendingMessageRef.current) return;
+    isSendingMessageRef.current = true;
+    window.setTimeout(() => {
+      isSendingMessageRef.current = false;
+    }, 180);
     if (dmPrivacyBlockReason) {
       setChatMediaNotice(dmPrivacyBlockReason);
       if (isDirectMessage && directRecipient && getTeenRestrictionState(directRecipient).isTeen) {
@@ -4247,8 +4428,19 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       };
     }
 
-    // Clear composer immediately so sending feels snappy; if the write fails, the message stays visible with "Not sent - Tap to retry"
+    // Clear composer & saved per-chat draft immediately so sending feels snappy; if the write fails, the message stays visible with "Not sent - Tap to retry"
     setInputText('');
+    if (activeChannel) {
+      delete chatDraftsRef.current[activeChannel];
+      try {
+        localStorage.setItem(
+          `wavelink_chat_drafts_v1_${currentUser.uid || 'guest'}`,
+          JSON.stringify(chatDraftsRef.current)
+        );
+      } catch {
+        // ignore
+      }
+    }
     if (chatInputRef.current) {
       chatInputRef.current.style.height = '44px';
     }
@@ -6700,7 +6892,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         ? 'No archived chats'
                         : inboxTab === 'groups'
                         ? 'No groups yet'
-                        : 'Your inbox is clean'
+                        : 'No messages yet — Start a conversation'
                     }
                     description={
                       inboxTab === 'unread'
@@ -6714,7 +6906,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         ? 'Create a Group'
                         : inboxTab === 'unread' || inboxTab === 'archived'
                         ? 'Back to Inbox'
-                        : 'Start a New Chat'
+                        : 'Start a conversation'
                     }
                     onAction={() => {
                       if (inboxTab === 'groups') {
@@ -9369,44 +9561,65 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                               : msg._hasPendingWrites
                               ? isBrowserOnline
                                 ? 'Sending...'
-                                : 'Waiting for connection...'
+                                : 'Queued'
                               : receipt?.isSeen
-                              ? 'Read'
+                              ? 'Seen'
                               : isDelivered
                               ? 'Delivered'
                               : 'Sent';
 
                             return (
                               <span
-                                className="inline-flex items-center gap-0.5 font-bold"
+                                className="inline-flex items-center gap-1 font-bold"
                                 title={tickTitle}
                                 aria-label={tickTitle}
                               >
                                 {failedEntry ? (
-                                  <AlertTriangle
-                                    size={13}
-                                    className="text-rose-500 stroke-[2.25] shrink-0"
-                                  />
+                                  <>
+                                    <AlertTriangle
+                                      size={13}
+                                      className="text-rose-500 stroke-[2.25] shrink-0"
+                                    />
+                                    <span className="text-[10px] text-rose-500">Not sent</span>
+                                  </>
                                 ) : msg._hasPendingWrites ? (
-                                  <Clock
-                                    size={12}
-                                    className="text-[var(--text-secondary)] animate-pulse shrink-0"
-                                  />
+                                  <>
+                                    <Clock
+                                      size={12}
+                                      className="text-[var(--text-secondary)] animate-pulse shrink-0"
+                                    />
+                                    <span className="text-[10px] text-[var(--text-secondary)]">
+                                      {isBrowserOnline ? 'Sending...' : 'Queued'}
+                                    </span>
+                                  </>
                                 ) : receipt?.isSeen ? (
-                                  <CheckCheck
-                                    size={14}
-                                    className="text-sky-500 stroke-[2.5] shrink-0"
-                                  />
+                                  <>
+                                    <CheckCheck
+                                      size={14}
+                                      className="text-sky-500 stroke-[2.5] shrink-0"
+                                    />
+                                    <span className="text-[10px] text-sky-500">Sent</span>
+                                  </>
                                 ) : isDelivered ? (
-                                  <CheckCheck
-                                    size={14}
-                                    className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
-                                  />
+                                  <>
+                                    <CheckCheck
+                                      size={14}
+                                      className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
+                                    />
+                                    <span className="text-[10px] text-[var(--text-secondary)]">
+                                      Sent
+                                    </span>
+                                  </>
                                 ) : (
-                                  <Check
-                                    size={13}
-                                    className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
-                                  />
+                                  <>
+                                    <Check
+                                      size={13}
+                                      className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
+                                    />
+                                    <span className="text-[10px] text-[var(--text-secondary)]">
+                                      Sent
+                                    </span>
+                                  </>
                                 )}
                               </span>
                             );

@@ -281,22 +281,16 @@ export async function submitDailyWaveAnswer(params: {
   // Bad-language filter before saving
   if (cleanText) {
     const wordCheck = checkWordFilter(cleanText);
-    if (wordCheck.blocked) {
+    if (wordCheck.flagged) {
       throw new Error('Please keep Today’s Wave friendly — offensive words are not allowed.');
     }
-    const mod = await validateAndModerateText({
-      text: cleanText,
-      contentType: 'comment',
-      authorId: params.answer.uid,
-      authorName: params.answer.authorName,
-      targetId: `daily_wave_${dateKey}`
-    });
+    const mod = await validateAndModerateText(cleanText, 'comment');
     if (!mod.allowed) {
-      throw new Error(mod.reason || 'Your answer was blocked by WaveLink community safety filters.');
+      throw new Error(mod.friendlyMessage || 'Your answer was blocked by WaveLink community safety filters.');
     }
   }
 
-  const sanitizedAnswer: DailyWaveAnswer = cleanFirestoreData({
+  const sanitizedAnswer = cleanFirestoreData({
     uid: params.answer.uid,
     authorName: (params.answer.authorName || 'Waver').trim().slice(0, 80),
     authorUsername: (params.answer.authorUsername || '').trim().slice(0, 40),
@@ -309,7 +303,7 @@ export async function submitDailyWaveAnswer(params: {
         ? Math.max(1, Math.min(30, Math.round(params.answer.voiceDurationSec || 1)))
         : 0,
     createdAt: new Date().toISOString()
-  });
+  }) as DailyWaveAnswer;
 
   const ref = doc(db, 'daily_waves', dateKey);
   const nowIso = new Date().toISOString();
@@ -355,7 +349,7 @@ export function getSafeDailyWaveAnswers(waveDoc: DailyWaveDoc): DailyWaveAnswer[
   return entries
     .filter((a) => {
       if (!a || !a.uid) return false;
-      if (a.text && checkWordFilter(a.text).blocked) return false;
+      if (a.text && checkWordFilter(a.text).flagged) return false;
       return true;
     })
     .sort((a, b) => {

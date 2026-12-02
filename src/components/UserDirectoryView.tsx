@@ -27,7 +27,7 @@ import {
   getTeenRestrictionState,
   submitTeenFollowRequest
 } from '../services/parentalService';
-import { EmptyState, ErrorState, SearchInput } from './ui';
+import { EmptyState, ErrorState, SearchInput, emitAppToast } from './ui';
 
 const DirectoryPresenceBadge: React.FC<{ user: UserProfile }> = ({ user }) => {
   const presence = usePresence(user.id, user);
@@ -75,8 +75,10 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
     onStartChat(targetUser.id);
   };
 
+  const [pendingFollowMap, setPendingFollowMap] = useState<Record<string, boolean>>({});
+
   const handleToggleFollow = async (targetUser: UserProfile) => {
-    if (!currentUser) return;
+    if (!currentUser || pendingFollowMap[targetUser.id]) return;
     const alreadyFollowing = Boolean(followingMap[targetUser.id]);
     const targetTeen = getTeenRestrictionState(targetUser);
     if (!alreadyFollowing && targetTeen.isTeen && targetTeen.requireFollowerApproval) {
@@ -90,19 +92,31 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
       return;
     }
 
-    const isNowFollowing = await toggleFollowUser(
-      currentUser.uid,
-      currentUser.displayName || 'A waver',
-      targetUser.id,
-      targetUser.displayName
-    );
-    setFollowingMap((prev) => ({ ...prev, [targetUser.id]: isNowFollowing }));
-    setSuccessNotice(
-      isNowFollowing
-        ? `You are now following ${targetUser.displayName} 🌟`
-        : `Unfollowed ${targetUser.displayName}`
-    );
-    setTimeout(() => setSuccessNotice(null), 3000);
+    const optimisticNext = !alreadyFollowing;
+    setPendingFollowMap((prev) => ({ ...prev, [targetUser.id]: true }));
+    setFollowingMap((prev) => ({ ...prev, [targetUser.id]: optimisticNext }));
+
+    try {
+      const isNowFollowing = await toggleFollowUser(
+        currentUser.uid,
+        currentUser.displayName || 'A waver',
+        targetUser.id,
+        targetUser.displayName,
+        alreadyFollowing
+      );
+      setFollowingMap((prev) => ({ ...prev, [targetUser.id]: isNowFollowing }));
+      setSuccessNotice(
+        isNowFollowing
+          ? `You are now following ${targetUser.displayName} 🌟`
+          : `Unfollowed ${targetUser.displayName}`
+      );
+      setTimeout(() => setSuccessNotice(null), 3000);
+    } catch {
+      setFollowingMap((prev) => ({ ...prev, [targetUser.id]: alreadyFollowing }));
+      emitAppToast("Couldn't save action. Try again.", 'error');
+    } finally {
+      setPendingFollowMap((prev) => ({ ...prev, [targetUser.id]: false }));
+    }
   };
 
   const [isRefreshing, setIsRefreshing] = useState(false);

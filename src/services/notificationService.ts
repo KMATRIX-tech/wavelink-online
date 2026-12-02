@@ -211,7 +211,8 @@ export async function toggleFollowUser(
   followerId: string,
   followerName: string,
   targetUserId: string,
-  targetUserName?: string
+  targetUserName?: string,
+  currentlyFollowing?: boolean
 ): Promise<boolean> {
   if (followerId === targetUserId) return false;
 
@@ -221,52 +222,63 @@ export async function toggleFollowUser(
   const legacyFollowRef = doc(db, 'follows', legacyFollowId);
   const followerUserRef = doc(db, 'users', followerId);
 
-  try {
+  let isFollowingNow = currentlyFollowing;
+  let hasDirectDoc = true;
+  let hasLegacyDoc = false;
+
+  if (typeof isFollowingNow !== 'boolean') {
     const [directSnap, legacySnap] = await Promise.all([
       getDoc(followRef),
       getDoc(legacyFollowRef)
     ]);
+    hasDirectDoc = directSnap.exists();
+    hasLegacyDoc = legacySnap.exists();
+    isFollowingNow = hasDirectDoc || hasLegacyDoc;
+  }
 
-    if (directSnap.exists() || legacySnap.exists()) {
-      // Unfollow
-      if (directSnap.exists()) await deleteDoc(followRef);
-      if (legacySnap.exists()) await deleteDoc(legacyFollowRef);
-      await updateDoc(followerUserRef, {
+  if (isFollowingNow) {
+    // Unfollow
+    const deletePromises: Promise<unknown>[] = [
+      deleteDoc(followRef).catch(() => {}),
+      updateDoc(followerUserRef, {
         followingIds: arrayRemove(targetUserId),
         updatedAt: new Date().toISOString()
-      }).catch(() => {});
-      return false; // Not following anymore
-    } else {
-      // Follow
-      const followData: UserFollow = {
-        id: followId,
-        followerId,
-        followerName,
-        targetUserId,
-        targetUserName,
-        createdAt: new Date().toISOString()
-      };
-      await setDoc(followRef, followData);
-      await updateDoc(followerUserRef, {
+      })
+    ];
+    if (hasLegacyDoc || typeof currentlyFollowing === 'boolean') {
+      deletePromises.push(deleteDoc(legacyFollowRef).catch(() => {}));
+    }
+    await Promise.all(deletePromises);
+    return false; // Not following anymore
+  } else {
+    // Follow
+    const followData: UserFollow = {
+      id: followId,
+      followerId,
+      followerName,
+      targetUserId,
+      targetUserName,
+      createdAt: new Date().toISOString()
+    };
+    await Promise.all([
+      setDoc(followRef, followData),
+      updateDoc(followerUserRef, {
         followingIds: arrayUnion(targetUserId),
         updatedAt: new Date().toISOString()
-      }).catch(() => {});
+      })
+    ]);
 
-      // Send follow notification to target user!
-      await sendNotification({
-        recipientId: targetUserId,
-        type: 'follow',
-        title: 'New Follower! 🌟',
-        body: `${followerName} started following your waves.`,
-        entityId: followerId,
-        actorId: followerId,
-        actorName: followerName
-      });
+    // Send follow notification to target user non-blockingly
+    void sendNotification({
+      recipientId: targetUserId,
+      type: 'follow',
+      title: 'New Follower! 🌟',
+      body: `${followerName} started following your waves.`,
+      entityId: followerId,
+      actorId: followerId,
+      actorName: followerName
+    });
 
-      return true; // Now following
-    }
-  } catch (err) {
-    console.warn('Toggle follow error:', err);
-    return false;
+    return true; // Now following
   }
 }

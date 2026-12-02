@@ -236,12 +236,22 @@ body,
   }
 }
 
+button,
+[role="button"],
 .wl-pressable {
-  transition: transform var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) ease;
+  transition: transform 120ms var(--ease-standard), opacity 120ms ease;
 }
 
+button:active:not(:disabled),
+[role="button"]:active:not([aria-disabled="true"]),
 .wl-pressable:active:not(:disabled) {
   transform: scale(0.96);
+}
+
+button:disabled,
+[role="button"][aria-disabled="true"] {
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .wl-page-enter {

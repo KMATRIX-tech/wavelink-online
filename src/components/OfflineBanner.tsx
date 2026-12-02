@@ -45,10 +45,10 @@ export const OfflineBanner: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="sticky top-0 z-[55] w-full bg-amber-600 text-white px-4 py-2 text-xs sm:text-sm font-bold flex items-center justify-center gap-2.5 shadow-sm wl-item-enter"
+      className="sticky top-0 z-[55] w-full bg-amber-600/95 backdrop-blur-sm text-white px-4 py-1.5 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2.5 shadow-sm wl-item-enter"
     >
-      <WifiOff size={15} className="shrink-0" />
-      <span>You&rsquo;re offline &mdash; viewing cached content.</span>
+      <WifiOff size={14} className="shrink-0" />
+      <span>You&rsquo;re offline &mdash; showing saved content</span>
       {pendingUploads > 0 && (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/20 text-[11px]">
           <CloudUpload size={12} />

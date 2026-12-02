@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
@@ -58,6 +59,11 @@ import {
   isProfileSheetActiveOrJustClosed
 } from './context/ProfileSheetContext';
 import { ProfileSheet } from './components/ProfileSheet';
+import {
+  saveScrollPosition,
+  restoreScrollPosition,
+  hasActiveBackLayer
+} from './utils/scrollAndBack';
 
 function hasCompletedOnboarding(uid?: string | null, profile?: UserProfile | null): boolean {
   if (!uid) return true;
@@ -74,60 +80,78 @@ function hasCompletedOnboarding(uid?: string | null, profile?: UserProfile | nul
   return false;
 }
 
-// Route-level & modal code splitting for faster initial mobile boot (zero extra Firestore reads)
-const AuthPage = lazy(() =>
-  import('./components/AuthPage').then((m) => ({ default: m.AuthPage }))
+// Route-level & modal code splitting wrapped in lazyWithRetry for automatic chunk recovery
+const AuthPage = lazyWithRetry(
+  () => import('./components/AuthPage').then((m) => ({ default: m.AuthPage })),
+  'AuthPage'
 );
-const InterestPickerModal = lazy(() =>
-  import('./components/InterestPickerModal').then((m) => ({ default: m.InterestPickerModal }))
+const InterestPickerModal = lazyWithRetry(
+  () => import('./components/InterestPickerModal').then((m) => ({ default: m.InterestPickerModal })),
+  'InterestPickerModal'
 );
-const OnboardingFlowModal = lazy(() =>
-  import('./components/OnboardingFlowModal').then((m) => ({ default: m.OnboardingFlowModal }))
+const OnboardingFlowModal = lazyWithRetry(
+  () => import('./components/OnboardingFlowModal').then((m) => ({ default: m.OnboardingFlowModal })),
+  'OnboardingFlowModal'
 );
-const FirstTimeTourModal = lazy(() =>
-  import('./components/FirstTimeTourModal').then((m) => ({ default: m.FirstTimeTourModal }))
+const FirstTimeTourModal = lazyWithRetry(
+  () => import('./components/FirstTimeTourModal').then((m) => ({ default: m.FirstTimeTourModal })),
+  'FirstTimeTourModal'
 );
-const HelpModal = lazy(() =>
-  import('./components/HelpModal').then((m) => ({ default: m.HelpModal }))
+const HelpModal = lazyWithRetry(
+  () => import('./components/HelpModal').then((m) => ({ default: m.HelpModal })),
+  'HelpModal'
 );
-const WinnerCelebrationModal = lazy(() =>
-  import('./components/WinnerCelebrationModal').then((m) => ({ default: m.WinnerCelebrationModal }))
+const WinnerCelebrationModal = lazyWithRetry(
+  () => import('./components/WinnerCelebrationModal').then((m) => ({ default: m.WinnerCelebrationModal })),
+  'WinnerCelebrationModal'
 );
-const StudioEditorView = lazy(() =>
-  import('./components/StudioEditorView').then((m) => ({ default: m.StudioEditorView }))
+const StudioEditorView = lazyWithRetry(
+  () => import('./components/StudioEditorView').then((m) => ({ default: m.StudioEditorView })),
+  'StudioEditorView'
 );
-const VideosHubView = lazy(() =>
-  import('./components/VideosHubView').then((m) => ({ default: m.VideosHubView }))
+const VideosHubView = lazyWithRetry(
+  () => import('./components/VideosHubView').then((m) => ({ default: m.VideosHubView })),
+  'VideosHubView'
 );
-const TrendingChallengesView = lazy(() =>
-  import('./components/TrendingChallengesView').then((m) => ({ default: m.TrendingChallengesView }))
+const TrendingChallengesView = lazyWithRetry(
+  () => import('./components/TrendingChallengesView').then((m) => ({ default: m.TrendingChallengesView })),
+  'TrendingChallengesView'
 );
-const AnnouncementsView = lazy(() =>
-  import('./components/AnnouncementsView').then((m) => ({ default: m.AnnouncementsView }))
+const AnnouncementsView = lazyWithRetry(
+  () => import('./components/AnnouncementsView').then((m) => ({ default: m.AnnouncementsView })),
+  'AnnouncementsView'
 );
-const ChatChannelsView = lazy(() =>
-  import('./components/ChatChannelsView').then((m) => ({ default: m.ChatChannelsView }))
+const ChatChannelsView = lazyWithRetry(
+  () => import('./components/ChatChannelsView').then((m) => ({ default: m.ChatChannelsView })),
+  'ChatChannelsView'
 );
-const UserDirectoryView = lazy(() =>
-  import('./components/UserDirectoryView').then((m) => ({ default: m.UserDirectoryView }))
+const UserDirectoryView = lazyWithRetry(
+  () => import('./components/UserDirectoryView').then((m) => ({ default: m.UserDirectoryView })),
+  'UserDirectoryView'
 );
-const AdminDashboard = lazy(() =>
-  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+const AdminDashboard = lazyWithRetry(
+  () => import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })),
+  'AdminDashboard'
 );
-const SettingsView = lazy(() =>
-  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+const SettingsView = lazyWithRetry(
+  () => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })),
+  'SettingsView'
 );
-const CreatorAnalyticsView = lazy(() =>
-  import('./components/CreatorAnalyticsView').then((m) => ({ default: m.CreatorAnalyticsView }))
+const CreatorAnalyticsView = lazyWithRetry(
+  () => import('./components/CreatorAnalyticsView').then((m) => ({ default: m.CreatorAnalyticsView })),
+  'CreatorAnalyticsView'
 );
-const MonetizationHub = lazy(() =>
-  import('./components/MonetizationHub').then((m) => ({ default: m.MonetizationHub }))
+const MonetizationHub = lazyWithRetry(
+  () => import('./components/MonetizationHub').then((m) => ({ default: m.MonetizationHub })),
+  'MonetizationHub'
 );
-const CallingModal = lazy(() =>
-  import('./components/CallingModal').then((m) => ({ default: m.CallingModal }))
+const CallingModal = lazyWithRetry(
+  () => import('./components/CallingModal').then((m) => ({ default: m.CallingModal })),
+  'CallingModal'
 );
-const WelinkAssistantDrawer = lazy(() =>
-  import('./components/WelinkAssistantDrawer').then((m) => ({ default: m.WelinkAssistantDrawer }))
+const WelinkAssistantDrawer = lazyWithRetry(
+  () => import('./components/WelinkAssistantDrawer').then((m) => ({ default: m.WelinkAssistantDrawer })),
+  'WelinkAssistantDrawer'
 );
 import { CelebrationBanner } from './components/CelebrationBanner';
 import { fetchCustomBadgesCached } from './services/challengesService';
@@ -480,8 +504,8 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
   useEffect(() => {
     const handlePopState = (event: PopStateEvent) => {
-      // 0. Profile Sheet always closes first on Back without touching the underlying screen
-      if (isProfileSheetActiveOrJustClosed()) {
+      // 0. Open modals, bottom sheets, image lightboxes, and Profile Sheet close first on Back
+      if (isProfileSheetActiveOrJustClosed() || hasActiveBackLayer()) {
         return;
       }
       // 1. Close open overlays/drawers cleanly before navigating away
@@ -526,11 +550,15 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           return;
         }
       }
-      // 2. Restore previous tab from history state without looping
+      // 2. Restore previous tab from history state without looping, preserving scroll position
       const stateTab = event.state?.wavelinkTab as ActiveTab | undefined;
       if (stateTab && stateTab !== activeTabRef.current) {
+        saveScrollPosition(`tab_${activeTabRef.current}`);
         setViewedProfileUserId(event.state?.viewedProfileUserId ?? null);
         setActiveTabState(stateTab);
+        window.setTimeout(() => {
+          restoreScrollPosition(`tab_${stateTab}`);
+        }, 20);
         try {
           localStorage.setItem('wavelink_last_active_tab', stateTab);
         } catch {
@@ -962,6 +990,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
   const setActiveTab = (tab: ActiveTab) => {
     triggerHaptic(tab === 'studio' ? 'medium' : 'tab');
+    if (tab !== activeTabRef.current) {
+      saveScrollPosition(`tab_${activeTabRef.current}`);
+    }
     if (tab === 'videos' && activeTab !== 'videos') {
       previousTabBeforeExploreRef.current = activeTab;
       // Fresh entry into Explore from navigation menu always starts at the top (index 0)
@@ -987,6 +1018,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       } catch {
         // ignore history errors
       }
+      window.setTimeout(() => {
+        restoreScrollPosition(`tab_${tab}`);
+      }, 20);
     }
     if (tab !== 'chat') {
       syncChatIdToUrl('', 'replace');
@@ -2146,7 +2180,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             activeTab === 'chat' ? 'wavelink-main-content--chat' : ''
           } ${activeTab === 'videos' ? 'wavelink-main-content--explore' : ''}`}
         >
-          <ErrorBoundary key={`eb_${activeTab}`}>
+          <ErrorBoundary key={`eb_${activeTab}`} activeTab={activeTab} resetKey={`${activeTab}_${activeChatId || ''}`}>
             <Suspense
               fallback={
                 <div className="max-w-4xl mx-auto px-4 py-6">

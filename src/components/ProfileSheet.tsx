@@ -50,6 +50,8 @@ import {
   recordQualifiedProfileView
 } from '../services/viewCountService';
 import { EmptyState, ErrorState, Skeleton, SkeletonCircle } from './ui/FeedbackStates';
+import { emitAppToast } from './ui';
+import { toggleFollowUser } from '../services/notificationService';
 import { deriveVideoPosterUrl, resolveMediaUrl } from '../utils/mediaUrl';
 
 const POSTS_PAGE_SIZE = 12;
@@ -384,13 +386,22 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
   const handleToggleFollow = async () => {
     if (!resolvedUid || !currentUser?.uid || isOwnProfile || followBusy) return;
     setFollowBusy(true);
+    const wasFollowing = isFollowing;
+    const nextFollowing = wasFollowing
+      ? myFollowingIds.filter((id) => id !== resolvedUid)
+      : Array.from(new Set([...myFollowingIds, resolvedUid]));
     try {
-      const nextFollowing = isFollowing
-        ? myFollowingIds.filter((id) => id !== resolvedUid)
-        : Array.from(new Set([...myFollowingIds, resolvedUid]));
       await updateUserProfile({ followingIds: nextFollowing });
+      await toggleFollowUser(
+        currentUser.uid,
+        userProfile?.displayName || currentUser.displayName || 'Waver',
+        resolvedUid,
+        profile?.displayName,
+        wasFollowing
+      );
     } catch {
-      // ignore
+      await updateUserProfile({ followingIds: myFollowingIds }).catch(() => {});
+      emitAppToast("Couldn't save action. Try again.", 'error');
     } finally {
       setFollowBusy(false);
     }

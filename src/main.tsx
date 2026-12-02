@@ -1,10 +1,19 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import {
+  isChunkLoadError,
+  tryTriggerOneTimeChunkReload
+} from './utils/lazyWithRetry.ts';
 import './index.css';
 
-// Gracefully handle iframe cross-origin authentication ping rejections in embedded environments
+// Gracefully handle iframe cross-origin authentication ping rejections & Vite dynamic chunk preload failures
 if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    tryTriggerOneTimeChunkReload('vite:preloadError');
+  });
+
   window.addEventListener('unhandledrejection', (event) => {
     const reason = event.reason;
     const msg = (reason && (reason.message || String(reason))) || '';
@@ -17,23 +26,25 @@ if (typeof window !== 'undefined') {
       // Prevent browser host/console from flagging this as an unhandled app crash
       event.preventDefault();
       console.warn('Caught and handled cross-origin Firebase Auth network notice:', msg);
+      return;
+    }
+    if (isChunkLoadError(reason)) {
+      const reloaded = tryTriggerOneTimeChunkReload('unhandledrejection');
+      if (reloaded) {
+        event.preventDefault();
+      }
     }
   });
 }
 
-// Register PWA & FCM service worker for offline shell, installability, update prompt, and push notifications
+// Register PWA service worker for offline shell, installability, and update prompt (keeping OneSignalSDKWorker.js separate)
 if ('serviceWorker' in navigator) {
-  let refreshing = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (refreshing) return;
-    refreshing = true;
-    window.location.reload();
-  });
-
   window.addEventListener('load', () => {
     navigator.serviceWorker
-      .register('/firebase-messaging-sw.js', { scope: '/' })
+      .register('/firebase-messaging-sw.js', { scope: '/', updateViaCache: 'none' })
       .then((registration) => {
+        registration.update().catch(() => {});
+
         const notifyWaiting = (worker: ServiceWorker | null) => {
           if (worker && navigator.serviceWorker.controller) {
             window.dispatchEvent(
