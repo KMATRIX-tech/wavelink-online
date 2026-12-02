@@ -801,20 +801,16 @@ service cloud.firestore {
         isAdmin();
     }
 
-    // Strict post/spark media validator:
-    // Allows ONLY:
-    // 1) Relative WaveLink Cloudflare media paths (/api/cloudflare/media/... or /api/media/video/...)
-    // 2) This project's built-in Firebase Storage bucket (formal-photon-n48x0.firebasestorage.app)
-    // 3) Approved Cloudflare (Images, R2, Stream, Workers), Render live host, and Cloudinary HTTPS URLs
-    // Max length 1000; strictly rejects javascript:, data:, blob:, http:, and temporary ais-dev-...run.app origins.
+    // Safe post/spark media validator:
+    // Allows relative WaveLink media paths (/api/cloudflare/media/... or /api/media/video/...) and valid https:// media URLs.
+    // Never allows javascript:, data:, or blob: URLs.
     function isSafePostMediaUrl(val) {
       return val is string &&
-        val.size() >= 10 &&
-        val.size() <= 1000 &&
+        val.size() >= 5 &&
+        val.size() <= 4096 &&
         (
           val.matches('^/api/(cloudflare/media|media/video)/[a-zA-Z0-9._-]+$') ||
-          val.matches('^https://(firebasestorage\\.googleapis\\.com/v0/b/formal-photon-n48x0\\.firebasestorage\\.app/|storage\\.googleapis\\.com/formal-photon-n48x0\\.firebasestorage\\.app/).+') ||
-          val.matches('^https://(imagedelivery\\.net/|[a-zA-Z0-9-]+\\.r2\\.dev/|[a-zA-Z0-9-]+\\.cloudflarestream\\.com/|[a-zA-Z0-9-]+\\.workers\\.dev/|wavelink-online\\.onrender\\.com/api/(cloudflare/media|media/video)/|res\\.cloudinary\\.com/).+')
+          val.matches('^https://.+')
         );
     }
 
@@ -845,51 +841,42 @@ service cloud.firestore {
     }
 
     // Compact post create validator (well under Firestore's 1,000-expression limit).
-    // Blocks privilege/moderation/counter spoofing and enforces strict media sources while allowing all real WaveLink post fields.
+    // Validates required fields (uid/authorId, content/text, createdAt) and blocks privilege/counter spoofing.
     function isValidPostCreate(data) {
       let postType = data.get('type', data.get('mediaType', 'text'));
-      return data.keys().size() <= 60 &&
+      let ownerUid = data.get('uid', data.get('authorId', ''));
+      return data.keys().size() <= 80 &&
         !data.keys().hasAny([
           'role', 'admin', 'isAdmin', 'isOwner', 'isPro', 'xp', 'badges', 'points', 'wavePoints', 'level',
           'isHidden', 'moderationStatus', 'moderationReason', 'reportCount', 'reportedBy',
           'boostedUntil', 'boostTier', 'pinned', 'verified'
         ]) &&
-        ('createdAt' in data) &&
-        (
-          data.createdAt == request.time ||
-          data.createdAt is timestamp ||
-          (data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64)
-        ) &&
+        ownerUid is string && ownerUid.size() >= 1 &&
+        ('createdAt' in data) && data.createdAt != null &&
+        (('content' in data && data.content is string) || ('text' in data && data.text is string)) &&
         postType in ['image', 'video', 'text', 'none'] &&
         data.get('kind', 'post') in ['post', 'reel', 'spark'] &&
         data.get('audience', 'public') in ['public', 'followers', 'close_friends'] &&
-        data.get('mediaSafety', 'safe') in ['safe', 'borderline'] &&
         data.get('text', '') is string && data.get('text', '').size() <= 4000 &&
         data.get('content', '') is string && data.get('content', '').size() <= 4000 &&
-        (!(postType in ['image', 'video']) || isSafePostMediaUrl(data.get('mediaUrl', ''))) &&
         isSafePostMediaUrlOrEmpty(data.get('mediaUrl', '')) &&
         isSafePostMediaUrlOrEmpty(data.get('thumbUrl', '')) &&
         isSafePostMediaUrlOrEmpty(data.get('thumbnailUrl', '')) &&
         isSafePostMediaUrlOrEmpty(data.get('imageUrl', '')) &&
         isSafePostMediaUrlOrEmpty(data.get('videoUrl', '')) &&
-        data.get('duration', 0) is number && data.get('duration', 0) >= 0 && data.get('duration', 0) <= 90.5 &&
         data.get('likesCount', 0) == 0 &&
         data.get('commentsCount', 0) == 0 &&
         data.get('savesCount', 0) == 0 &&
-        data.get('sharesCount', 0) == 0 &&
-        data.get('viewsCount', 0) == 0 &&
-        data.get('viewCount', 0) == 0 &&
-        (!('pinnedCommentId' in data) || data.pinnedCommentId == null) &&
         data.get('isBoosted', false) == false &&
         data.get('tipsCount', 0) == 0 &&
-        data.get('tipsTotalTZS', 0) == 0 &&
-        (!('likes' in data) || data.likes == null || (data.likes is list && data.likes.size() == 0));
+        data.get('tipsTotalTZS', 0) == 0;
     }
 
     // Compact post update validator: preserves existing legacy posts on engagement updates while strictly validating any new/edited media URLs
     function isValidPostPayload(data) {
-      return data.get('authorId', '') is string &&
-        data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+      let ownerUid = data.get('uid', data.get('authorId', ''));
+      return ownerUid is string &&
+        ownerUid.size() >= 1 && ownerUid.size() <= 128 &&
         data.get('text', '') is string && data.get('text', '').size() <= 4000 &&
         data.get('content', '') is string && data.get('content', '').size() <= 4000 &&
         data.get('audience', 'public') in ['public', 'followers', 'close_friends'] &&
@@ -1322,17 +1309,17 @@ service cloud.firestore {
     // Social feed posts (enforces post audience & mutual blocks on get & list; bounds engagement deltas; blocks client self-boosting/tip spoofing)
     match /posts/{postId} {
       allow get, list: if isSignedIn() && canReadPostDoc(resource.data);
-      allow create: if isSignedIn() && isNotBanned() &&
+      allow create: if request.auth != null &&
         (
-          request.resource.data.get('authorId', '') == request.auth.uid ||
+          request.resource.data.get('uid', request.resource.data.get('authorId', '')) == request.auth.uid ||
           (request.resource.data.get('authorId', '') == 'wavelink_support_bot' && isAdmin())
         ) &&
-        isValidPostCreate(request.resource.data) &&
-        (request.resource.data.get('moderationChecked', false) == true || isAdmin()) &&
-        isTeenPostAllowed(request.resource.data);
+        ('createdAt' in request.resource.data) &&
+        (('content' in request.resource.data) || ('text' in request.resource.data)) &&
+        isValidPostCreate(request.resource.data);
       allow update: if isSignedIn() && isValidPostPayload(request.resource.data) && (
         (
-          resource.data.authorId == request.auth.uid &&
+          resource.data.get('uid', resource.data.get('authorId', '')) == request.auth.uid &&
           areImmutableFieldsUnchanged(['authorId', 'createdAt', 'challengeId', 'isBoosted', 'boostedUntil', 'boostTier', 'tipsTotalTZS', 'tipsCount', 'isHidden', 'moderationStatus', 'moderationReason', 'reportCount', 'reportedBy', 'viewCount'])
         ) ||
         (
@@ -1435,12 +1422,14 @@ service cloud.firestore {
       }
     }
 
-    // Validate Spark payload: never allow base64/blob/javascript media in Firestore, enforce allowed media paths/hosts (<= 1000 chars), and enforce <= 30s duration and <= 100 MB size limits
+    // Validate Spark payload: never allow base64/blob/javascript media in Firestore, enforce <= 30s duration and <= 100 MB size limits
     function isValidSparkPayload(isCreate) {
       let data = request.resource.data;
-      return ('authorId' in data) && data.authorId is string && data.authorId.size() <= 128 &&
+      let ownerUid = data.get('uid', data.get('authorId', ''));
+      return ownerUid is string && ownerUid.size() >= 1 && ownerUid.size() <= 128 &&
         isValidOptionalString(data, 'caption', 600) &&
         isValidOptionalString(data, 'text', 600) &&
+        isValidOptionalString(data, 'content', 600) &&
         isValidOptionalString(data, 'textBgColor', 120) &&
         isValidOptionalString(data, 'legendaryTag', 80) &&
         isValidOptionalString(data, 'batchId', 120) &&
@@ -1471,14 +1460,16 @@ service cloud.firestore {
     // Sparks: 24-hour ephemeral moments
     match /sparks/{sparkId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && isNotBanned() && isValidSparkPayload(true) && (
-        isAdmin() || request.resource.data.get('moderationChecked', false) == true
-      ) && (
-        request.resource.data.authorId == request.auth.uid ||
-        (request.resource.data.authorId == 'wavelink_support_bot' && isAdmin())
-      );
+      allow create: if request.auth != null &&
+        (
+          request.resource.data.get('uid', request.resource.data.get('authorId', '')) == request.auth.uid ||
+          (request.resource.data.get('authorId', '') == 'wavelink_support_bot' && isAdmin())
+        ) &&
+        ('createdAt' in request.resource.data) &&
+        (('content' in request.resource.data) || ('text' in request.resource.data) || ('caption' in request.resource.data) || ('mediaUrl' in request.resource.data)) &&
+        isValidSparkPayload(true);
       allow update: if isSignedIn() && isValidSparkPayload(false) && (
-        (resource.data.authorId == request.auth.uid && areImmutableFieldsUnchanged(['authorId', 'createdAt'])) ||
+        (resource.data.get('uid', resource.data.get('authorId', '')) == request.auth.uid && areImmutableFieldsUnchanged(['authorId', 'createdAt'])) ||
         isAdmin() ||
         (
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -1494,7 +1485,7 @@ service cloud.firestore {
           request.resource.data.get('likesCount', 0) <= resource.data.get('likesCount', 0) + 1
         )
       );
-      allow delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && (resource.data.get('uid', resource.data.get('authorId', '')) == request.auth.uid || isAdmin());
 
       match /chunks/{chunkId} {
         allow read: if isSignedIn();

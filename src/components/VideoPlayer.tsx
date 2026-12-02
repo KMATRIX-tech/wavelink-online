@@ -15,7 +15,9 @@ import {
   RotateCcw,
   Zap,
   Sparkles,
-  MoreHorizontal
+  MoreHorizontal,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import { useAuth } from '../context/AuthContext';
@@ -130,7 +132,7 @@ function evaluateFeedVideoPlayers(): void {
 
   const viewportCenter = (window.innerHeight || 800) / 2;
 
-  // 1. Find the best visible candidate where more than 60% of the video is on screen (ratio >= 0.6)
+  // 1. Find the best visible candidate when scrolled into view (ratio >= 0.35)
   let bestVisibleIndex = -1;
   let bestRatio = 0;
   let bestDistanceToCenter = Infinity;
@@ -141,7 +143,7 @@ function evaluateFeedVideoPlayers(): void {
     const center = rect.top + rect.height / 2;
     const dist = Math.abs(center - viewportCenter);
 
-    if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+    if (entry.isIntersecting && entry.intersectionRatio >= 0.35) {
       if (
         entry.intersectionRatio > bestRatio + 0.05 ||
         (Math.abs(entry.intersectionRatio - bestRatio) <= 0.05 && dist < bestDistanceToCenter)
@@ -310,11 +312,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     getRememberedSoundMuted(defaultMuted)
   );
   const [userManuallyStarted, setUserManuallyStarted] = useState<boolean>(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
   const { currentUser } = useAuth();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const userPausedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      if (typeof document === 'undefined') return;
+      const fsEl = document.fullscreenElement || (document as any).webkitFullscreenElement;
+      setIsFullscreen(Boolean(fsEl && containerRef.current && fsEl === containerRef.current));
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange as EventListener);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange as EventListener);
+    };
+  }, []);
 
   usePostViewTracker({
     post: postId && authorId ? { id: postId, authorId, mediaType: 'video' } : null,
@@ -545,7 +562,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         scheduleCoordinatorEvaluation();
       },
       {
-        threshold: [0, 0.25, 0.45, 0.6, 0.75, 0.9],
+        threshold: [0, 0.25, 0.35, 0.5, 0.6, 0.75, 0.9],
         rootMargin: '0px',
       }
     );
@@ -801,12 +818,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const showSoftPlaceholder =
     (!isVideoReady && !isPosterLoaded) || (isBuffering && !isPlaying && !isPosterLoaded);
 
-  const mediaMaxResolutionStyle: React.CSSProperties | undefined = naturalSize
-    ? {
-        maxWidth: `min(100%, ${naturalSize.width}px)`,
-        maxHeight: `min(75dvh, ${naturalSize.height}px)`
+  const handleToggleFullscreen = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const container = containerRef.current;
+    if (!container) return;
+    try {
+      const fsEl = document.fullscreenElement || (document as any).webkitFullscreenElement;
+      if (fsEl) {
+        if (typeof document.exitFullscreen === 'function') {
+          await document.exitFullscreen();
+        } else if (typeof (document as any).webkitExitFullscreen === 'function') {
+          await (document as any).webkitExitFullscreen();
+        }
+        setIsFullscreen(false);
+      } else if (typeof container.requestFullscreen === 'function') {
+        await container.requestFullscreen();
+        setIsFullscreen(true);
+      } else if (typeof (container as any).webkitRequestFullscreen === 'function') {
+        await (container as any).webkitRequestFullscreen();
+        setIsFullscreen(true);
+      } else {
+        setIsFullscreen((prev) => !prev);
       }
-    : undefined;
+    } catch {
+      // Safe fallback when iframe restricts Fullscreen API
+      setIsFullscreen((prev) => !prev);
+    }
+    revealControlsWithTimer();
+  };
 
   const effectiveDuration =
     videoDuration > 0
@@ -823,11 +862,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     <div
       ref={containerRef}
       onClick={handleVideoSurfaceTap}
-      style={{
-        aspectRatio: naturalRatio ? String(naturalRatio) : undefined,
-        maxHeight: '75dvh',
-      }}
-      className={`wavelink-glass-media-frame relative w-full max-h-[75dvh] rounded-none sm:rounded-[20px] overflow-hidden bg-[#090D16] flex items-center justify-center select-none cursor-pointer ${
+      style={
+        {
+          '--video-aspect-ratio': naturalRatio ? String(naturalRatio) : '16 / 9',
+          '--video-max-h': isFullscreen ? '100dvh' : '75dvh',
+          aspectRatio: naturalRatio ? String(naturalRatio) : '16 / 9',
+          maxHeight: isFullscreen ? '100dvh' : '75dvh',
+          minWidth: 0,
+          maxWidth: '100%'
+        } as React.CSSProperties
+      }
+      className={`wavelink-glass-media-frame relative w-full min-w-0 max-w-full ${
+        isFullscreen
+          ? 'fixed inset-0 z-50 !max-h-[100dvh] !h-[100dvh] !rounded-none'
+          : 'max-h-[75dvh] rounded-none sm:rounded-[20px]'
+      } overflow-hidden bg-[#090D16] flex items-center justify-center select-none cursor-pointer ${
         !naturalRatio ? 'min-h-[240px]' : ''
       } ${className}`}
     >
@@ -935,8 +984,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
             }
           }}
-          style={mediaMaxResolutionStyle}
-          className="relative z-[2] w-full h-full max-h-[75dvh] object-contain block pointer-events-none"
+          className={`relative z-[2] w-full h-full ${isFullscreen ? 'max-h-[100dvh]' : 'max-h-[75dvh]'} object-contain block pointer-events-none`}
         />
       )}
 
@@ -988,8 +1036,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             setHasError(true);
             setIsBuffering(false);
           }}
-          style={mediaMaxResolutionStyle}
-          className="relative z-[2] w-full h-full max-h-[75dvh] object-contain block"
+          className={`relative z-[2] w-full h-full ${isFullscreen ? 'max-h-[100dvh]' : 'max-h-[75dvh]'} object-contain block`}
         />
       ) : (
         !posterUrl &&
@@ -1014,8 +1061,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               captureFirstFramePosterIfNeeded(e.currentTarget);
               setIsPosterLoaded(true);
             }}
-            style={mediaMaxResolutionStyle}
-            className="relative z-[2] w-full h-full max-h-[78dvh] object-contain block pointer-events-none"
+            className="relative z-[2] w-full h-full max-h-[75dvh] object-contain block pointer-events-none"
           />
         )
       )}
@@ -1034,7 +1080,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Data Saver / Mobile Data Tap-to-Play Overlay when autoplay is paused to save data */}
+      {/* Data Saver Tap-to-Play Overlay when Data Saver is enabled */}
       {!isPlaying && !hasEnded && (blockAutoplay || isDataSaverOn) && (
         <div className="absolute inset-0 z-[8] flex flex-col items-center justify-center bg-black/25 pointer-events-none">
           <div className="wavelink-glass-overlay-pill w-13 h-13 rounded-full text-white flex items-center justify-center shadow-lg mb-2">
@@ -1042,7 +1088,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
           <span className="wavelink-glass-overlay-pill inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-white text-xs font-bold">
             <Zap size={12} className="text-teal-300" />
-            <span>{t('datasaver.videoTapToPlay')}</span>
+            <span>Data Saver • Tap to play</span>
           </span>
         </div>
       )}
@@ -1135,6 +1181,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           className="min-w-[38px] min-h-[38px] w-9 h-9 rounded-full bg-white/18 hover:bg-white/28 flex items-center justify-center text-white shrink-0 transition-transform active:scale-95 cursor-pointer"
         >
           {isMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+        </button>
+
+        {/* Fullscreen Toggle Button */}
+        <button
+          type="button"
+          onClick={handleToggleFullscreen}
+          aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+          title={isFullscreen ? 'Exit full screen' : 'Full screen'}
+          className="min-w-[38px] min-h-[38px] w-9 h-9 rounded-full bg-white/18 hover:bg-white/28 flex items-center justify-center text-white shrink-0 transition-transform active:scale-95 cursor-pointer"
+        >
+          {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
         </button>
       </div>
     </div>

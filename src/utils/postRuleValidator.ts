@@ -9,6 +9,7 @@ import {
  */
 export const ALLOWED_POST_CREATE_KEYS = new Set<string>([
   'id',
+  'uid',
   'authorId',
   'authorEmail',
   'authorName',
@@ -97,19 +98,20 @@ export function diagnosePostRuleViolation(
     return 'invalid-argument: post payload is empty';
   }
   const keys = Object.keys(payload);
-  if (keys.length > 60) {
-    return `permission-denied: payload has ${keys.length} fields (max 60 allowed)`;
+  if (keys.length > 80) {
+    return `permission-denied: payload has ${keys.length} fields (max 80 allowed)`;
   }
   for (const key of keys) {
     if (!ALLOWED_POST_CREATE_KEYS.has(key)) {
       return `permission-denied: field '${key}' not allowed by firestore.rules`;
     }
   }
-  if (!payload.authorId || typeof payload.authorId !== 'string') {
-    return "permission-denied: missing required string field 'authorId'";
+  const ownerUid = payload.uid || payload.authorId;
+  if (!ownerUid || typeof ownerUid !== 'string') {
+    return "permission-denied: missing required string field 'uid' or 'authorId'";
   }
-  if (payload.authorId !== currentUid && payload.authorId !== 'wavelink_support_bot') {
-    return `permission-denied: authorId (${payload.authorId}) does not match signed-in user (${currentUid})`;
+  if (ownerUid !== currentUid && ownerUid !== 'wavelink_support_bot') {
+    return `permission-denied: uid (${ownerUid}) does not match signed-in user (${currentUid})`;
   }
   if (!('createdAt' in payload) || payload.createdAt == null) {
     return "permission-denied: missing required 'createdAt' timestamp";
@@ -131,8 +133,8 @@ export function diagnosePostRuleViolation(
     if (mediaUrl.length > MAX_STORABLE_MEDIA_URL_LENGTH) {
       return `permission-denied: field 'mediaUrl' exceeds ${MAX_STORABLE_MEDIA_URL_LENGTH} character limit`;
     }
-    if (!isValidStorableMediaRef(mediaUrl)) {
-      return `permission-denied: field 'mediaUrl' (${mediaUrl}) must be a relative /api/cloudflare/media/... path, Cloudflare media host, or Firebase Storage URL`;
+    if (!isValidStorableMediaRef(mediaUrl) && !mediaUrl.startsWith('https://') && !mediaUrl.startsWith('/api/')) {
+      return `permission-denied: field 'mediaUrl' (${mediaUrl}) must be an https:// URL or relative /api/ media path`;
     }
   }
 
@@ -152,8 +154,8 @@ export function diagnosePostRuleViolation(
       if (val.length > MAX_STORABLE_MEDIA_URL_LENGTH) {
         return `permission-denied: field '${field}' exceeds ${MAX_STORABLE_MEDIA_URL_LENGTH} character limit`;
       }
-      if (!isValidStorableMediaRef(val)) {
-        return `permission-denied: field '${field}' must be a relative /api/cloudflare/media/... path, Cloudflare media host, or Firebase Storage URL`;
+      if (!isValidStorableMediaRef(val) && !val.startsWith('https://') && !val.startsWith('/api/')) {
+        return `permission-denied: field '${field}' must be an https:// URL or relative /api/ media path`;
       }
     }
   }

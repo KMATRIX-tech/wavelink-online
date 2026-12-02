@@ -7843,7 +7843,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         });
       }
 
-      const rawType = String(req.body?.type || '').trim().toLowerCase();
+      const rawType = String(req.body?.type || 'message').trim().toLowerCase();
       const allowedTypes = new Set(['message', 'photo', 'voice', 'call', 'test']);
       if (!allowedTypes.has(rawType)) {
         return res.status(400).json({
@@ -7854,7 +7854,9 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       }
       const notifyType = rawType as 'message' | 'photo' | 'voice' | 'call' | 'test';
 
-      const recipientUid = String(req.body?.recipientUid || '').trim();
+      const recipientUid = String(
+        req.body?.recipientUid || req.body?.externalId || req.body?.userId || ''
+      ).trim();
       if (!/^[a-zA-Z0-9_-]{3,128}$/.test(recipientUid)) {
         return res.status(400).json({
           ok: false,
@@ -7996,6 +7998,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       const oneSignalPayload: Record<string, any> = {
         app_id: oneSignalAppId,
         target_channel: 'push',
+        isAnyWeb: true,
+        priority: 10,
         include_aliases: {
           external_id: [recipientUid],
         },

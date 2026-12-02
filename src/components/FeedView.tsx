@@ -1049,16 +1049,26 @@ export const FeedView: React.FC<FeedViewProps> = ({
       }
     }
 
-    const handleVideoPostCreated = (ev: Event) => {
-      const created = (ev as CustomEvent<Post>)?.detail;
-      if (created && created.id) {
-        setPosts((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+    const handleInstantPostCreated = (ev: Event) => {
+      const raw = (ev as CustomEvent<Record<string, any>>)?.detail;
+      if (raw && raw.id) {
+        const created = normalizePostDocument(String(raw.id), raw);
+        setPosts((prev) => {
+          if (prev[0]?.id === created.id) return prev;
+          const next = [created, ...prev.filter((p) => p.id !== created.id)];
+          saveFeedSnapshot(next);
+          return next;
+        });
       }
     };
-    window.addEventListener('wavelink:video-post-created', handleVideoPostCreated);
+    window.addEventListener('wavelink:video-post-created', handleInstantPostCreated);
+    window.addEventListener('wavelink:post-created', handleInstantPostCreated);
+    window.addEventListener('wavelink:realtime-top-post', handleInstantPostCreated);
 
     return () => {
-      window.removeEventListener('wavelink:video-post-created', handleVideoPostCreated);
+      window.removeEventListener('wavelink:video-post-created', handleInstantPostCreated);
+      window.removeEventListener('wavelink:post-created', handleInstantPostCreated);
+      window.removeEventListener('wavelink:realtime-top-post', handleInstantPostCreated);
     };
   }, [currentUser?.uid]);
 

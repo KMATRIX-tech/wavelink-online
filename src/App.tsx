@@ -903,7 +903,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     };
   }, [currentUser?.uid]);
 
-  // Listen to ONLY the single newest post (limit(1)) to show a red dot on Home and floating "New posts" pill
+  // Listen to ONLY the single newest post (limit(1)) to show a red dot on Home, floating "New posts" pill, and instant post propagation
   useEffect(() => {
     if (!currentUser?.uid) {
       setHasNewPosts(false);
@@ -916,7 +916,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         if (snap.empty) return;
         const newestDoc = snap.docs[0];
         const data = newestDoc.data();
-        if (!data || data.isRemoved || data.authorId === currentUser.uid) {
+        if (!data || data.isRemoved) {
           return;
         }
         const rawCreated = data.createdAt;
@@ -927,7 +927,23 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             ? rawCreated.toMillis()
             : typeof rawCreated?.seconds === 'number'
             ? rawCreated.seconds * 1000
-            : 0;
+            : Date.now();
+
+        if (typeof window !== 'undefined' && createdMs > lastFeedVisitAtRef.current - 5000) {
+          window.dispatchEvent(
+            new CustomEvent('wavelink:realtime-top-post', {
+              detail: {
+                id: newestDoc.id,
+                ...data,
+                createdAt: new Date(createdMs || Date.now()).toISOString(),
+              },
+            })
+          );
+        }
+
+        if ((data.authorId || data.uid) === currentUser.uid) {
+          return;
+        }
         if (createdMs > lastFeedVisitAtRef.current + 1500) {
           setHasNewPosts(true);
         }

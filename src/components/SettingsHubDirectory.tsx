@@ -44,7 +44,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { LegalModal, type LegalDocType } from './LegalModals';
 import { recordUpgradeFeedback } from '../services/upgradeFeedbackService';
 import { clearLocalAppCache } from '../utils/offlineCache';
-import type { UpgradeCategory, UserProfile } from '../types';
+import type { UpgradeCategory, UserPrivacySettings, UserProfile } from '../types';
 
 export interface SettingsHubDirectoryProps {
   language: string;
@@ -53,6 +53,7 @@ export interface SettingsHubDirectoryProps {
   currentUserEmail?: string | null;
   isAdmin: boolean;
   isTeenActive: boolean;
+  isAccountUnder18?: boolean;
   isSimpleMode: boolean;
   onToggleSimpleMode: () => void;
   isLiteMode: boolean;
@@ -64,6 +65,8 @@ export interface SettingsHubDirectoryProps {
   onConfirmLogOut: () => Promise<void> | void;
   onSelectSection: (section: string) => void;
   onOpenWhatsNew?: () => void;
+  onUpdateUserProfile?: (updates: Record<string, any>) => Promise<void>;
+  onSetLanguage?: (lang: 'en' | 'sw') => void;
 }
 
 interface SettingRowItem {
@@ -75,7 +78,6 @@ interface SettingRowItem {
     | 'appearance'
     | 'data'
     | 'help'
-    | 'about'
     | 'admin';
   title: string;
   subtitle: string;
@@ -99,6 +101,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
   currentUserEmail,
   isAdmin,
   isTeenActive,
+  isAccountUnder18 = false,
   isSimpleMode,
   onToggleSimpleMode,
   isLiteMode,
@@ -110,6 +113,8 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
   onConfirmLogOut,
   onSelectSection,
   onOpenWhatsNew,
+  onUpdateUserProfile,
+  onSetLanguage,
 }) => {
   const isSw = language === 'sw';
   const [searchQuery, setSearchQuery] = useState('');
@@ -128,8 +133,8 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     onToggleSimpleMode();
     emitAppToast(
       !isSimpleMode
-        ? isSw ? 'Hali Rahisi imewashwa' : 'Simple Mode enabled'
-        : isSw ? 'Hali Rahisi imezimwa' : 'Simple Mode turned off',
+        ? isSw ? 'Hali Rahisi imewashwa' : 'Simple Mode enabled — saved'
+        : isSw ? 'Hali Rahisi imezimwa' : 'Simple Mode turned off — saved',
       'success'
     );
   };
@@ -138,8 +143,8 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     onToggleLiteMode(next);
     emitAppToast(
       next
-        ? isSw ? 'Lite Mode imewashwa (bila madoido mazito)' : 'Lite Mode enabled (blur & motion off)'
-        : isSw ? 'Lite Mode imezimwa' : 'Lite Mode turned off',
+        ? isSw ? 'Lite Mode / Battery Saver imewashwa' : 'Lite Mode & Battery Saver enabled — saved'
+        : isSw ? 'Lite Mode imezimwa' : 'Lite Mode turned off — saved',
       'success'
     );
   };
@@ -148,8 +153,8 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     onToggleDataSaver(next);
     emitAppToast(
       next
-        ? isSw ? 'Data Saver (720p) imewashwa' : 'Data Saver (720p) enabled'
-        : isSw ? 'Data Saver imezimwa (1080p HD)' : 'Data Saver off (1080p HD)',
+        ? isSw ? 'Data Saver (720p) imewashwa' : 'Data Saver enabled (autoplay paused) — saved'
+        : isSw ? 'Data Saver imezimwa (1080p HD)' : 'Data Saver off (videos autoplay automatically) — saved',
       'success'
     );
   };
@@ -203,19 +208,39 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     subtitle: string;
   }> = useMemo(
     () => [
-      { id: 'account', title: isSw ? '1. Akaunti' : '1. Account', subtitle: 'Profile, handle, Pro status & password' },
-      { id: 'privacy', title: isSw ? '2. Faragha na Usalama' : '2. Privacy & Safety', subtitle: 'Visibility, calls, teen & parent controls' },
-      { id: 'notifications', title: isSw ? '3. Arifa' : '3. Notifications', subtitle: 'Push alerts, quiet hours & test ping' },
-      { id: 'appearance', title: isSw ? '4. Muonekano na Mandhari' : '4. Appearance & Themes', subtitle: '9 free themes, Lite Mode & Simple Mode' },
-      { id: 'data', title: isSw ? '5. Data na Hifadhi' : '5. Data & Storage', subtitle: 'Data saver, local cache & app install' },
-      { id: 'help', title: isSw ? '6. Msaada na Maoni' : '6. Help & Support', subtitle: "What's new, report a problem & quick tour" },
-      { id: 'about', title: isSw ? '7. Kuhusu WaveLink' : '7. About', subtitle: 'Guidelines, Terms, Privacy & Log out' },
+      { id: 'account', title: isSw ? 'Akaunti' : 'Account', subtitle: 'Profile, username, language, Pro badge & sign out' },
+      { id: 'privacy', title: isSw ? 'Faragha na Usalama' : 'Privacy & Security', subtitle: 'Password, visibility, content filters & family safety' },
+      { id: 'notifications', title: isSw ? 'Arifa' : 'Notifications', subtitle: 'Push alerts, chat notes & Notification Doctor' },
+      { id: 'appearance', title: isSw ? 'Muonekano na Mandhari' : 'Appearance & Themes', subtitle: '9 free themes, Lite Mode, Simple Mode & Kanga accents' },
+      { id: 'data', title: isSw ? 'Data na Hifadhi' : 'Data & Storage', subtitle: 'Strict opt-in Data Saver, local cache & PWA install' },
+      { id: 'help', title: isSw ? 'Msaada na Maoni' : 'Help & Support', subtitle: "What's new, support desk, report a problem, FAQs & policies" },
       ...(isAdmin
-        ? [{ id: 'admin' as const, title: 'Admin & Developer Tools', subtitle: 'Updates, Challenges & Diagnostics' }]
+        ? [{ id: 'admin' as const, title: 'Admin & Developer Tools', subtitle: 'Updates, Challenges, Moderation & Diagnostics' }]
         : []),
     ],
     [isSw, isAdmin]
   );
+
+  const currentPrivacy: UserPrivacySettings = useMemo(
+    () => ({
+      profileVisibility: userProfile?.privacySettings?.profileVisibility ?? 'public',
+      showOnlineStatus: userProfile?.privacySettings?.showOnlineStatus ?? true,
+      showLastSeen: userProfile?.privacySettings?.showLastSeen ?? true,
+      allowDirectMessages: userProfile?.privacySettings?.allowDirectMessages ?? 'everyone',
+      allowCalls: userProfile?.privacySettings?.allowCalls ?? 'everyone',
+      sparkVisibility: userProfile?.privacySettings?.sparkVisibility ?? 'everyone',
+      showReadReceipts: userProfile?.privacySettings?.showReadReceipts ?? true,
+      allowSearchByEmail: userProfile?.privacySettings?.allowSearchByEmail ?? true,
+    }),
+    [userProfile?.privacySettings]
+  );
+
+  const isPrivateAccount = currentPrivacy.profileVisibility === 'private';
+  const showOnlineDot = currentPrivacy.showOnlineStatus !== false;
+  const sensitiveFilterEnabled = isAccountUnder18 ? true : userProfile?.sensitiveContentFilter !== false;
+  const hideAiContent = Boolean(userProfile?.hideAiGenerated);
+  const showChatNotes = userProfile?.showChatNotes !== false;
+  const isKangaAccentOn = Boolean(userProfile?.kangaBackgroundEnabled);
 
   const items: SettingRowItem[] = useMemo(
     () => [
@@ -235,7 +260,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         id: 'pro_verified',
         group: 'account',
         title: isSw ? 'WaveLink Pro na Uhakiki' : 'Pro & Verified Badge',
-        subtitle: userProfile?.isPro ? 'Pro membership active' : 'Manage Pro badge, profile effects & upgrades',
+        subtitle: userProfile?.isPro ? 'Pro membership active' : 'Manage Pro badge, profile effects & 90s HD reels',
         keywords: 'pro verified badge subscription monetization account',
         icon: <Crown size={16} />,
         iconBg: 'bg-amber-500/15 text-amber-600',
@@ -244,8 +269,64 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         onClick: () => onSelectSection('pro'),
       },
       {
-        id: 'security_password',
+        id: 'creator_stats',
         group: 'account',
+        title: isSw ? 'Takwimu za Mbunifu' : 'Creator Stats & Analytics',
+        subtitle: 'View reach, post engagement, likes & audience growth',
+        keywords: 'stats analytics creator reach engagement views likes account',
+        icon: <Trophy size={16} />,
+        iconBg: 'bg-teal-500/15 text-[#0D9488]',
+        kind: 'link',
+        onClick: () => onSelectSection('stats'),
+      },
+      {
+        id: 'language_toggle',
+        group: 'account',
+        title: isSw ? 'Lugha ya Programu (Kiswahili / English)' : 'Switch to Kiswahili',
+        subtitle: isSw ? 'Kiswahili kimechaguliwa • Zima kurudi Kiingereza' : 'Currently English • Toggle on for Kiswahili UI',
+        keywords: 'language swahili english kiswahili translation account',
+        icon: <Compass size={16} />,
+        iconBg: 'bg-emerald-500/15 text-emerald-600',
+        badge: isSw ? 'SW' : 'EN',
+        kind: 'toggle',
+        checked: isSw,
+        onToggle: (next) => {
+          const targetLang: 'en' | 'sw' = next ? 'sw' : 'en';
+          onSetLanguage?.(targetLang);
+          onUpdateUserProfile?.({ language: targetLang, panAfricanLanguage: targetLang }).catch(() => {});
+          emitAppToast(
+            targetLang === 'sw' ? 'Lugha imebadilishwa kuwa Kiswahili' : 'Language switched to English — saved',
+            'success'
+          );
+        },
+      },
+      {
+        id: 'log_out',
+        group: 'account',
+        title: isLoggingOut ? 'Logging Out…' : 'Log Out',
+        subtitle: 'Sign out safely from this device',
+        keywords: 'logout log out sign out exit account',
+        icon: <LogOut size={16} />,
+        iconBg: 'bg-rose-600 text-white',
+        kind: 'danger',
+        onClick: () => setIsLogoutConfirmOpen(true),
+      },
+
+      // 2. Privacy & Security
+      {
+        id: 'privacy_controls',
+        group: 'privacy',
+        title: isSw ? 'Mipangilio ya Faragha na Ujumbe' : 'Privacy & Messaging Controls',
+        subtitle: 'Blocked & muted accounts, call permissions & message privacy',
+        keywords: 'privacy block mute visibility online status calls messages safety',
+        icon: <Lock size={16} />,
+        iconBg: 'bg-blue-500/15 text-[#2563EB]',
+        kind: 'link',
+        onClick: () => onSelectSection('privacy'),
+      },
+      {
+        id: 'security_password',
+        group: 'privacy',
         title: isSw ? 'Usalama na Neno la Siri' : 'Security & Change Password',
         subtitle: 'Password update, email verification & active sessions',
         keywords: 'password security login sessions email reset account',
@@ -254,23 +335,107 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         kind: 'link',
         onClick: () => onSelectSection('security'),
       },
-
-      // 2. Privacy & Safety
       {
-        id: 'privacy_controls',
+        id: 'private_account_toggle',
         group: 'privacy',
-        title: isSw ? 'Mipangilio ya Faragha' : 'Privacy Settings',
-        subtitle: 'Private account, who can message/call you & online dot',
-        keywords: 'privacy block mute visibility online status calls messages safety',
+        title: isSw ? 'Akaunti ya Faragha (Private Account)' : 'Private Account',
+        subtitle: 'Only approved followers can view your posts and Sparks',
+        keywords: 'private account followers only lock visibility privacy',
         icon: <Lock size={16} />,
+        iconBg: 'bg-indigo-500/15 text-indigo-600',
+        badge: isPrivateAccount ? 'Private' : 'Public',
+        kind: 'toggle',
+        checked: isPrivateAccount,
+        onToggle: (next) => {
+          onUpdateUserProfile?.({
+            privacySettings: {
+              ...currentPrivacy,
+              profileVisibility: next ? 'private' : 'public',
+              updatedAt: new Date().toISOString(),
+            },
+          }).catch(() => {});
+          emitAppToast(
+            next ? 'Private Account enabled — saved' : 'Account set to Public — saved',
+            'success'
+          );
+        },
+      },
+      {
+        id: 'online_status_toggle',
+        group: 'privacy',
+        title: isSw ? 'Kiputo cha Kuwa Mtandaoni (Online Status)' : 'Show Online Status',
+        subtitle: 'Let friends see a green dot when you are active on WaveLink',
+        keywords: 'online status active dot presence privacy',
+        icon: <CheckCircle2 size={16} />,
+        iconBg: 'bg-emerald-500/15 text-emerald-600',
+        badge: showOnlineDot ? 'Visible' : 'Hidden',
+        kind: 'toggle',
+        checked: showOnlineDot,
+        onToggle: (next) => {
+          onUpdateUserProfile?.({
+            privacySettings: {
+              ...currentPrivacy,
+              showOnlineStatus: next,
+              updatedAt: new Date().toISOString(),
+            },
+          }).catch(() => {});
+          emitAppToast(
+            next ? 'Online status visible — saved' : 'Online status hidden — saved',
+            'success'
+          );
+        },
+      },
+      {
+        id: 'sensitive_filter_toggle',
+        group: 'privacy',
+        title: isSw ? 'Kichujio cha Maudhui Nyeti' : 'Sensitive Content Filter',
+        subtitle: isAccountUnder18
+          ? 'Locked ON for under-18 safety'
+          : 'Blurs borderline photos and videos with a tap-to-view cover',
+        keywords: 'sensitive content filter blur safety nsfw privacy',
+        icon: <AlertTriangle size={16} />,
+        iconBg: 'bg-amber-500/15 text-amber-600',
+        badge: isAccountUnder18 ? 'Locked ON' : sensitiveFilterEnabled ? 'On' : 'Off',
+        kind: 'toggle',
+        checked: sensitiveFilterEnabled,
+        onToggle: (next) => {
+          if (isAccountUnder18) {
+            emitAppToast('Sensitive Content Filter is locked ON for under-18 accounts.', 'info');
+            return;
+          }
+          onUpdateUserProfile?.({ sensitiveContentFilter: next }).catch(() => {});
+          emitAppToast(
+            next ? 'Sensitive Content Filter enabled — saved' : 'Sensitive Content Filter disabled — saved',
+            'success'
+          );
+        },
+      },
+      {
+        id: 'hide_ai_toggle',
+        group: 'privacy',
+        title: isSw ? 'Ficha Maudhui ya AI' : 'Hide AI-Generated Content',
+        subtitle: 'Filter out posts flagged as AI-generated on Feed & Explore',
+        keywords: 'hide ai generated content filter feed explore privacy',
+        icon: <Sparkles size={16} />,
         iconBg: 'bg-blue-500/15 text-[#2563EB]',
-        kind: 'link',
-        onClick: () => onSelectSection('privacy'),
+        badge: hideAiContent ? 'Hidden' : 'Showing All',
+        kind: 'toggle',
+        checked: hideAiContent,
+        onToggle: (next) => {
+          try {
+            localStorage.setItem('wavelink_hide_ai_generated', next ? '1' : '0');
+          } catch {}
+          onUpdateUserProfile?.({ hideAiGenerated: next }).catch(() => {});
+          emitAppToast(
+            next ? 'AI-generated content hidden — saved' : 'Showing all content — saved',
+            'success'
+          );
+        },
       },
       {
         id: 'parental_control',
         group: 'privacy',
-        title: 'Parental Control',
+        title: 'Parental Control & Family Safety',
         subtitle: isTeenActive
           ? 'Parent link status, limits & transparency'
           : 'Link as a parent & manage teen safety controls',
@@ -300,21 +465,40 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       {
         id: 'notifications_panel',
         group: 'notifications',
-        title: isSw ? 'Arifa na Push Alerts' : 'Notification Preferences',
-        subtitle: 'Push status, likes, comments, chat messages & test alert',
-        keywords: 'notifications push alerts bell sound quiet hours',
+        title: isSw ? 'Arifa na Push Alerts' : 'Notification Preferences & Push Doctor',
+        subtitle: 'Enable web push alerts, likes, comments, chat messages & test ping',
+        keywords: 'notifications push alerts bell sound quiet hours onesignal',
         icon: <Bell size={16} />,
         iconBg: 'bg-blue-500/15 text-[#2563EB]',
         kind: 'link',
         onClick: () => onSelectSection('notifications'),
+      },
+      {
+        id: 'chat_notes_toggle',
+        group: 'notifications',
+        title: isSw ? 'Onyesha Vidokezo vya Saa 24 kwenye Ujumbe' : 'Show 24-Hour Chat Notes',
+        subtitle: 'Display 60-character speech-bubble notes above contact avatars in Chat',
+        keywords: 'chat notes 24h inbox bubbles messages notifications',
+        icon: <MessageSquarePlus size={16} />,
+        iconBg: 'bg-teal-500/15 text-[#0D9488]',
+        badge: showChatNotes ? 'On' : 'Off',
+        kind: 'toggle',
+        checked: showChatNotes,
+        onToggle: (next) => {
+          onUpdateUserProfile?.({ showChatNotes: next }).catch(() => {});
+          emitAppToast(
+            next ? '24-Hour Chat Notes enabled — saved' : '24-Hour Chat Notes hidden — saved',
+            'success'
+          );
+        },
       },
 
       // 4. Appearance & Themes
       {
         id: 'appearance_themes',
         group: 'appearance',
-        title: isSw ? 'Mandhari na Rangi (Themes)' : 'Themes & Custom Backgrounds',
-        subtitle: 'Switch between 9 free themes or upload custom wallpaper',
+        title: isSw ? 'Mandhari na Rangi (Themes)' : 'Themes, Wallpaper & Region',
+        subtitle: 'Switch between 9 free themes, custom wallpaper, country & currency',
         keywords: 'theme dark light ocean sunset midnight flowers camo background color appearance',
         icon: <Palette size={16} />,
         iconBg: 'bg-purple-500/15 text-purple-600',
@@ -324,8 +508,8 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       {
         id: 'lite_mode_toggle',
         group: 'appearance',
-        title: 'Lite Mode (Reduced Effects)',
-        subtitle: 'Turns off blur and animations for maximum speed & battery',
+        title: 'Lite Mode & Battery Saver',
+        subtitle: 'Turns off blur and decorative animations for maximum speed & battery life',
         keywords: 'lite mode battery saver animations blur motion performance speed',
         icon: <BatteryCharging size={16} />,
         iconBg: 'bg-emerald-500/15 text-emerald-600',
@@ -338,7 +522,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         id: 'simple_mode_toggle',
         group: 'appearance',
         title: isSw ? 'Hali Rahisi (Simple Mode)' : 'Simple Mode',
-        subtitle: 'Larger text & buttons with only Home, Messages, Alerts & Profile',
+        subtitle: 'Larger text & buttons with streamlined navigation',
         keywords: 'simple mode accessible large text easy parents',
         icon: <Sparkles size={16} />,
         iconBg: 'bg-sky-500/15 text-sky-600',
@@ -347,17 +531,38 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         checked: isSimpleMode,
         onToggle: () => handleToggleSimple(),
       },
+      {
+        id: 'kanga_pattern_toggle',
+        group: 'appearance',
+        title: isSw ? 'Mandhari ya Kanga na Kitenge' : 'Subtle Kanga & Kitenge Pattern',
+        subtitle: 'Add an optional East African cultural pattern accent to profile cards',
+        keywords: 'kanga kitenge pattern african cultural theme appearance',
+        icon: <Palette size={16} />,
+        iconBg: 'bg-amber-500/15 text-amber-600',
+        badge: isKangaAccentOn ? 'On' : 'Off',
+        kind: 'toggle',
+        checked: isKangaAccentOn,
+        onToggle: (next) => {
+          onUpdateUserProfile?.({ kangaBackgroundEnabled: next }).catch(() => {});
+          emitAppToast(
+            next ? 'Subtle Kanga Pattern enabled — saved' : 'Subtle Kanga Pattern turned off — saved',
+            'success'
+          );
+        },
+      },
 
       // 5. Data & Storage
       {
         id: 'data_saver_toggle',
         group: 'data',
-        title: 'Data Saver (720p)',
-        subtitle: `Stream & upload at 720p, pause auto-play • Saved: ${formattedSaved}`,
-        keywords: 'data saver 720p video quality bandwidth cellular mobile storage',
+        title: 'Data Saver (Strict Opt-In)',
+        subtitle: isDataSaverOn
+          ? `ON — Videos show "Data Saver • Tap to play" & stream at 720p • Saved: ${formattedSaved}`
+          : `OFF (Default) — Videos autoplay automatically in 1080p HD • Saved: ${formattedSaved}`,
+        keywords: 'data saver 720p video quality bandwidth cellular mobile storage autoplay',
         icon: <Zap size={16} />,
         iconBg: 'bg-teal-500/15 text-[#0D9488]',
-        badge: isDataSaverOn ? '720p' : '1080p',
+        badge: isDataSaverOn ? 'ON (720p)' : 'OFF (Autoplay)',
         kind: 'toggle',
         checked: isDataSaverOn,
         onToggle: handleToggleData,
@@ -427,15 +632,15 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         onClick: () => setIsFeedbackOpen(true),
       },
       {
-        id: 'quick_tour',
+        id: 'support_desk',
         group: 'help',
-        title: isSw ? 'Mwongozo wa Haraka (Tour)' : 'Quick Tour',
-        subtitle: 'Walk through Home, WELINK Assistant, Challenges & Create',
-        keywords: 'tour onboarding guide tutorial help beginner',
-        icon: <Compass size={16} />,
-        iconBg: 'bg-indigo-500/15 text-indigo-600',
-        kind: 'action',
-        onClick: () => window.dispatchEvent(new CustomEvent('wavelink:open-tour')),
+        title: 'Support Desk & Tickets',
+        subtitle: 'Open a support ticket or check replies from staff',
+        keywords: 'support desk tickets help center staff',
+        icon: <LifeBuoy size={16} />,
+        iconBg: 'bg-sky-500/15 text-sky-600',
+        kind: 'link',
+        onClick: () => onSelectSection('support'),
       },
       {
         id: 'help_faqs',
@@ -449,21 +654,19 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         onClick: () => window.dispatchEvent(new CustomEvent('wavelink:open-help')),
       },
       {
-        id: 'support_desk',
+        id: 'quick_tour',
         group: 'help',
-        title: 'Support Desk & Tickets',
-        subtitle: 'Open a support ticket or check replies from staff',
-        keywords: 'support desk tickets help center staff',
-        icon: <LifeBuoy size={16} />,
-        iconBg: 'bg-sky-500/15 text-sky-600',
-        kind: 'link',
-        onClick: () => onSelectSection('support'),
+        title: isSw ? 'Mwongozo wa Haraka (Tour)' : 'Quick Tour',
+        subtitle: 'Walk through Home, WELINK Assistant, Challenges & Create',
+        keywords: 'tour onboarding guide tutorial help beginner',
+        icon: <Compass size={16} />,
+        iconBg: 'bg-indigo-500/15 text-indigo-600',
+        kind: 'action',
+        onClick: () => window.dispatchEvent(new CustomEvent('wavelink:open-tour')),
       },
-
-      // 7. About
       {
         id: 'community_guidelines',
-        group: 'about',
+        group: 'help',
         title: 'Community Guidelines',
         subtitle: 'Respect, safety standards & positive community rules',
         keywords: 'community guidelines rules safety conduct about',
@@ -474,7 +677,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       },
       {
         id: 'terms_of_service',
-        group: 'about',
+        group: 'help',
         title: 'Terms of Service',
         subtitle: 'Platform terms & user agreement',
         keywords: 'terms service agreement legal about',
@@ -485,7 +688,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       },
       {
         id: 'privacy_policy',
-        group: 'about',
+        group: 'help',
         title: 'Privacy Policy',
         subtitle: 'How WaveLink protects and handles your data',
         keywords: 'privacy policy data legal about',
@@ -496,7 +699,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       },
       {
         id: 'app_version',
-        group: 'about',
+        group: 'help',
         title: 'WaveLink Version',
         subtitle: `v${APP_VERSION} • Web & Mobile PWA`,
         keywords: 'version about build info',
@@ -505,17 +708,6 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         badge: `v${APP_VERSION}`,
         kind: 'action',
         onClick: () => emitAppToast(`WaveLink v${APP_VERSION} is up to date`, 'info'),
-      },
-      {
-        id: 'log_out',
-        group: 'about',
-        title: isLoggingOut ? 'Logging Out…' : 'Log Out',
-        subtitle: 'Sign out safely from this device',
-        keywords: 'logout log out sign out exit account',
-        icon: <LogOut size={16} />,
-        iconBg: 'bg-rose-600 text-white',
-        kind: 'danger',
-        onClick: () => setIsLogoutConfirmOpen(true),
       },
 
       // Admin Tools (preserved for Admins)
@@ -544,6 +736,17 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
               onClick: () => onSelectSection('admin_challenges'),
             },
             {
+              id: 'moderation_queue',
+              group: 'admin' as const,
+              title: 'Admin • Moderation Queue',
+              subtitle: 'Review community flags, safety reports & appeals',
+              keywords: 'admin moderation queue flags safety reports',
+              icon: <ShieldCheck size={16} />,
+              iconBg: 'bg-amber-500/15 text-amber-600',
+              kind: 'link' as const,
+              onClick: () => onSelectSection('moderation_queue'),
+            },
+            {
               id: 'developer_tools',
               group: 'admin' as const,
               title: 'Developer Diagnostics',
@@ -561,6 +764,13 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       isSw,
       userProfile?.username,
       userProfile?.isPro,
+      isPrivateAccount,
+      showOnlineDot,
+      sensitiveFilterEnabled,
+      hideAiContent,
+      showChatNotes,
+      isKangaAccentOn,
+      isAccountUnder18,
       isTeenActive,
       isLiteMode,
       isSimpleMode,
@@ -571,6 +781,8 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       isAdmin,
       onSelectSection,
       onOpenWhatsNew,
+      onUpdateUserProfile,
+      onSetLanguage,
     ]
   );
 

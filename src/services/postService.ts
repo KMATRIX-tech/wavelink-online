@@ -427,6 +427,7 @@ export async function savePostDocument(
   // Build complete post object with zero undefined values and strictly initial counters = 0
   const basePostRecord: Record<string, any> = {
     id: postId,
+    uid: authorId,
     authorId,
     authorEmail: String(postPayload.authorEmail || auth.currentUser?.email || '').slice(0, 160),
     authorName: (String(postPayload.authorName || auth.currentUser?.displayName || 'Creator').trim() || 'Creator').slice(0, 100),
@@ -622,6 +623,9 @@ export async function savePostDocument(
         delete (cleanedForReturn as any).locationTag;
         if (typeof window !== 'undefined') {
           window.dispatchEvent(
+            new CustomEvent('wavelink:post-created', { detail: cleanedForReturn })
+          );
+          window.dispatchEvent(
             new CustomEvent('wavelink:video-post-created', { detail: cleanedForReturn })
           );
         }
@@ -664,6 +668,9 @@ export async function savePostDocument(
 
   // Broadcast immediately so FeedView and VideosHubView show the live post without extra Firestore reads
   if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('wavelink:post-created', { detail: cleanedForReturn })
+    );
     window.dispatchEvent(
       new CustomEvent('wavelink:video-post-created', { detail: cleanedForReturn })
     );
@@ -933,6 +940,7 @@ export async function saveSparkDocument(
 
   const baseSparkRecord: Record<string, any> = {
     id: sparkId,
+    uid: authorId,
     authorId,
     authorEmail: String(sparkPayload.authorEmail || auth.currentUser?.email || ''),
     authorName: String(sparkPayload.authorName || auth.currentUser?.displayName || 'Creator').trim() || 'Creator',
@@ -943,6 +951,7 @@ export async function saveSparkDocument(
     type: resolvedType,
     mediaType: resolvedType,
     text: cleanedText,
+    content: cleanedText,
     caption: cleanedText,
     legendaryTag: String(sparkPayload.legendaryTag || '✨ Wave Spark').slice(0, 80),
     mediaUrl: safeMediaUrl,

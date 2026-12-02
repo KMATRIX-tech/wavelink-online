@@ -21,22 +21,13 @@ export function isMobileDataOrSlowConnection(): boolean {
 
 /**
  * Reads current Data Saver (720p) state from localStorage.
- * Default is OFF (1080p full quality) unless the user turns on "Data saver (720p)" in Settings
- * or the browser explicitly reports system Data Saver (conn.saveData === true).
+ * Strict opt-in only: default is OFF unless the user explicitly turns on Data Saver in Settings.
  */
 export function isDataSaverEnabled(): boolean {
   if (typeof window === 'undefined') return false;
   try {
     const saved = localStorage.getItem(DATA_SAVER_STORAGE_KEY);
-    if (saved === 'true') return true;
-    if (saved === 'false') return false;
-    const conn =
-      typeof navigator !== 'undefined'
-        ? (navigator as any).connection ||
-          (navigator as any).mozConnection ||
-          (navigator as any).webkitConnection
-        : null;
-    if (conn && conn.saveData === true) return true;
+    return saved === 'true';
   } catch {
     // ignore storage errors
   }
@@ -185,19 +176,10 @@ export function isLiteModeActive(): boolean {
 
 /**
  * Determines whether video autoplay should be blocked:
- * - Block autoplay when Data Saver OR Lite Mode is enabled, or when browser reports saveData / 2g / 3g
+ * - Strictly blocks autoplay ONLY when Data Saver is explicitly enabled by the user in Settings.
  */
 export function shouldBlockVideoAutoplay(dataSaverOn: boolean = isDataSaverEnabled()): boolean {
-  if (dataSaverOn || isLiteModeActive()) return true;
-  if (typeof navigator !== 'undefined') {
-    const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
-    if (conn) {
-      if (conn.saveData === true) return true;
-      const eff = String(conn.effectiveType || '').toLowerCase();
-      if (eff === 'slow-2g' || eff === '2g' || eff === '3g') return true;
-    }
-  }
-  return false;
+  return Boolean(dataSaverOn);
 }
 
 /**

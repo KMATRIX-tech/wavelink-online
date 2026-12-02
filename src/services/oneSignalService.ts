@@ -326,7 +326,7 @@ export function initOneSignal(): Promise<boolean> {
         await OneSignal.init({
           appId,
           allowLocalhostAsSecureOrigin: true,
-          serviceWorkerPath: 'OneSignalSDKWorker.js',
+          serviceWorkerPath: '/OneSignalSDKWorker.js',
           serviceWorkerParam: { scope: '/push/onesignal/' },
           notifyButton: { enable: false },
           welcomeNotification: { disable: true }

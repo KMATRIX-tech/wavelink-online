@@ -198,24 +198,11 @@ function saveRememberedMobileExploreView(mode: 'reels' | 'grid'): void {
 
 function isLiteModeOrExplicitDataSaver(): boolean {
   if (typeof window === 'undefined') return false;
-  const htmlEl = document.documentElement;
-  if (
-    htmlEl.getAttribute('data-lite-mode') === 'true' ||
-    htmlEl.getAttribute('data-data-saver') === 'true'
-  ) {
-    return true;
-  }
   try {
-    if (
-      localStorage.getItem('wavelink_data_saver_v1') === 'true' ||
-      localStorage.getItem('wavelink_data_saver') === 'true'
-    ) {
-      return true;
-    }
+    return localStorage.getItem('wavelink_data_saver_v1') === 'true';
   } catch {
-    // ignore
+    return false;
   }
-  return isMobileDataOrSlowConnection();
 }
 
 function isQuotaExceededError(err: unknown): boolean {
@@ -400,12 +387,23 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   }, [isMuted]);
 
   useEffect(() => {
+    const handleFsChange = () => {
+      if (typeof document === 'undefined') return;
+      const fsEl = document.fullscreenElement || (document as any).webkitFullscreenElement;
+      if (!fsEl && isLandscapeFullscreen) {
+        setIsLandscapeFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange as EventListener);
     return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange as EventListener);
       if (singleTapTimerRef.current !== null) {
         window.clearTimeout(singleTapTimerRef.current);
       }
     };
-  }, []);
+  }, [isLandscapeFullscreen]);
 
   const pauseReel = useCallback(() => {
     if (mainVideoRef.current && !mainVideoRef.current.paused) {
@@ -577,15 +575,26 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     setIsLandscapeFullscreen(nextState);
     try {
       const targetEl = slideStageRef.current;
-      if (nextState && targetEl && typeof targetEl.requestFullscreen === 'function' && !document.fullscreenElement) {
-        await targetEl.requestFullscreen().catch(() => {});
-        await (screen.orientation as any)?.lock?.('landscape').catch(() => {});
-      } else if (!nextState && document.fullscreenElement) {
+      const fsEl = document.fullscreenElement || (document as any).webkitFullscreenElement;
+      if (nextState && targetEl && !fsEl) {
+        if (typeof targetEl.requestFullscreen === 'function') {
+          await targetEl.requestFullscreen().catch(() => {});
+        } else if (typeof (targetEl as any).webkitRequestFullscreen === 'function') {
+          await (targetEl as any).webkitRequestFullscreen();
+        }
+        if (typeof window !== 'undefined' && window.innerWidth < 768) {
+          await (screen.orientation as any)?.lock?.('landscape').catch(() => {});
+        }
+      } else if (!nextState && fsEl) {
         await (screen.orientation as any)?.unlock?.();
-        await document.exitFullscreen().catch(() => {});
+        if (typeof document.exitFullscreen === 'function') {
+          await document.exitFullscreen().catch(() => {});
+        } else if (typeof (document as any).webkitExitFullscreen === 'function') {
+          await (document as any).webkitExitFullscreen();
+        }
       }
     } catch {
-      // CSS rotated landscape theater modal fallback handles iOS & WebViews seamlessly
+      // Safe CSS theater container fallback when Fullscreen API is restricted
     }
   };
 
@@ -667,9 +676,28 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
         </div>
       )}
 
-      {/* Main Video Stage: original aspect ratio (contain for landscape/square, cover only within 10% of 9:16) */}
-      <div className="relative z-10 w-full h-full flex items-center justify-center">
-        <div className="relative w-full md:w-[456px] md:min-w-[420px] md:max-w-[480px] h-full flex items-center justify-center overflow-hidden md:shadow-[0_0_48px_rgba(0,0,0,0.55)]">
+      {/* Main Video Stage: locked aspect-ratio container using CSS variables and flex constraints on PC */}
+      <div
+        style={
+          {
+            '--reel-stage-min-w': isLandscapeFullscreen ? '320px' : '360px',
+            '--reel-stage-max-w': isLandscapeFullscreen
+              ? 'min(1200px, 94vw)'
+              : isLandscapeVideo
+              ? 'min(760px, 88vw)'
+              : 'min(456px, 90vw)',
+            '--reel-stage-max-h': 'calc(100dvh - 5.25rem)'
+          } as React.CSSProperties
+        }
+        className="relative z-10 w-full h-full flex items-center justify-center md:pt-12 md:pb-3 md:px-4"
+      >
+        <div
+          className={`relative w-full h-full flex items-center justify-center overflow-hidden bg-black/40 transition-all duration-200 ${
+            isLandscapeFullscreen
+              ? 'md:w-[var(--reel-stage-max-w)] md:min-w-[var(--reel-stage-min-w)] md:max-w-[var(--reel-stage-max-w)] md:h-[var(--reel-stage-max-h)] md:max-h-[var(--reel-stage-max-h)] md:rounded-3xl'
+              : 'md:w-[var(--reel-stage-max-w)] md:min-w-[var(--reel-stage-min-w)] md:max-w-[var(--reel-stage-max-w)] md:h-[var(--reel-stage-max-h)] md:max-h-[var(--reel-stage-max-h)] md:rounded-3xl md:border md:border-white/15'
+          } md:shadow-[0_0_48px_rgba(0,0,0,0.55)]`}
+        >
           {/* Blurred thumbnail image inside mobile/desktop stage behind contained videos */}
           {posterUrl && !isVertical9By16 && (
             <div aria-hidden="true" className="absolute inset-0 z-[1] overflow-hidden pointer-events-none">
@@ -739,9 +767,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                 }
               }}
               className={`relative z-[2] w-full h-full transition-transform duration-300 ${
-                isLandscapeFullscreen
-                  ? 'object-contain rotate-90 scale-[1.35] sm:rotate-0 sm:scale-100'
-                  : mediaObjectFitClass
+                isLandscapeFullscreen ? 'object-contain' : mediaObjectFitClass
               } pointer-events-none`}
             />
           )}
@@ -837,7 +863,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               top: 'calc(max(0.5rem, env(safe-area-inset-top, 0px)) + 3.6rem)',
               left: 'max(0.75rem, env(safe-area-inset-left, 0px))'
             }}
-            className="absolute right-16 z-20 flex items-center gap-2 pointer-events-none"
+            className="absolute md:!top-3.5 right-16 z-20 flex items-center gap-2 pointer-events-none"
           >
             <div className="inline-flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/20 shadow-lg max-w-full pointer-events-auto">
               <button
@@ -902,37 +928,35 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             </div>
           </div>
 
-          {/* Top-Right Mute/Unmute Round Glass Button (symmetrical with Creator Pill, >= 44px tap target) */}
-          <button
-            type="button"
-            onClick={onToggleSound}
-            aria-label={isMuted ? 'Unmute video' : 'Mute video'}
-            title={isMuted ? 'Unmute' : 'Mute'}
+          {/* Top-Right Mute/Unmute & Fullscreen Controls (symmetrical with Creator Pill, >= 44px tap target) */}
+          <div
+            onClick={(e) => e.stopPropagation()}
             style={{
               top: 'calc(max(0.5rem, env(safe-area-inset-top, 0px)) + 3.6rem)',
               right: 'max(0.75rem, env(safe-area-inset-right, 0px))'
             }}
-            className="absolute z-20 min-w-[44px] min-h-[44px] rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shadow-lg transition active:scale-95 cursor-pointer"
+            className="absolute md:!top-3.5 z-20 flex items-center gap-2 pointer-events-auto"
           >
-            {isMuted ? <VolumeX size={18} /> : <Volume2 size={18} className="text-[#10B981]" />}
-          </button>
-
-          {/* Landscape Video "Full screen / Rotate" Pill Button on mobile Reels */}
-          {isLandscapeVideo && (
             <button
               type="button"
               onClick={handleToggleLandscapeFullscreen}
-              aria-label={isLandscapeFullscreen ? 'Exit landscape full screen' : 'Full screen / Rotate landscape'}
-              style={{
-                top: 'calc(max(0.5rem, env(safe-area-inset-top, 0px)) + 6.75rem)',
-                left: 'max(0.75rem, env(safe-area-inset-left, 0px))'
-              }}
-              className="absolute z-25 min-h-[36px] px-3 py-1.5 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/25 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-lg transition active:scale-95 cursor-pointer"
+              aria-label={isLandscapeFullscreen ? 'Exit full screen' : 'Full screen'}
+              title={isLandscapeFullscreen ? 'Exit full screen' : 'Full screen'}
+              className="min-w-[44px] min-h-[44px] rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shadow-lg transition active:scale-95 cursor-pointer"
             >
-              {isLandscapeFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-              <span>{isLandscapeFullscreen ? 'Exit full screen' : 'Full screen / Rotate'}</span>
+              {isLandscapeFullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
             </button>
-          )}
+
+            <button
+              type="button"
+              onClick={onToggleSound}
+              aria-label={isMuted ? 'Unmute video' : 'Mute video'}
+              title={isMuted ? 'Unmute' : 'Mute'}
+              className="min-w-[44px] min-h-[44px] rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shadow-lg transition active:scale-95 cursor-pointer"
+            >
+              {isMuted ? <VolumeX size={18} /> : <Volume2 size={18} className="text-[#10B981]" />}
+            </button>
+          </div>
 
           {/* Bottom-Left Clean Caption & Clickable Hashtags (2 lines with "more" expand, safe-area padded) */}
           <div
@@ -1142,8 +1166,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   const activeOrFailedVideoJobs = videoUploadJobs.filter((j) => j.status !== 'completed');
   const dataSaverState = useDataSaver();
   const shouldBlockReelAutoplay = useMemo(
-    () => isLiteModeOrExplicitDataSaver() || dataSaverState.isMobileData,
-    [dataSaverState.enabled, dataSaverState.isMobileData]
+    () => Boolean(dataSaverState.enabled),
+    [dataSaverState.enabled]
   );
 
   // Active Weekly Challenge banner (uses shared 5-min memory/localStorage cache — 0 extra reads)
@@ -1490,9 +1514,13 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     };
 
     window.addEventListener('wavelink:video-post-created', handleVideoPostCreated);
+    window.addEventListener('wavelink:post-created', handleVideoPostCreated);
+    window.addEventListener('wavelink:realtime-top-post', handleVideoPostCreated);
     window.addEventListener('wavelink:open-reels-queue', handleOpenReelsQueue);
     return () => {
       window.removeEventListener('wavelink:video-post-created', handleVideoPostCreated);
+      window.removeEventListener('wavelink:post-created', handleVideoPostCreated);
+      window.removeEventListener('wavelink:realtime-top-post', handleVideoPostCreated);
       window.removeEventListener('wavelink:open-reels-queue', handleOpenReelsQueue);
     };
   }, [mergePostsIntoSessionCache]);

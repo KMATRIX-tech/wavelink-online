@@ -1686,119 +1686,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     const menuItems = [
       {
-        id: 'edit_profile',
-        icon: <User size={18} className="text-[#2563EB]" />,
-        iconBg: 'bg-blue-500/15 border-blue-500/25',
-        label: language === 'sw' ? 'Hariri' : 'Edit profile',
-        onClick: () => setActiveSettingsSection('edit_profile')
-      },
-      {
-        id: 'wavepoints',
-        icon: <Coins size={18} className="text-amber-500" />,
-        iconBg: 'bg-amber-500/15 border-amber-500/25',
-        label: 'WavePoints',
-        onClick: () => setIsDailyRewardModalOpen(true)
-      },
-      {
-        id: 'saved_posts',
-        icon: <Bookmark size={18} className="text-[#0D9488]" />,
-        iconBg: 'bg-teal-500/15 border-teal-500/25',
-        label: language === 'sw' ? ' Zilizohifadhiwa' : 'Saved',
-        onClick: () => {
-          setActiveSettingsSection('profile');
-          setActiveProfileTab('saved');
-          postsGridSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-      },
-      {
-        id: 'themes',
-        icon: <Palette size={18} className="text-purple-500" />,
-        iconBg: 'bg-purple-500/15 border-purple-500/25',
-        label: language === 'sw' ? 'Mandhari' : 'Themes',
-        onClick: () => setActiveSettingsSection('appearance')
-      },
-      {
-        id: 'notifications',
-        icon: <Bell size={18} className="text-blue-500" />,
-        iconBg: 'bg-blue-500/15 border-blue-500/25',
-        label: language === 'sw' ? 'Arifa' : 'Alerts',
-        onClick: () => setActiveSettingsSection('notifications')
-      },
-      {
-        id: 'security_center',
-        icon: <ShieldCheck size={18} className="text-emerald-600" />,
-        iconBg: 'bg-emerald-500/15 border-emerald-500/25',
-        label: language === 'sw' ? 'Usalama' : 'Security',
-        onClick: () => setActiveSettingsSection('security')
-      },
-      {
-        id: 'privacy',
-        icon: <Lock size={18} className="text-emerald-500" />,
-        iconBg: 'bg-emerald-500/15 border-emerald-500/25',
-        label: language === 'sw' ? 'Faragha' : 'Privacy',
-        onClick: () => setActiveSettingsSection('privacy')
-      },
-      {
-        id: 'parental_control',
-        icon: <ShieldCheck size={18} className="text-teal-500" />,
-        iconBg: 'bg-teal-500/15 border-teal-500/25',
-        label: isTeenAccountActive(userProfile)
-          ? 'Parental Control'
-          : userProfile?.hasLinkedTeens
-          ? 'Parent Dashboard'
-          : 'Parental Control',
-        onClick: () =>
-          setActiveSettingsSection(
-            !isTeenAccountActive(userProfile) && userProfile?.hasLinkedTeens
-              ? 'parent_dashboard'
-              : 'parental_control'
-          )
-      },
-      {
         id: 'settings',
         icon: <Settings size={18} className="text-sky-500" />,
         iconBg: 'bg-sky-500/15 border-sky-500/25',
         label: language === 'sw' ? 'Mipangilio' : 'Settings',
         onClick: () => setActiveSettingsSection('settings_hub')
-      },
-      ...(isAdmin
-        ? [
-            {
-              id: 'admin_updates',
-              icon: <Sparkles size={18} className="text-indigo-500" />,
-              iconBg: 'bg-indigo-500/15 border-indigo-500/25',
-              label: 'Admin Updates',
-              onClick: () => setActiveSettingsSection('admin_updates')
-            },
-            {
-              id: 'admin_challenges',
-              icon: <Trophy size={18} className="text-amber-500" />,
-              iconBg: 'bg-amber-500/15 border-amber-500/25',
-              label: language === 'sw' ? 'Mashindano & Beji' : 'Admin Challenges',
-              onClick: () => setActiveSettingsSection('admin_challenges')
-            },
-            {
-              id: 'moderation_queue',
-              icon: <ShieldAlert size={18} className="text-amber-500" />,
-              iconBg: 'bg-amber-500/15 border-amber-500/25',
-              label: language === 'sw' ? 'Foleni ya Usalama' : 'Moderation Queue',
-              onClick: () => setActiveSettingsSection('moderation_queue')
-            },
-            {
-              id: 'developer',
-              icon: <Terminal size={18} className="text-emerald-500" />,
-              iconBg: 'bg-emerald-500/15 border-emerald-500/25',
-              label: 'Developer',
-              onClick: () => setActiveSettingsSection('developer')
-            }
-          ]
-        : []),
-      {
-        id: 'help',
-        icon: <HelpCircle size={18} className="text-rose-500" />,
-        iconBg: 'bg-rose-500/15 border-rose-500/25',
-        label: language === 'sw' ? 'Msaada' : 'Help',
-        onClick: () => window.dispatchEvent(new CustomEvent('wavelink:open-help'))
       }
     ];
 
@@ -2162,12 +2054,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="button"
                       onClick={() =>
                         setActiveSettingsSection(
-                          activeSettingsSection === 'edit_profile' ? 'profile' : 'edit_profile'
+                          activeSettingsSection === 'settings_hub' ? 'profile' : 'settings_hub'
                         )
                       }
                       className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2 rounded-2xl bg-[var(--accent-primary)] hover:opacity-95 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-xs transition active:scale-95 cursor-pointer"
                     >
-                      <User size={15} />
+                      <Settings size={15} />
+                      <span>{language === 'sw' ? 'Mipangilio' : 'Settings'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveSettingsSection(
+                          activeSettingsSection === 'edit_profile' ? 'profile' : 'edit_profile'
+                        )
+                      }
+                      className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2 rounded-2xl bg-[var(--bg-subtle)] hover:opacity-90 text-[var(--text-primary)] border border-[var(--border-hairline)] text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
+                    >
+                      <User size={15} className="text-[var(--accent-primary)]" />
                       <span>{language === 'sw' ? 'Hariri wasifu' : 'Edit profile'}</span>
                     </button>
 
@@ -2177,7 +2082,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2 rounded-2xl bg-[var(--bg-subtle)] hover:opacity-90 text-[var(--text-primary)] border border-[var(--border-hairline)] text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
                     >
                       <Share2 size={15} className="text-[var(--accent-primary)]" />
-                      <span>{language === 'sw' ? 'Shiriki wasifu' : 'Share profile'}</span>
+                      <span>{language === 'sw' ? 'Shiriki' : 'Share'}</span>
                     </button>
 
                     <button
@@ -2189,25 +2094,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <Camera size={15} className="text-[var(--accent-primary)]" />
                       <span className="hidden sm:inline">
                         {language === 'sw' ? 'Jalada' : 'Cover'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleLogOut}
-                      disabled={isLoggingOut}
-                      title={language === 'sw' ? 'Toka' : 'Log Out'}
-                      className="min-h-[44px] px-4 py-2 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer disabled:opacity-50"
-                    >
-                      <LogOut size={15} />
-                      <span>
-                        {isLoggingOut
-                          ? language === 'sw'
-                            ? 'Inatoka...'
-                            : 'Logging Out...'
-                          : language === 'sw'
-                          ? 'Toka'
-                          : 'Log Out'}
                       </span>
                     </button>
                   </>
@@ -2527,66 +2413,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* Sub-Section Back Navigation Bar when inside a specific Settings view */}
+      {/* Clean Back Navigation Bar when inside Settings or a Settings Sub-View */}
       {activeSettingsSection !== 'profile' && (
         <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-3 sm:p-4 flex items-center justify-between gap-3 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setActiveSettingsSection('profile')}
-            className="min-h-[42px] px-4 py-2 rounded-2xl bg-[var(--bg-subtle)] hover:opacity-90 text-[var(--text-primary)] border border-[var(--border-hairline)] text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer"
-          >
-            <ArrowLeft size={15} />
-            <span>{language === 'sw' ? 'Rudi kwenye Wasifu' : 'Back to Profile'}</span>
-          </button>
-
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {(
-              [
-                { id: 'edit_profile', label: language === 'sw' ? 'Hariri' : 'Edit Profile' },
-                { id: 'appearance', label: language === 'sw' ? 'Mandhari' : 'Themes' },
-                { id: 'privacy', label: language === 'sw' ? 'Faragha' : 'Privacy' },
-                { id: 'parental_control', label: 'Parental Control' },
-                ...(!isTeenAccountActive(userProfile)
-                  ? [{ id: 'parent_dashboard' as SettingsSection, label: 'Parent Dashboard' }]
-                  : []),
-                { id: 'security', label: language === 'sw' ? 'Kituo cha Usalama' : 'Security Center' },
-                { id: 'notifications', label: language === 'sw' ? 'Arifa' : 'Notifications' },
-                { id: 'stats', label: language === 'sw' ? 'Takwimu' : 'Stats' },
-                { id: 'pro', label: 'Pro' },
-                { id: 'settings_hub', label: language === 'sw' ? 'Mipangilio' : 'All Settings' },
-                ...(isAdmin
-                  ? [
-                      { id: 'admin_updates' as SettingsSection, label: 'Admin Updates' },
-                      {
-                        id: 'admin_challenges' as SettingsSection,
-                        label: language === 'sw' ? 'Mashindano & Beji' : 'Challenges'
-                      },
-                      {
-                        id: 'moderation_queue' as SettingsSection,
-                        label: language === 'sw' ? 'Foleni ya Usalama' : 'Moderation Queue'
-                      },
-                      {
-                        id: 'developer' as SettingsSection,
-                        label: 'Developer'
-                      }
-                    ]
-                  : []),
-                { id: 'support', label: language === 'sw' ? 'Msaada' : 'Help' }
-              ] as { id: SettingsSection; label: string }[]
-            ).map((sec) => (
+          <div className="flex items-center gap-2 flex-wrap">
+            {activeSettingsSection !== 'settings_hub' && (
               <button
-                key={sec.id}
                 type="button"
-                onClick={() => setActiveSettingsSection(sec.id)}
-                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition cursor-pointer ${
-                  activeSettingsSection === sec.id
-                    ? 'bg-[var(--accent-primary)] text-white'
-                    : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
-                }`}
+                onClick={() => setActiveSettingsSection('settings_hub')}
+                className="min-h-[42px] px-4 py-2 rounded-2xl bg-[var(--accent-primary)] hover:opacity-95 text-white text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer transition active:scale-95"
               >
-                {sec.label}
+                <ArrowLeft size={15} />
+                <span>{language === 'sw' ? 'Rudi kwenye Mipangilio' : 'Back to Settings'}</span>
               </button>
-            ))}
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveSettingsSection('profile')}
+              className="min-h-[42px] px-4 py-2 rounded-2xl bg-[var(--bg-subtle)] hover:opacity-90 text-[var(--text-primary)] border border-[var(--border-hairline)] text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer transition active:scale-95"
+            >
+              {activeSettingsSection === 'settings_hub' && <ArrowLeft size={15} />}
+              <span>{language === 'sw' ? 'Rudi kwenye Wasifu' : 'Back to Profile'}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {activeSettingsSection !== 'settings_hub' && (
+              <button
+                type="button"
+                onClick={() => setActiveSettingsSection('settings_hub')}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer hover:border-[var(--accent-primary)] transition"
+              >
+                <Settings size={14} className="text-[var(--accent-primary)]" />
+                <span>{language === 'sw' ? 'Mipangilio Yote' : 'All Settings'}</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -4462,42 +4323,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         language={language === 'sw' ? 'sw' : 'en'}
       />
 
-      {(activeSettingsSection === 'settings_hub' || activeSettingsSection === 'edit_profile') && (
+      {activeSettingsSection === 'settings_hub' && (
         <div className="space-y-6">
-          {/* Highlighted Badge Selector (single badge icon shown next to your name on posts & comments) */}
-          {isOwnProfile && (
-            <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-5 shadow-xs space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-extrabold text-[var(--text-primary)] text-sm">
-                  {language === 'sw' ? 'Beji Pembeni ya Jina Lako' : 'Highlighted Badge (Posts & Comments)'}
-                </h3>
-                {userProfile?.highlightedBadgeId && (
-                  <button
-                    type="button"
-                    onClick={() => updateUserProfile({ highlightedBadgeId: null })}
-                    className="text-xs font-semibold text-[var(--text-secondary)] hover:underline cursor-pointer"
-                  >
-                    {language === 'sw' ? 'Ondoa' : 'Clear'}
-                  </button>
-                )}
-              </div>
-              <p className="text-xs text-[var(--text-secondary)]">
-                {language === 'sw'
-                  ? 'Chagua beji moja unayopenda ionekane pembeni ya jina lako kwenye machapisho na maoni.'
-                  : 'Choose one earned badge icon to show next to your name on posts and comments.'}
-              </p>
-              <EarnedBadgesRow
-                profile={userProfile}
-                isOwnProfile={true}
-                language={language === 'sw' ? 'sw' : 'en'}
-                onSelectHighlightedBadge={async (badgeId) => {
-                  await updateUserProfile({ highlightedBadgeId: badgeId });
-                }}
-              />
-            </div>
-          )}
-
-          {/* Searchable 7-Group Settings Directory (Account, Privacy, Notifications, Appearance, Data, Help, About + Admin) */}
+          {/* Searchable 6-Group Settings Directory (Account, Privacy & Security, Notifications, Appearance & Themes, Data & Storage, Help & Support) */}
           <SettingsHubDirectory
             language={language}
             userProfile={userProfile}
@@ -4505,6 +4333,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             currentUserEmail={currentUser?.email}
             isAdmin={isAdmin}
             isTeenActive={isTeenAccountActive(userProfile)}
+            isAccountUnder18={isAccountUnder18}
             isSimpleMode={isSimpleMode}
             onToggleSimpleMode={toggleSimpleMode}
             isLiteMode={isBatterySaver}
@@ -4518,39 +4347,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             isLoggingOut={isLoggingOut}
             onConfirmLogOut={handleLogOut}
             onSelectSection={(sec) => setActiveSettingsSection(sec as any)}
+            onUpdateUserProfile={updateUserProfile}
+            onSetLanguage={(lang) => {
+              setLanguage(lang);
+              setPanAfricanLang(lang);
+            }}
           />
+        </div>
+      )}
 
-          {/* Quick Theme Picker Preview (live preview across all 9 free themes) */}
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-4 sm:p-6 shadow-xs space-y-4">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-blue-500/15 text-[#2563EB] border border-blue-500/25 flex items-center justify-center">
-                  <Palette size={18} />
-                </div>
-                <div>
-                  <h3 className="font-extrabold text-[var(--text-primary)] text-base">
-                    {language === 'sw' ? 'Muonekano na Mandhari' : 'Appearance & Themes'}
-                  </h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    {language === 'sw'
-                      ? 'Chagua muonekano wowote bure na uhakiki kabla ya kuhifadhi.'
-                      : 'Choose any theme for free with live preview. Saved across all your devices.'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveSettingsSection('appearance')}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs font-bold text-[#2563EB] hover:opacity-90 transition cursor-pointer"
-              >
-                {language === 'sw' ? 'Fungua Muonekano Kamili' : 'Open Full Appearance'}
-              </button>
-            </div>
-
-            <ThemePickerPanel />
-          </div>
-
-          {/* Phase 2, Pan-African Languages, Country & Region Picker, Local Money, and Kanga/Kitenge Culture Card */}
+      {activeSettingsSection === 'appearance' && (
+        <div className="space-y-6">
+          {/* Pan-African Languages, Country & Region Picker, Local Money, and Kanga/Kitenge Culture Card */}
           <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs space-y-5">
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2.5">
@@ -5019,86 +4827,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
+      )}
 
-          {/* Phase 6: Friendly Add to Home Screen Hint Card (Especially for iPhone) */}
-          <AddToHomeScreenHintCard />
-
-          {/* Battery Saver Mode Card */}
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs space-y-4">
-            <div className="flex items-start justify-between gap-4 flex-wrap">
-              <div className="flex items-start gap-3">
-                <div
-                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 border ${
-                    isBatterySaver
-                      ? 'bg-emerald-50 text-[#0D9488] border-emerald-200'
-                      : 'bg-[var(--bg-subtle)] text-[#78716C] border-[var(--border-hairline)]'
-                  }`}
-                >
-                  <BatteryCharging size={19} />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-extrabold text-[#1C1917] text-base">
-                      Battery Saver Mode
-                    </h3>
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                        isBatterySaver
-                          ? 'bg-emerald-50 text-[#0D9488] border border-emerald-200'
-                          : 'bg-stone-100 text-[#78716C]'
-                      }`}
-                    >
-                      {isBatterySaver ? 'Active' : 'Standard'}
-                    </span>
-                    {deviceBatteryInfo && (
-                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-[#2563EB] font-mono text-[10px] font-bold">
-                        Device: {deviceBatteryInfo.level}%{deviceBatteryInfo.charging ? ' ⚡' : ''}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-[#78716C] mt-0.5 max-w-xl leading-relaxed">
-                    Reduces UI animations, backdrop blur filters, vibration haptics, and background media preloading while increasing active network status checks (every 6s when open) to prevent wasted background retries.
-                  </p>
-                </div>
+      {activeSettingsSection === 'edit_profile' && (
+        <div className="space-y-6">
+          {/* Highlighted Badge Selector */}
+          {isOwnProfile && (
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-5 shadow-xs space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-extrabold text-[var(--text-primary)] text-sm">
+                  {language === 'sw' ? 'Beji Pembeni ya Jina Lako' : 'Highlighted Badge (Posts & Comments)'}
+                </h3>
+                {userProfile?.highlightedBadgeId && (
+                  <button
+                    type="button"
+                    onClick={() => updateUserProfile({ highlightedBadgeId: null })}
+                    className="text-xs font-semibold text-[var(--text-secondary)] hover:underline cursor-pointer"
+                  >
+                    {language === 'sw' ? 'Ondoa' : 'Clear'}
+                  </button>
+                )}
               </div>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={isBatterySaver}
-                onClick={() => setBatterySaver(!isBatterySaver)}
-                className={`min-h-[42px] px-4 py-2 rounded-2xl font-extrabold text-xs flex items-center gap-2 transition cursor-pointer shrink-0 ${
-                  isBatterySaver
-                    ? 'bg-[#0D9488] text-white shadow-2xs'
-                    : 'bg-[var(--bg-subtle)] hover:bg-stone-200/70 text-[#1C1917] border border-[var(--border-hairline)]'
-                }`}
-              >
-                <Zap size={14} className={isBatterySaver ? 'text-white' : 'text-[#0D9488]'} />
-                <span>{isBatterySaver ? 'Battery Saver On' : 'Turn On Battery Saver'}</span>
-              </button>
+              <p className="text-xs text-[var(--text-secondary)]">
+                {language === 'sw'
+                  ? 'Chagua beji moja unayopenda ionekane pembeni ya jina lako kwenye machapisho na maoni.'
+                  : 'Choose one earned badge icon to show next to your name on posts and comments.'}
+              </p>
+              <EarnedBadgesRow
+                profile={userProfile}
+                isOwnProfile={true}
+                language={language === 'sw' ? 'sw' : 'en'}
+                onSelectHighlightedBadge={async (badgeId) => {
+                  await updateUserProfile({ highlightedBadgeId: badgeId });
+                }}
+              />
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
-              <div className="p-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
-                <span className="font-bold text-[#1C1917] block">Reduced Motion &amp; GPU</span>
-                <span className="text-[11px] text-[#78716C]">
-                  Disables decorative animations, transitions &amp; backdrop blurs
-                </span>
-              </div>
-              <div className="p-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
-                <span className="font-bold text-[#1C1917] block">Smart Network Checks</span>
-                <span className="text-[11px] text-[#78716C]">
-                  6s foreground connectivity checks &amp; zero background tab polling
-                </span>
-              </div>
-              <div className="p-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
-                <span className="font-bold text-[#1C1917] block">Essential Tasks Ready</span>
-                <span className="text-[11px] text-[#78716C]">
-                  Feed, Sparks, Reels, Chat &amp; Calls stay 100% responsive
-                </span>
-              </div>
-            </div>
-          </div>
+          )}
 
           {/* Profile Form with ONE main button */}
           <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs space-y-4">

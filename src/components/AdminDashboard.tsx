@@ -1773,14 +1773,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       const nowIso = new Date().toISOString();
       if (draft.type === 'weekly_update') {
         const postId = `bot_weekly_${Date.now()}`;
+        const postBody = `📢 [Weekly Community Update — ${draft.title}]\n\n${draft.content}\n\n— Automated post by WaveLink Support 🤖`;
         await setDoc(doc(db, 'posts', postId), {
           id: postId,
+          uid: currentUser?.uid || SUPPORT_BOT_ID,
           authorId: SUPPORT_BOT_ID,
           authorEmail: SUPPORT_BOT_EMAIL,
           authorName: SUPPORT_BOT_PROFILE.displayName,
           authorUsername: SUPPORT_BOT_PROFILE.username,
           authorPhotoURL: SUPPORT_BOT_PROFILE.photoURL,
-          content: `📢 [Weekly Community Update — ${draft.title}]\n\n${draft.content}\n\n— Automated post by WaveLink Support 🤖`,
+          content: postBody,
+          text: postBody,
           likes: [],
           likesCount: 0,
           reactions: { like: [], heart: [], fire: [] },
@@ -1791,21 +1794,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       } else {
         const sparkId = `bot_spark_${Date.now()}`;
         const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+        const sparkCaption = `✨ Spark of the Day: ${draft.title} — ${draft.content}`.slice(0, 580);
         await setDoc(doc(db, 'sparks', sparkId), {
           id: sparkId,
+          uid: currentUser?.uid || SUPPORT_BOT_ID,
+          authorId: SUPPORT_BOT_ID,
           userId: SUPPORT_BOT_ID,
+          authorEmail: SUPPORT_BOT_EMAIL,
           userEmail: SUPPORT_BOT_EMAIL,
+          authorName: SUPPORT_BOT_PROFILE.displayName,
           userName: SUPPORT_BOT_PROFILE.displayName,
+          authorPhotoURL: SUPPORT_BOT_PROFILE.photoURL,
           userPhotoURL: SUPPORT_BOT_PROFILE.photoURL,
           mediaUrl: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1000&auto=format&fit=crop&q=80',
           mediaType: 'image',
-          caption: `✨ Spark of the Day: ${draft.title} — ${draft.content}`,
+          content: sparkCaption,
+          text: sparkCaption,
+          caption: sparkCaption,
           items: [
             {
               id: `item_${Date.now()}`,
               mediaUrl: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1000&auto=format&fit=crop&q=80',
               mediaType: 'image',
-              caption: `✨ Spark of the Day: ${draft.title} — ${draft.content}`,
+              caption: sparkCaption,
               createdAt: nowIso
             }
           ],

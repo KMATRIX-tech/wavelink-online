@@ -57,28 +57,20 @@ function isDataSaverOrLowEffectsActive(): boolean {
   if (typeof window === 'undefined') return true;
   const htmlEl = document.documentElement;
   if (
-    htmlEl.getAttribute('data-lite-mode') === 'true' ||
-    htmlEl.getAttribute('data-low-effects') === 'true' ||
-    htmlEl.getAttribute('data-battery-saver') === 'true' ||
+    htmlEl.getAttribute('data-saver') === 'true' ||
     htmlEl.getAttribute('data-data-saver') === 'true'
   ) {
     return true;
   }
   try {
     if (
-      localStorage.getItem('wavelink_data_saver') === 'true' ||
-      localStorage.getItem('wavelink_low_effects') === 'true'
+      localStorage.getItem('wavelink_data_saver_v1') === 'true' ||
+      localStorage.getItem('wavelink_data_saver') === 'true'
     ) {
       return true;
     }
   } catch {
     // ignore
-  }
-  const conn = (navigator as any)?.connection;
-  if (conn) {
-    if (conn.saveData === true) return true;
-    const eff = String(conn.effectiveType || '').toLowerCase();
-    if (eff === 'slow-2g' || eff === '2g') return true;
   }
   return false;
 }
