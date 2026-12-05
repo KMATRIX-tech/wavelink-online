@@ -1,14 +1,22 @@
 /* eslint-disable no-undef */
 // Unified WaveLink Progressive Web App + Firebase Cloud Messaging Service Worker
 
-const CACHE_NAME = 'wavelink-pwa-v10';
+const BUILD_VERSION = '__WAVELINK_BUILD_ID__';
+const CACHE_NAME =
+  BUILD_VERSION && !BUILD_VERSION.includes('WAVELINK_BUILD_ID')
+    ? `wavelink-pwa-${BUILD_VERSION}`
+    : 'wavelink-pwa-dev-v11';
 const SW_LIFECYCLE_CONFIG = {
-  skipWaiting: true,
+  // Keep skipWaiting false on install so waiting deploys trigger the "New version available - Refresh" bar
+  // instead of taking over mid-session while old HTML/chunk hashes are loaded in memory.
+  skipWaiting: false,
   clientsClaim: true,
   cleanupOutdatedCaches: true
 };
 const FCM_LEGACY_DISABLED = true; // Replaced by OneSignal Web Push (legacy FCM code kept intact but turned off)
-// Never precache '/' or '/index.html' or JS chunk hashes so new deployments never load stale HTML/chunk references
+// Hashed JS/CSS build chunks injected automatically at build time into dist/firebase-messaging-sw.js
+const PRECACHE_HASHED_ASSETS = /*__WAVELINK_PRECACHE_ASSETS__*/[];
+// Never precache '/' or '/index.html' so new deployments never load stale HTML/chunk references
 const ASSETS_TO_CACHE = [
   '/offline.html',
   '/manifest.json',
@@ -263,16 +271,34 @@ self.addEventListener('notificationclick', (event) => {
 });
 
 // PWA install, activate, and offline-resilient fetch strategy
-// skipWaiting: true, clientsClaim: true, cleanupOutdatedCaches: true
-// IMPORTANT: Never cache index.html, mismatched JS chunk hashes, /api/*, Firestore, Auth, or OneSignalSDKWorker.js.
+// - index.html & SW script: Network-first (never long-cached)
+// - Hashed JS/CSS files (/assets/*): Cache-first from versioned cache (never caching text/html fallbacks)
+// - Activate: delete all old caches & claim clients cleanly after user-triggered Refresh
 self.addEventListener('install', (event) => {
   if (SW_LIFECYCLE_CONFIG.skipWaiting) {
     self.skipWaiting();
   }
+  const urlsToPrecache = Array.from(
+    new Set([...ASSETS_TO_CACHE, ...(Array.isArray(PRECACHE_HASHED_ASSETS) ? PRECACHE_HASHED_ASSETS : [])])
+  );
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(ASSETS_TO_CACHE))
+      .then(async (cache) => {
+        await Promise.all(
+          urlsToPrecache.map(async (assetUrl) => {
+            try {
+              const resp = await fetch(assetUrl, { cache: 'no-cache' });
+              const cType = (resp.headers.get('content-type') || '').toLowerCase();
+              if (resp.ok && !cType.includes('text/html')) {
+                await cache.put(assetUrl, resp);
+              }
+            } catch {
+              // Do not fail entire SW install if a single optional icon or chunk fetch hiccups
+            }
+          })
+        );
+      })
       .catch(() => {})
   );
 });
@@ -288,7 +314,7 @@ self.addEventListener('activate', (event) => {
             .map((name) => caches.delete(name))
         );
       }
-      // Also ensure / and /index.html are never left in the current cache
+      // Ensure '/' and '/index.html' are never left in the active versioned cache
       try {
         const activeCache = await caches.open(CACHE_NAME);
         await activeCache.delete('/');
@@ -308,6 +334,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
   // Strictly ignore cross-origin, API, Auth, Firestore, FCM, Cloudinary, and OneSignal / SW script requests
+  // (Leaving SW script requests to bypass Cache Storage keeps SW update checks strictly network-first)
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
@@ -325,7 +352,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 1. Navigation & HTML requests (/, /index.html): NEVER cache index.html; always fetch fresh from network
+  // 1. Navigation & HTML requests (/, /index.html): Network-First, NEVER cached long-term
   if (
     event.request.mode === 'navigate' ||
     url.pathname === '/' ||
@@ -341,53 +368,77 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. JS & CSS build chunks (/assets/* or *.js/*.mjs/*.css):
-  // Network-first and NEVER cache text/html fallback responses or 404 mismatched chunk hashes
-  const isCodeChunk =
-    url.pathname.startsWith('/assets/') || /\.(?:js|mjs|css)$/i.test(url.pathname);
+  // 2. Hashed JS & CSS files (/assets/*): Cache-First backed by this deploy's versioned cache
+  const isHashedAsset =
+    url.pathname.startsWith('/assets/') && /\.(?:js|mjs|css)$/i.test(url.pathname);
 
-  if (isCodeChunk) {
+  if (isHashedAsset) {
     event.respondWith(
-      fetch(event.request)
-        .then((networkResponse) => {
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cachedAsset = await cache.match(event.request);
+        if (cachedAsset) {
+          const cachedType = (cachedAsset.headers.get('content-type') || '').toLowerCase();
+          if (!cachedType.includes('text/html')) {
+            return cachedAsset;
+          }
+          await cache.delete(event.request);
+        }
+
+        try {
+          const networkResponse = await fetch(event.request);
           const contentType = (networkResponse.headers.get('content-type') || '').toLowerCase();
           const isHtmlFallback = contentType.includes('text/html');
-          if (!networkResponse.ok || isHtmlFallback) {
-            // Evict any stale cache entry for this chunk URL and return 404 if server returned HTML fallback
-            caches
-              .open(CACHE_NAME)
-              .then((cache) => cache.delete(event.request))
-              .catch(() => {});
-            if (isHtmlFallback) {
-              return new Response('Chunk not found', {
-                status: 404,
-                statusText: 'Not Found',
-                headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-              });
-            }
+
+          if (isHtmlFallback) {
+            // Host returned index.html SPA fallback for a missing chunk hash: return 404 plain text
+            // so lazyWithRetry immediately detects ChunkLoadError instead of crashing on "Unexpected token <"
+            return new Response('Chunk not found', {
+              status: 404,
+              statusText: 'Not Found',
+              headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+            });
+          }
+
+          if (networkResponse.ok && networkResponse.type === 'basic') {
+            cache.put(event.request, networkResponse.clone()).catch(() => {});
           }
           return networkResponse;
-        })
-        .catch(async () => {
-          const cachedChunk = await caches.match(event.request);
-          if (cachedChunk) {
-            const cachedType = (cachedChunk.headers.get('content-type') || '').toLowerCase();
-            if (!cachedType.includes('text/html')) {
-              return cachedChunk;
-            }
-          }
-          return new Response('', { status: 504 });
-        })
+        } catch {
+          return new Response('Asset unavailable offline', { status: 504 });
+        }
+      })
     );
     return;
   }
 
-  // 3. Static icons, manifest, and fonts: cache-first with safe static fill
+  // 3. Non-hashed JS/CSS (e.g. dev mode modules): Network-First, never cache HTML fallbacks
+  const isUnversionedScript = /\.(?:js|mjs|css)$/i.test(url.pathname);
+  if (isUnversionedScript) {
+    event.respondWith(
+      fetch(event.request)
+        .then((networkResponse) => {
+          const contentType = (networkResponse.headers.get('content-type') || '').toLowerCase();
+          if (contentType.includes('text/html')) {
+            return new Response('Chunk not found', {
+              status: 404,
+              statusText: 'Not Found',
+              headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+            });
+          }
+          return networkResponse;
+        })
+        .catch(() => new Response('', { status: 504 }))
+    );
+    return;
+  }
+
+  // 4. Static icons, manifest, and fonts: cache-first inside versioned cache
   const isStaticIconOrFont = /\.(?:svg|png|ico|woff2?|json)$/i.test(url.pathname);
   if (!isStaticIconOrFont) return;
 
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const cachedResponse = await cache.match(event.request);
       if (cachedResponse) {
         return cachedResponse;
       }
@@ -400,8 +451,7 @@ self.addEventListener('fetch', (event) => {
             networkResponse.type === 'basic' &&
             !contentType.includes('text/html')
           ) {
-            const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+            cache.put(event.request, networkResponse.clone()).catch(() => {});
           }
           return networkResponse;
         })

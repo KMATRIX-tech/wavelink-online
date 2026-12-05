@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { UserProfile } from '../types';
+import { hasActiveBackLayer } from '../utils/scrollAndBack';
 
 export interface ProfileSheetTarget {
   uid?: string;
@@ -257,6 +258,10 @@ export const ProfileSheetProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const onPopState = () => {
       if (programmaticPopCountRef.current > 0) {
         programmaticPopCountRef.current -= 1;
+        lastPopHandledBySheetAt = Date.now();
+        return;
+      }
+      if (hasActiveBackLayer()) {
         lastPopHandledBySheetAt = Date.now();
         return;
       }

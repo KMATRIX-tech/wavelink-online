@@ -43,6 +43,41 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'inject-sw-versioned-precache',
+        apply: 'build',
+        closeBundle() {
+          try {
+            const distDir = path.resolve(__dirname, 'dist');
+            const swPath = path.join(distDir, 'firebase-messaging-sw.js');
+            const assetsDir = path.join(distDir, 'assets');
+            if (!fs.existsSync(swPath)) return;
+
+            let hashedAssets: string[] = [];
+            if (fs.existsSync(assetsDir)) {
+              hashedAssets = fs
+                .readdirSync(assetsDir)
+                .filter((file) => /\.(?:js|mjs|css)$/i.test(file))
+                .map((file) => `/assets/${file}`);
+            }
+
+            const buildVersion = `v-${Date.now().toString(36)}-${hashedAssets.length}`;
+            let swSource = fs.readFileSync(swPath, 'utf-8');
+            swSource = swSource
+              .replace(/'__WAVELINK_BUILD_ID__'/g, JSON.stringify(buildVersion))
+              .replace(
+                /\/\*__WAVELINK_PRECACHE_ASSETS__\*\/\[\]/g,
+                JSON.stringify(hashedAssets)
+              );
+            fs.writeFileSync(swPath, swSource, 'utf-8');
+            console.log(
+              `✓ [WaveLink Build]: Versioned SW cache "${buildVersion}" with ${hashedAssets.length} hashed JS/CSS assets.`
+            );
+          } catch (err) {
+            console.warn('[WaveLink Build Notice]: Failed to inject SW precache manifest:', err);
+          }
+        },
+      },
     ],
     resolve: {
       alias: {

@@ -86,6 +86,7 @@ interface BackLayerEntry {
 
 const activeBackLayers: BackLayerEntry[] = [];
 let isHandlingPopState = false;
+let pendingCleanupPopCount = 0;
 let listenerAttached = false;
 
 function ensureGlobalPopStateListener() {
@@ -95,6 +96,11 @@ function ensureGlobalPopStateListener() {
   window.addEventListener(
     'popstate',
     (event) => {
+      if (pendingCleanupPopCount > 0) {
+        pendingCleanupPopCount -= 1;
+        event.stopImmediatePropagation();
+        return;
+      }
       if (activeBackLayers.length > 0) {
         event.stopImmediatePropagation();
         const topLayer = activeBackLayers.pop();
@@ -115,7 +121,7 @@ function ensureGlobalPopStateListener() {
 }
 
 export function hasActiveBackLayer(): boolean {
-  return activeBackLayers.length > 0;
+  return activeBackLayers.length > 0 || pendingCleanupPopCount > 0;
 }
 
 export function useBackCloseLayer(layerId: string, isOpen: boolean, onClose: () => void): void {
@@ -145,12 +151,18 @@ export function useBackCloseLayer(layerId: string, isOpen: boolean, onClose: () 
       if (idx !== -1) {
         activeBackLayers.splice(idx, 1);
         // If closed programmatically via UI close button (not via browser Back),
-        // clean up the pushed history state if it is still on top.
+        // clean up the pushed history state without popping any underlying layer.
         if (!isHandlingPopState && window.history.state?.__wlOverlayId === uniqueId) {
+          pendingCleanupPopCount += 1;
+          window.setTimeout(() => {
+            if (pendingCleanupPopCount > 0) {
+              pendingCleanupPopCount = Math.max(0, pendingCleanupPopCount - 1);
+            }
+          }, 250);
           try {
             window.history.back();
           } catch {
-            // Ignore
+            pendingCleanupPopCount = Math.max(0, pendingCleanupPopCount - 1);
           }
         }
       }

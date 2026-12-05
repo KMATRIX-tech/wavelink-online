@@ -1,7 +1,8 @@
 import React, { ComponentType, lazy } from 'react';
 
-export const CHUNK_RELOAD_SESSION_KEY = 'wavelink_chunk_retry_reloaded_v1';
+export const CHUNK_RELOAD_SESSION_KEY = 'wavelink_chunk_retry_reloaded_v2';
 const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
+const LAZY_RETRY_ATTEMPTS = 2; // Initial attempt + 2 retries = 3 total attempts
 
 /**
  * Detects whether a runtime error was caused by a failed dynamic import / stale JS or CSS chunk hash
@@ -40,7 +41,49 @@ export function formatErrorBoundaryCode(error: Error | null | undefined): string
 }
 
 /**
- * Clears all browser Cache Storage buckets (caches.keys()) and nudges the PWA service worker
+ * Performs a cache-busted navigation to the current path (or `/`) so an installed PWA
+ * bypasses stale HTTP/browser memory caches for `index.html`.
+ */
+export function performCacheBustedReload(targetPath?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(targetPath || window.location.href, window.location.origin);
+    url.searchParams.set('_wl_r', String(Date.now()));
+    window.location.replace(url.toString());
+  } catch {
+    window.location.reload();
+  }
+}
+
+/**
+ * Checks whether the active document's Vite entry script hash still matches what the server
+ * currently serves at `/index.html`. Returns `true` if a newer deployment is live.
+ */
+export async function detectNewDeploymentFromIndexHtml(): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  try {
+    const activeScripts = Array.from(document.querySelectorAll('script[src]'))
+      .map((el) => el.getAttribute('src') || '')
+      .filter((src) => src.includes('/assets/'));
+    if (activeScripts.length === 0) return false;
+
+    const resp = await fetch(`/index.html?_wl_chk=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' }
+    });
+    if (!resp.ok) return false;
+    const html = await resp.text();
+    if (!html || !html.includes('<script')) return false;
+
+    // If any active hashed bundle script is missing from fresh index.html, a new deploy is live
+    return activeScripts.some((src) => !html.includes(src));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Clears all browser Cache Storage buckets (`caches.keys()`) and nudges the PWA service worker
  * to check for updates while leaving OneSignal's isolated push subscription intact.
  */
 export async function clearOutdatedBrowserCaches(): Promise<void> {
@@ -49,7 +92,9 @@ export async function clearOutdatedBrowserCaches(): Promise<void> {
     if ('caches' in window && window.caches) {
       const cacheKeys = await window.caches.keys();
       await Promise.all(
-        cacheKeys.map((key) => window.caches.delete(key).catch(() => false))
+        cacheKeys
+          .filter((key) => !key.toLowerCase().includes('onesignal'))
+          .map((key) => window.caches.delete(key).catch(() => false))
       );
     }
   } catch (err) {
@@ -87,20 +132,61 @@ export async function clearOutdatedBrowserCaches(): Promise<void> {
 }
 
 /**
+ * Removes temporary WaveLink UI/navigation state from Web Storage while preserving login/auth data
+ * (Firebase Auth keys in IndexedDB/localStorage and user preferences stay intact).
+ */
+export function clearTemporaryAppStatePreservingAuth(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const tempSessionKeys = [
+      CHUNK_RELOAD_SESSION_KEY,
+      'wavelink_chunk_retry_reloaded_v1'
+    ];
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const k = sessionStorage.key(i);
+      if (!k) continue;
+      // Preserve Firebase auth/redirect session keys while clearing temporary WaveLink UI/scroll/retry state
+      if (k.startsWith('firebase:')) continue;
+      if (
+        k.startsWith('wavelink_') ||
+        k.startsWith('wl_') ||
+        tempSessionKeys.includes(k)
+      ) {
+        sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore sessionStorage errors
+  }
+
+  try {
+    const tempLocalKeys = [
+      'wavelink_last_active_tab',
+      'wavelink_last_chat_target',
+      'wavelink_last_chat_channel',
+      'wavelink_scroll_positions'
+    ];
+    tempLocalKeys.forEach((k) => {
+      try {
+        localStorage.removeItem(k);
+      } catch {
+        // ignore
+      }
+    });
+  } catch {
+    // ignore localStorage errors
+  }
+}
+
+/**
  * Unregisters stale PWA service workers (keeping OneSignalSDKWorker separate),
- * clears all browser caches & session state, and reloads cleanly to `/`.
+ * clears all browser caches & temporary app state (preserving login/auth data),
+ * and reloads cleanly to `/`.
  */
 export async function unregisterStaleServiceWorkersAndResetToRoot(): Promise<void> {
   if (typeof window === 'undefined') return;
 
-  try {
-    sessionStorage.clear();
-    localStorage.removeItem('wavelink_last_active_tab');
-    localStorage.removeItem('wavelink_last_chat_target');
-    localStorage.removeItem('wavelink_last_chat_channel');
-  } catch {
-    // ignore storage errors
-  }
+  clearTemporaryAppStatePreservingAuth();
 
   try {
     if ('serviceWorker' in navigator) {
@@ -112,7 +198,7 @@ export async function unregisterStaleServiceWorkersAndResetToRoot(): Promise<voi
             reg.waiting?.scriptURL ||
             reg.installing?.scriptURL ||
             '';
-          // Keep OneSignalSDKWorker separate unless its scope is root
+          // Keep OneSignalSDKWorker separate unless it somehow claimed root scope
           if (scriptUrl.includes('OneSignalSDK') && reg.scope.includes('/push/onesignal/')) {
             return Promise.resolve(false);
           }
@@ -127,49 +213,58 @@ export async function unregisterStaleServiceWorkersAndResetToRoot(): Promise<voi
   try {
     if ('caches' in window && window.caches) {
       const keys = await window.caches.keys();
-      await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
+      await Promise.all(
+        keys
+          .filter((k) => !k.toLowerCase().includes('onesignal'))
+          .map((k) => window.caches.delete(k).catch(() => false))
+      );
     }
   } catch (err) {
     console.warn('[WaveLink Reset] Cache clear notice:', err);
   }
 
-  window.location.replace('/');
+  performCacheBustedReload('/');
 }
 
 /**
  * Checks whether we are allowed to trigger a one-time automatic page reload for a stale chunk.
- * Guarded by sessionStorage so it NEVER enters an infinite reload loop.
+ * Guarded by sessionStorage timestamp so it NEVER enters an infinite reload loop.
  */
-export function tryTriggerOneTimeChunkReload(chunkName = 'module'): boolean {
+export function tryTriggerOneTimeChunkReload(chunkName = 'module', forceAllow = false): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    const rawFlag = sessionStorage.getItem(CHUNK_RELOAD_SESSION_KEY);
-    if (rawFlag) {
-      const prevTs = Number(rawFlag) || 0;
-      // If we already reloaded recently in this session, do not reload again
-      if (prevTs > 0) {
-        return false;
+    if (!forceAllow) {
+      const rawFlag = sessionStorage.getItem(CHUNK_RELOAD_SESSION_KEY);
+      if (rawFlag) {
+        const prevTs = Number(rawFlag) || 0;
+        if (prevTs > 0 && Date.now() - prevTs < CHUNK_RELOAD_COOLDOWN_MS) {
+          return false;
+        }
+        // Only allow 1 automatic reload within the same navigation window if prevTs exists and hasn't settled
+        if (prevTs > 0) {
+          return false;
+        }
       }
     }
     sessionStorage.setItem(CHUNK_RELOAD_SESSION_KEY, String(Date.now()));
   } catch {
-    // If sessionStorage is blocked in private mode, avoid automatic reload loop
-    return false;
+    // If sessionStorage is blocked in private mode, avoid automatic reload loop unless explicitly triggered
+    if (!forceAllow) return false;
   }
 
   console.warn(
-    `[WaveLink lazyWithRetry] Stale chunk detected while loading "${chunkName}". Clearing caches and reloading once...`
+    `[WaveLink lazyWithRetry] Stale chunk detected while loading "${chunkName}". Clearing caches and reloading cleanly...`
   );
 
   void clearOutdatedBrowserCaches().finally(() => {
-    window.location.reload();
+    performCacheBustedReload();
   });
   return true;
 }
 
 /**
- * Clears the one-time reload guard once a lazy route chunk loads and mounts cleanly
- * (after the cooldown window), so future deployments in the same tab session can also recover.
+ * Clears the one-time reload guard once the app/route settles cleanly after cooldown
+ * so future deployments in the same tab or installed PWA session can also auto-recover.
  */
 export function clearChunkReloadGuardAfterSuccess(): void {
   if (typeof window === 'undefined') return;
@@ -186,10 +281,10 @@ export function clearChunkReloadGuardAfterSuccess(): void {
 }
 
 /**
- * Wraps React.lazy(...) with automatic cache cleanup, in-place retry, and one-time guarded page reload
- * when a dynamic chunk import fails after a deployment.
- * Also resets the lazy initializer on rejection so tapping "Try again" in ErrorBoundary
- * re-fetches and re-renders the active tab directly instead of hitting a permanently poisoned React.lazy promise.
+ * Wraps `React.lazy(...)` with:
+ * - Up to 2 automatic retries (3 total attempts) with cache clearing + short backoff
+ * - Never reusing a rejected `React.lazy` promise (rotates to a fresh lazy instance on error or manual retry)
+ * - Guarded one-time cache-busted page reload when a stale deploy chunk fails to load
  */
 export function lazyWithRetry<T extends ComponentType<any>>(
   importer: () => Promise<{ default: T }>,
@@ -197,48 +292,49 @@ export function lazyWithRetry<T extends ComponentType<any>>(
 ): ComponentType<React.ComponentProps<T>> {
   let ActiveLazyComponent: React.LazyExoticComponent<T>;
 
-  const buildLazyInstance = (): React.LazyExoticComponent<T> =>
-    lazy(async () => {
+  const attemptImportWithRetries = async (): Promise<{ default: T }> => {
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt <= LAZY_RETRY_ATTEMPTS; attempt += 1) {
       try {
         const mod = await importer();
         clearChunkReloadGuardAfterSuccess();
         return mod;
-      } catch (firstError) {
+      } catch (err) {
+        lastError = err;
         console.warn(
-          `[WaveLink lazyWithRetry] Initial import failed for "${chunkName}":`,
-          firstError
+          `[WaveLink lazyWithRetry] Attempt ${attempt + 1}/${LAZY_RETRY_ATTEMPTS + 1} failed for "${chunkName}":`,
+          err
         );
 
-        // Step 1: Clear outdated browser caches and retry the dynamic import once in-place
-        await clearOutdatedBrowserCaches();
-        await new Promise((resolve) => setTimeout(resolve, 250));
-
-        try {
-          const retryMod = await importer();
-          clearChunkReloadGuardAfterSuccess();
-          return retryMod;
-        } catch (secondError) {
-          // Swap to a fresh lazy instance so a subsequent "Try again" tap in ErrorBoundary
-          // will re-run importer() instead of reading React.lazy's cached rejection
-          ActiveLazyComponent = buildLazyInstance();
-
-          // Step 2: If this is a ChunkLoadError / failed dynamic module fetch, trigger a one-time reload
-          if (isChunkLoadError(secondError) || isChunkLoadError(firstError)) {
-            const reloading = tryTriggerOneTimeChunkReload(chunkName);
-            if (reloading) {
-              // Keep Suspense fallback visible while the browser reloads
-              return await new Promise<{ default: T }>(() => {});
-            }
-          }
-
-          throw secondError;
+        if (attempt < LAZY_RETRY_ATTEMPTS) {
+          await clearOutdatedBrowserCaches();
+          const backoffMs = attempt === 0 ? 250 : 650;
+          await new Promise((resolve) => setTimeout(resolve, backoffMs));
         }
       }
-    });
+    }
+
+    // Never leave ActiveLazyComponent pointing to a cached rejected React.lazy promise
+    ActiveLazyComponent = buildLazyInstance();
+
+    if (isChunkLoadError(lastError)) {
+      const reloading = tryTriggerOneTimeChunkReload(chunkName);
+      if (reloading) {
+        // Hold Suspense fallback briefly while browser navigates to cache-busted URL
+        return await new Promise<{ default: T }>(() => {});
+      }
+    }
+
+    throw lastError;
+  };
+
+  const buildLazyInstance = (): React.LazyExoticComponent<T> => lazy(() => attemptImportWithRetries());
 
   ActiveLazyComponent = buildLazyInstance();
 
   const RetryableLazyWrapper: React.FC<React.ComponentProps<T>> = (props) => {
+    // Always read the current non-poisoned lazy reference on render
     const CurrentLazy = ActiveLazyComponent;
     return React.createElement(CurrentLazy, props);
   };

@@ -1,60 +1,64 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  Ban,
-  ExternalLink,
-  Eye,
-  Film,
-  Grid,
-  Lock,
-  MessageCircle,
-  Pin,
-  Sparkles,
-  UserCheck,
-  UserPlus,
-  X
-} from 'lucide-react';
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  QueryDocumentSnapshot,
-  startAfter,
-  where,
-  DocumentData
-} from 'firebase/firestore';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Ban, ExternalLink, Lock, X } from 'lucide-react';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import {
   db,
   fetchUserProfileCached,
   isFirestoreQuotaError,
   notifyQuotaExceeded
 } from '../firebase';
-import { useAuth } from '../context/AuthContext';
+import { getLocalDateKey, useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import { useLanguage } from '../context/LanguageContext';
+import { useSimpleMode } from '../context/SimpleModeContext';
 import { useProfileSheet } from '../context/ProfileSheetContext';
 import { Post, UserProfile } from '../types';
-import { Avatar } from './Avatar';
-import { StyledName } from './StyledName';
-import { resolveProfileProgression } from '../config/progressionConfig';
+import { canVisitorViewProgression, resolveProfileProgression } from '../config/progressionConfig';
+import { getAfricanCountryMeta } from '../utils/africanCultureConfig';
 import {
-  fetchPinnedPostsByIds,
-  getEffectivePinnedPostIds
+  pinPostForOwner,
+  reorderPinnedPostsForOwner,
+  unpinPostForOwner
 } from '../services/pinnedPostsService';
-import {
-  canShowPostViewCount,
-  formatViewCount,
-  getPostViewCount,
-  recordQualifiedProfileView
-} from '../services/viewCountService';
+import { recordQualifiedProfileView } from '../services/viewCountService';
 import { EmptyState, ErrorState, Skeleton, SkeletonCircle } from './ui/FeedbackStates';
 import { emitAppToast } from './ui';
 import { toggleFollowUser } from '../services/notificationService';
-import { deriveVideoPosterUrl, resolveMediaUrl } from '../utils/mediaUrl';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { useBackCloseLayer } from '../utils/scrollAndBack';
+import {
+  ProfileCompactHeader,
+  ProfileHomeMenu,
+  ProfileSectionErrorBoundary,
+  type ProfileSectionId
+} from './ProfileCompactHeader';
+import { ProfileSectionSkeleton } from './ProfileSectionScreens';
+import { getProfileCacheEntry } from '../services/profileSectionCache';
 
-const POSTS_PAGE_SIZE = 12;
+const LazyProfilePostsSection = lazyWithRetry(
+  () => import('./ProfileSectionScreens').then((m) => ({ default: m.ProfilePostsSection })),
+  'sheet-profile-posts'
+);
+const LazyProfileAchievementsSection = lazyWithRetry(
+  () => import('./ProfileSectionScreens').then((m) => ({ default: m.ProfileAchievementsSection })),
+  'sheet-profile-achievements'
+);
+const LazyProfileChallengesSection = lazyWithRetry(
+  () => import('./ProfileSectionScreens').then((m) => ({ default: m.ProfileChallengesSection })),
+  'sheet-profile-challenges'
+);
+const LazyProfileInsightsSection = lazyWithRetry(
+  () => import('./ProfileSectionScreens').then((m) => ({ default: m.ProfileInsightsSection })),
+  'sheet-profile-insights'
+);
+const LazyProfileSavedSection = lazyWithRetry(
+  () => import('./ProfileSectionScreens').then((m) => ({ default: m.ProfileSavedSection })),
+  'sheet-profile-saved'
+);
+const LazyProfileAboutSection = lazyWithRetry(
+  () => import('./ProfileSectionScreens').then((m) => ({ default: m.ProfileAboutSection })),
+  'sheet-profile-about'
+);
 
 interface ProfileSheetProps {
   onOpenFullProfile: (uid: string) => void;
@@ -70,25 +74,23 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
   onOpenVideoInReels
 }) => {
   const { currentUser, userProfile, updateUserProfile } = useAuth();
+  const { appearanceTheme } = useTheme();
+  const { language } = useLanguage();
+  const { isSimpleMode } = useSimpleMode();
   const { stack, closeTopProfile, closeAllProfiles } = useProfileSheet();
 
   const currentTarget = stack.length > 0 ? stack[stack.length - 1] : null;
   const isOpen = Boolean(currentTarget);
+  const langCode: 'en' | 'sw' = language === 'sw' ? 'sw' : 'en';
+  const isSw = langCode === 'sw';
 
   const [resolvedUid, setResolvedUid] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState<{ message: string; isQuota: boolean } | null>(null);
-
-  const [pinnedPosts, setPinnedPosts] = useState<Post[]>([]);
-  const [pinnedLoading, setPinnedLoading] = useState(false);
-
-  const [posts, setPosts] = useState<Post[]>([]);
-  const [postsLoading, setPostsLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [hasMore, setHasMore] = useState(false);
-  const [postsError, setPostsError] = useState<{ message: string; isQuota: boolean } | null>(null);
-  const lastPostDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [loadedPosts, setLoadedPosts] = useState<Post[]>([]);
+  const [selectedBadgeId, setSelectedBadgeId] = useState<string | null>(null);
+  const [sheetSection, setSheetSection] = useState<ProfileSectionId | null>(null);
 
   const [followBusy, setFollowBusy] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
@@ -125,33 +127,40 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
     return false;
   }, [isOwnProfile, profile, isFollowing]);
 
-  // Lock body scroll subtly while sheet is open without losing underlying scroll position
+  // Remember nothing about which section was open when leaving/switching targets
   useEffect(() => {
-    if (!isOpen) return;
+    setSheetSection(null);
+    setSelectedBadgeId(null);
     setDragOffsetY(0);
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTop = 0;
+    }
   }, [isOpen, currentTarget?.uid, currentTarget?.username]);
 
-  // Resolve target profile (uses fetchUserProfileCached -> 1 read max, or username lookup -> 1 doc read)
+  // Scroll to top cleanly when opening a section inside the sheet
+  useEffect(() => {
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTop = 0;
+    }
+  }, [sheetSection]);
+
+  // Hardware Back / Browser Back / Swipe Back steps 1 level up from section -> ProfileSheet Home
+  useBackCloseLayer('profile-sheet-section', isOpen && sheetSection !== null, () => {
+    setSheetSection(null);
+  });
+
+  // Resolve target profile (uses fetchUserProfileCached -> 1 read max, or 0 reads for own profile)
   useEffect(() => {
     if (!currentTarget) {
       setResolvedUid(null);
       setProfile(null);
-      setPinnedPosts([]);
-      setPosts([]);
-      setHasMore(false);
+      setLoadedPosts([]);
       setProfileError(null);
-      setPostsError(null);
-      lastPostDocRef.current = null;
       return;
     }
 
     let cancelled = false;
     setProfileError(null);
-    setPostsError(null);
-    setPinnedPosts([]);
-    setPosts([]);
-    setHasMore(false);
-    lastPostDocRef.current = null;
 
     if (currentTarget.initialProfile) {
       setProfile({
@@ -167,7 +176,6 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
       try {
         let uid = currentTarget.uid?.trim() || '';
 
-        // Resolve @username -> uid via /usernames/{lower} (1 cheap getDoc)
         if (!uid && currentTarget.username) {
           const lower = currentTarget.username.trim().replace(/^@+/, '').toLowerCase();
           if (lower) {
@@ -175,7 +183,6 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
             if (unameSnap.exists()) {
               uid = String(unameSnap.data()?.uid || '').trim();
             } else {
-              // Fallback query by usernameLower (limit 1)
               const q = query(
                 collection(db, 'users'),
                 where('usernameLower', '==', lower),
@@ -198,9 +205,12 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
           return;
         }
 
-        if (!cancelled) setResolvedUid(uid);
+        if (!cancelled) {
+          setResolvedUid(uid);
+          const cachedPosts = getProfileCacheEntry(uid)?.posts;
+          setLoadedPosts(cachedPosts || []);
+        }
 
-        // If viewing own profile, use in-memory userProfile with 0 reads
         if (currentUser?.uid && uid === currentUser.uid && userProfile) {
           if (!cancelled) {
             setProfile(userProfile);
@@ -246,142 +256,35 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
     recordQualifiedProfileView(resolvedUid, currentUser.uid);
   }, [isOpen, resolvedUid, profile, currentUser?.uid, isMutuallyBlocked]);
 
-  // Fetch pinned posts (1 query) + first 12 posts (1 paginated getDocs query, NO onSnapshot)
-  useEffect(() => {
-    if (!isOpen || !resolvedUid || !profile) return;
-    if (isMutuallyBlocked || isPrivateRestricted) {
-      setPinnedPosts([]);
-      setPosts([]);
-      setHasMore(false);
-      return;
+  // Helper that cleanly unwinds an open section back layer before popping/closing the sheet stack
+  const runAfterUnwindingSection = (action: () => void) => {
+    if (sheetSection !== null) {
+      setSheetSection(null);
+      window.setTimeout(action, 20);
+    } else {
+      action();
     }
+  };
 
-    let cancelled = false;
+  const handleCloseSheet = () => {
+    runAfterUnwindingSection(() => closeTopProfile());
+  };
 
-    const loadPinned = async () => {
-      const pinnedIds = getEffectivePinnedPostIds(profile);
-      if (pinnedIds.length === 0) {
-        setPinnedPosts([]);
-        return;
-      }
-      setPinnedLoading(true);
-      try {
-        const fetchedPinned = await fetchPinnedPostsByIds(pinnedIds);
-        if (!cancelled) setPinnedPosts(fetchedPinned);
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) notifyQuotaExceeded(err);
-      } finally {
-        if (!cancelled) setPinnedLoading(false);
-      }
-    };
+  const handleOpenFullClick = () => {
+    if (!resolvedUid) return;
+    runAfterUnwindingSection(() => {
+      closeAllProfiles();
+      onOpenFullProfile(resolvedUid);
+    });
+  };
 
-    const loadFirstPostsPage = async () => {
-      setPostsLoading(true);
-      setPostsError(null);
-      lastPostDocRef.current = null;
-      try {
-        let snap;
-        try {
-          snap = await getDocs(
-            query(
-              collection(db, 'posts'),
-              where('authorId', '==', resolvedUid),
-              orderBy('createdAt', 'desc'),
-              limit(POSTS_PAGE_SIZE)
-            )
-          );
-        } catch (indexErr: any) {
-          // Graceful fallback if composite index (authorId + createdAt) is building
-          if (
-            indexErr?.code === 'failed-precondition' ||
-            String(indexErr?.message || '').toLowerCase().includes('index')
-          ) {
-            snap = await getDocs(
-              query(
-                collection(db, 'posts'),
-                where('authorId', '==', resolvedUid),
-                limit(POSTS_PAGE_SIZE)
-              )
-            );
-          } else {
-            throw indexErr;
-          }
-        }
-
-        if (cancelled) return;
-        const rows = snap.docs
-          .map((d) => ({ ...(d.data() as Post), id: d.id }))
-          .filter(
-            (p) =>
-              p.isHidden !== true &&
-              p.moderationStatus !== 'auto_hidden' &&
-              p.moderationStatus !== 'hidden_by_staff'
-          )
-          .sort(
-            (a, b) =>
-              new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-          );
-
-        setPosts(rows);
-        lastPostDocRef.current = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-        setHasMore(snap.docs.length === POSTS_PAGE_SIZE);
-      } catch (err) {
-        const isQuota = isFirestoreQuotaError(err);
-        if (isQuota) notifyQuotaExceeded(err);
-        if (!cancelled) {
-          setPostsError({
-            message: isQuota
-              ? 'Firestore daily quota reached while loading posts.'
-              : 'Could not load posts right now.',
-            isQuota
-          });
-        }
-      } finally {
-        if (!cancelled) setPostsLoading(false);
-      }
-    };
-
-    void Promise.all([loadPinned(), loadFirstPostsPage()]);
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, resolvedUid, profile, isMutuallyBlocked, isPrivateRestricted, retryToken]);
-
-  const handleLoadMorePosts = useCallback(async () => {
-    if (!resolvedUid || loadingMore || !hasMore || !lastPostDocRef.current) return;
-    setLoadingMore(true);
-    try {
-      const snap = await getDocs(
-        query(
-          collection(db, 'posts'),
-          where('authorId', '==', resolvedUid),
-          orderBy('createdAt', 'desc'),
-          startAfter(lastPostDocRef.current),
-          limit(POSTS_PAGE_SIZE)
-        )
-      );
-      const nextRows = snap.docs
-        .map((d) => ({ ...(d.data() as Post), id: d.id }))
-        .filter(
-          (p) =>
-            p.isHidden !== true &&
-            p.moderationStatus !== 'auto_hidden' &&
-            p.moderationStatus !== 'hidden_by_staff'
-        );
-      setPosts((prev) => {
-        const seen = new Set(prev.map((p) => p.id));
-        return [...prev, ...nextRows.filter((p) => !seen.has(p.id))];
-      });
-      lastPostDocRef.current = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-      setHasMore(snap.docs.length === POSTS_PAGE_SIZE);
-    } catch (err) {
-      const isQuota = isFirestoreQuotaError(err);
-      if (isQuota) notifyQuotaExceeded(err);
-      setHasMore(false);
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [resolvedUid, loadingMore, hasMore]);
+  const handleMessageClick = () => {
+    if (!resolvedUid) return;
+    runAfterUnwindingSection(() => {
+      closeAllProfiles();
+      onMessageUser(resolvedUid);
+    });
+  };
 
   const handleToggleFollow = async () => {
     if (!resolvedUid || !currentUser?.uid || isOwnProfile || followBusy) return;
@@ -407,36 +310,43 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
     }
   };
 
-  const handleMessageClick = () => {
-    if (!resolvedUid) return;
-    closeAllProfiles();
-    onMessageUser(resolvedUid);
-  };
+  const handleSelectPostById = (postId: string) => {
+    const cacheEntry = resolvedUid ? getProfileCacheEntry(resolvedUid) : undefined;
+    const allKnownPosts = [
+      ...(cacheEntry?.pinnedPosts || []),
+      ...(cacheEntry?.posts || []),
+      ...(cacheEntry?.savedPosts || []),
+      ...(cacheEntry?.taggedPosts || []),
+      ...loadedPosts
+    ];
+    const post = allKnownPosts.find((p) => p.id === postId);
+    if (!post) {
+      handleOpenFullClick();
+      return;
+    }
 
-  const handleOpenFullClick = () => {
-    if (!resolvedUid) return;
-    closeAllProfiles();
-    onOpenFullProfile(resolvedUid);
-  };
-
-  const handleSelectPostTile = (post: Post) => {
     const isVideo = Boolean(post.videoUrl || post.hasVideoChunks || post.mediaType === 'video');
     if (isVideo && onOpenVideoInReels) {
-      const queue = [...pinnedPosts, ...posts].filter((p) =>
+      const queue = allKnownPosts.filter((p) =>
         Boolean(p.videoUrl || p.hasVideoChunks || p.mediaType === 'video')
       );
       const uniqueQueue = Array.from(new Map(queue.map((p) => [p.id, p])).values());
-      closeAllProfiles();
-      onOpenVideoInReels(post, uniqueQueue.length > 0 ? uniqueQueue : [post]);
+      runAfterUnwindingSection(() => {
+        closeAllProfiles();
+        onOpenVideoInReels(post, uniqueQueue.length > 0 ? uniqueQueue : [post]);
+      });
       return;
     }
+
     if (onOpenPost) {
-      closeAllProfiles();
-      onOpenPost(post);
-    } else if (resolvedUid) {
-      closeAllProfiles();
-      onOpenFullProfile(resolvedUid);
+      runAfterUnwindingSection(() => {
+        closeAllProfiles();
+        onOpenPost(post);
+      });
+      return;
     }
+
+    handleOpenFullClick();
   };
 
   // Swipe-down touch handlers for mobile sheet
@@ -461,7 +371,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
     dragStartYRef.current = null;
     if (dragOffsetY >= 90 || velocity > 0.55) {
       setDragOffsetY(0);
-      closeTopProfile();
+      handleCloseSheet();
     } else {
       setDragOffsetY(0);
     }
@@ -481,9 +391,198 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
     : currentTarget?.username
     ? `@${currentTarget.username.replace(/^@/, '')}`
     : '';
-  const progression = profile ? resolveProfileProgression(profile, posts.length, 0, 0) : null;
-  const pinnedIdSet = new Set(pinnedPosts.map((p) => p.id));
-  const nonPinnedPosts = posts.filter((p) => !pinnedIdSet.has(p.id));
+  const displayedBio = (profile?.bio || '').trim();
+  const effectivePostsCount =
+    loadedPosts.length > 0
+      ? loadedPosts.length
+      : typeof (profile as any)?.postsCount === 'number'
+      ? (profile as any).postsCount
+      : 0;
+  const followersCount = Array.isArray((profile as any)?.followerIds)
+    ? (profile as any).followerIds.length
+    : typeof (profile as any)?.followersCount === 'number'
+    ? (profile as any).followersCount
+    : 0;
+  const followingCount = Array.isArray(profile?.followingIds) ? profile.followingIds.length : 0;
+
+  const progression = resolveProfileProgression(profile, effectivePostsCount, 0, 0);
+  const canShowProgression = isOwnProfile
+    ? true
+    : canVisitorViewProgression({
+        viewerUid: currentUser?.uid,
+        viewerFollowingIds: myFollowingIds,
+        targetProfile: profile
+      }).allowed;
+  const checkedInToday = profile?.lastDailyRewardDate === getLocalDateKey();
+  const countryMeta = getAfricanCountryMeta(profile?.countryCode);
+  const cacheEntry = resolvedUid ? getProfileCacheEntry(resolvedUid) : undefined;
+  const postsMenuCount =
+    loadedPosts.length > 0 || cacheEntry?.postsLoaded
+      ? loadedPosts.length
+      : typeof (profile as any)?.postsCount === 'number'
+      ? (profile as any).postsCount
+      : null;
+
+  const getSectionTitle = (sec: ProfileSectionId): string => {
+    switch (sec) {
+      case 'posts':
+        return isSw ? 'Machapisho' : 'Posts';
+      case 'achievements':
+        return isSw ? 'Mafanikio' : 'Achievements';
+      case 'challenges':
+        return isSw ? 'Mashindano' : 'Challenges';
+      case 'insights':
+        return isSw ? 'Takwimu' : 'Insights';
+      case 'saved':
+        return isSw ? 'Zilizohifadhiwa' : 'Saved';
+      case 'about':
+        return isSw ? 'Kuhusu' : 'About';
+      default:
+        return displayedUsername || displayedName;
+    }
+  };
+
+  const handleSelectMenuSection = (section: ProfileSectionId) => {
+    if (section === 'settings' || section === 'admin_tools') {
+      handleOpenFullClick();
+      return;
+    }
+    setSheetSection(section);
+  };
+
+  const renderSheetSectionContent = () => {
+    if (!resolvedUid || !sheetSection) return null;
+    switch (sheetSection) {
+      case 'posts':
+        return (
+          <LazyProfilePostsSection
+            targetUid={resolvedUid}
+            activeProfile={profile}
+            currentUserId={currentUser?.uid}
+            isOwnProfile={isOwnProfile}
+            isPrivateRestricted={isPrivateRestricted}
+            language={langCode}
+            onUpdateProfile={updateUserProfile}
+            onSelectPostId={handleSelectPostById}
+            onTogglePinPost={async (postId) => {
+              if (!isOwnProfile || !currentUser?.uid) return;
+              const currentPinned = profile?.pinnedPostIds || [];
+              if (currentPinned.includes(postId)) {
+                const res = await unpinPostForOwner(currentUser.uid, postId, currentPinned);
+                await updateUserProfile({
+                  pinnedPostIds: res.pinnedPostIds,
+                  pinnedPostId: res.pinnedPostIds[0] || ''
+                });
+              } else {
+                const res = await pinPostForOwner(currentUser.uid, postId, currentPinned);
+                if (!res.ok && res.message) {
+                  emitAppToast(res.message, 'error');
+                  return;
+                }
+                await updateUserProfile({
+                  pinnedPostIds: res.pinnedPostIds,
+                  pinnedPostId: res.pinnedPostIds[0] || ''
+                });
+              }
+            }}
+            onReorderPinnedPosts={async (orderedIds) => {
+              if (!isOwnProfile || !currentUser?.uid) return;
+              const clean = await reorderPinnedPostsForOwner(currentUser.uid, orderedIds);
+              await updateUserProfile({
+                pinnedPostIds: clean,
+                pinnedPostId: clean[0] || ''
+              });
+            }}
+            onPostsLoaded={(rows) => setLoadedPosts(rows)}
+          />
+        );
+
+      case 'achievements':
+        return (
+          <LazyProfileAchievementsSection
+            profile={profile}
+            progression={progression}
+            isOwnProfile={isOwnProfile}
+            isSimpleMode={isSimpleMode}
+            checkedInToday={checkedInToday}
+            totalPosts={effectivePostsCount}
+            language={langCode}
+            selectedBadgeId={selectedBadgeId}
+            onSelectBadge={setSelectedBadgeId}
+            onToggleHighlightBadge={async (badgeId) => {
+              if (!isOwnProfile) return;
+              const cur = Array.isArray(userProfile?.highlightedBadges)
+                ? userProfile.highlightedBadges
+                : [];
+              const next = cur.includes(badgeId)
+                ? cur.filter((id) => id !== badgeId)
+                : cur.length >= 3
+                ? [...cur.slice(1), badgeId]
+                : [...cur, badgeId];
+              await updateUserProfile({ highlightedBadges: next });
+            }}
+            onSelectHighlightedBadgeId={async (badgeId) => {
+              if (!isOwnProfile) return;
+              await updateUserProfile({ highlightedBadgeId: badgeId });
+            }}
+            onOpenCheckIn={handleOpenFullClick}
+            onGoToChallenges={() => setSheetSection('challenges')}
+          />
+        );
+
+      case 'challenges':
+        return (
+          <LazyProfileChallengesSection
+            progression={progression}
+            userPosts={loadedPosts}
+            weeklyWinnerChallengeTitle={profile?.weeklyWinnerChallengeTitle}
+            weeklyWinnerHashtag={profile?.weeklyWinnerHashtag}
+            isOwnProfile={isOwnProfile}
+            language={langCode}
+          />
+        );
+
+      case 'insights':
+        return currentUser?.uid ? (
+          <LazyProfileInsightsSection
+            ownerUid={currentUser.uid}
+            ownerPosts={loadedPosts}
+            language={langCode}
+            onSelectPost={handleSelectPostById}
+            onOpenFullAnalytics={handleOpenFullClick}
+          />
+        ) : null;
+
+      case 'saved':
+        return (
+          <LazyProfileSavedSection
+            uid={resolvedUid}
+            savedPostIds={userProfile?.savedPostIds || []}
+            language={langCode}
+            onSelectPostId={handleSelectPostById}
+          />
+        );
+
+      case 'about':
+        return (
+          <LazyProfileAboutSection
+            profile={profile}
+            displayedName={displayedName}
+            displayedUsername={displayedUsername}
+            displayedBio={displayedBio}
+            countryLabel={countryMeta.nameEn}
+            countryFlag={countryMeta.flag}
+            language={langCode}
+            isOwnProfile={isOwnProfile}
+            onEditProfile={handleOpenFullClick}
+            onOpenPrivacy={handleOpenFullClick}
+          />
+        );
+
+      default:
+        return null;
+    }
+  };
 
   return (
     <div
@@ -494,7 +593,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
     >
       {/* Backdrop */}
       <div
-        onClick={closeTopProfile}
+        onClick={handleCloseSheet}
         aria-hidden="true"
         className={`fixed inset-0 transition-opacity duration-200 ${
           isLiteMode ? 'bg-black/65' : 'bg-black/50 backdrop-blur-[2px]'
@@ -521,20 +620,29 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
         </div>
 
         {/* Top bar */}
-        <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-[var(--border-hairline)] shrink-0">
+        <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-[var(--border-hairline)] shrink-0">
           <div className="flex items-center gap-1.5 min-w-0">
-            {stack.length > 1 && (
+            {sheetSection !== null ? (
               <button
                 type="button"
-                onClick={closeTopProfile}
+                onClick={() => setSheetSection(null)}
+                aria-label={isSw ? 'Rudi kwenye wasifu' : 'Back to profile menu'}
+                className="w-11 h-11 rounded-full flex items-center justify-center hover:bg-[var(--bg-subtle)] text-[var(--text-primary)] shrink-0 cursor-pointer"
+              >
+                <ArrowLeft size={20} />
+              </button>
+            ) : stack.length > 1 ? (
+              <button
+                type="button"
+                onClick={handleCloseSheet}
                 aria-label="Back to previous profile"
                 className="w-11 h-11 rounded-full flex items-center justify-center hover:bg-[var(--bg-subtle)] text-[var(--text-primary)] shrink-0 cursor-pointer"
               >
                 <ArrowLeft size={20} />
               </button>
-            )}
+            ) : null}
             <span className="text-sm font-extrabold text-[var(--text-primary)] truncate">
-              {displayedUsername || displayedName}
+              {sheetSection !== null ? getSectionTitle(sheetSection) : displayedUsername || displayedName}
             </span>
           </div>
 
@@ -545,13 +653,13 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
                 onClick={handleOpenFullClick}
                 className="min-h-[44px] px-3 rounded-xl text-xs font-extrabold text-[var(--accent-primary,#2563EB)] hover:bg-[var(--bg-subtle)] inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <span>Open full profile</span>
+                <span>{isSw ? 'Fungua wasifu' : 'Open full profile'}</span>
                 <ExternalLink size={14} />
               </button>
             )}
             <button
               type="button"
-              onClick={closeTopProfile}
+              onClick={handleCloseSheet}
               aria-label="Close profile sheet"
               className="w-11 h-11 rounded-full flex items-center justify-center hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             >
@@ -563,23 +671,21 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
         {/* Scrollable Sheet Body */}
         <div
           ref={scrollBodyRef}
-          className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 space-y-5"
+          className="flex-1 overflow-y-auto overscroll-contain px-4 py-3 space-y-3"
         >
-          {/* Loading Skeleton */}
           {profileLoading && !profile ? (
-            <div className="space-y-5" role="status" aria-busy="true" aria-label="Loading profile">
+            <div className="space-y-4" role="status" aria-busy="true" aria-label="Loading profile">
               <div className="flex items-center gap-3.5">
-                <SkeletonCircle size={68} />
+                <SkeletonCircle size={60} />
                 <div className="flex-1 space-y-2">
                   <Skeleton className="h-5 w-40" />
                   <Skeleton className="h-3.5 w-28" />
-                  <Skeleton className="h-3 w-20" />
                 </div>
               </div>
               <Skeleton className="h-10 w-full rounded-xl" />
-              <div className="grid grid-cols-3 gap-2">
-                {Array.from({ length: 6 }).map((_, i) => (
-                  <Skeleton key={i} className="aspect-square w-full rounded-xl" />
+              <div className="grid grid-cols-2 gap-2">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <Skeleton key={i} className="h-14 w-full rounded-2xl" />
                 ))}
               </div>
             </div>
@@ -597,279 +703,85 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
               title="Profile unavailable"
               message="You cannot view this profile because one of you has blocked the other."
               actionLabel="Close"
-              onAction={closeTopProfile}
+              onAction={handleCloseSheet}
             />
+          ) : sheetSection !== null ? (
+            <div className="wavelink-profile-slide-screen pb-4">
+              <ProfileSectionErrorBoundary
+                sectionKey={`${resolvedUid}-${sheetSection}`}
+                language={langCode}
+                onBack={() => setSheetSection(null)}
+              >
+                <Suspense
+                  fallback={
+                    <ProfileSectionSkeleton
+                      grid={sheetSection === 'posts' || sheetSection === 'saved'}
+                    />
+                  }
+                >
+                  {renderSheetSectionContent()}
+                </Suspense>
+              </ProfileSectionErrorBoundary>
+            </div>
           ) : (
             <>
-              {/* Profile Header: Avatar + presence dot + StyledName + Level + Bio */}
-              <div className="space-y-3">
-                <div className="flex items-start gap-3.5">
-                  <Avatar
-                    uid={resolvedUid || undefined}
-                    src={profile?.photoURL || currentTarget?.initialProfile?.photoURL}
-                    alt={displayedName}
-                    size="xl"
-                    showStatus={true}
-                    targetProfile={profile}
-                  />
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <StyledName
-                      userId={resolvedUid || undefined}
-                      name={displayedName}
-                      profile={profile}
-                      size="lg"
-                    />
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {displayedUsername && (
-                        <span className="text-xs font-semibold text-[var(--text-secondary)] truncate">
-                          {displayedUsername}
-                        </span>
-                      )}
-                      {progression && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-hairline)]">
-                          <Sparkles size={11} className="text-amber-500" />
-                          <span>Lv. {progression.levelInfo.level}</span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
+              <ProfileCompactHeader
+                profile={profile}
+                targetUid={resolvedUid || ''}
+                isOwnProfile={isOwnProfile}
+                isProUser={Boolean(profile?.isPro)}
+                isVerifiedUser={Boolean((profile as any)?.isVerified || (profile as any)?.verifiedBadge)}
+                activeTheme={appearanceTheme}
+                language={langCode}
+                postsCount={effectivePostsCount}
+                followersCount={followersCount}
+                followingCount={followingCount}
+                levelInfo={progression.levelInfo}
+                streak={progression.streak}
+                canShowProgression={canShowProgression}
+                highlightedBadgeIds={progression.displayedHighlightedBadges}
+                hasActiveSpark={false}
+                isFollowing={isFollowing}
+                followBusy={followBusy}
+                onToggleFollow={handleToggleFollow}
+                onEditProfile={handleOpenFullClick}
+                onMessage={handleMessageClick}
+                onOpenAchievements={(badgeId) => {
+                  setSelectedBadgeId(badgeId || null);
+                  setSheetSection('achievements');
+                }}
+                onOpenPosts={() => setSheetSection('posts')}
+                compactForSheet={true}
+              />
 
-                {profile?.bio && (
-                  <p className="text-sm text-[var(--text-primary)] leading-relaxed break-words">
-                    {profile.bio}
-                  </p>
-                )}
-
-                {/* Action buttons (>= 44px tap targets) */}
-                {!isOwnProfile && resolvedUid ? (
-                  <div className="grid grid-cols-2 gap-2.5 pt-1">
-                    <button
-                      type="button"
-                      disabled={followBusy}
-                      onClick={handleToggleFollow}
-                      className={`min-h-[44px] px-4 rounded-xl text-sm font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer ${
-                        isFollowing
-                          ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-hairline)] hover:opacity-90'
-                          : 'bg-[var(--accent-primary,#2563EB)] text-white hover:opacity-95'
-                      }`}
-                    >
-                      {isFollowing ? <UserCheck size={16} /> : <UserPlus size={16} />}
-                      <span>{isFollowing ? 'Following' : 'Follow'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleMessageClick}
-                      className="min-h-[44px] px-4 rounded-xl text-sm font-extrabold bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-hairline)] hover:opacity-90 inline-flex items-center justify-center gap-2 transition cursor-pointer"
-                    >
-                      <MessageCircle size={16} />
-                      <span>Message</span>
-                    </button>
-                  </div>
-                ) : isOwnProfile && resolvedUid ? (
-                  <button
-                    type="button"
-                    onClick={handleOpenFullClick}
-                    className="w-full min-h-[44px] px-4 rounded-xl text-sm font-extrabold bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-hairline)] hover:opacity-90 inline-flex items-center justify-center gap-2 transition cursor-pointer"
-                  >
-                    <ExternalLink size={15} />
-                    <span>Open full profile &amp; Insights</span>
-                  </button>
-                ) : null}
-              </div>
-
-              {/* Private Account Gate */}
               {isPrivateRestricted ? (
                 <EmptyState
                   compact
                   icon={<Lock size={22} />}
-                  title="This account is private"
-                  message="Follow to see posts"
-                  actionLabel={isFollowing ? undefined : 'Follow'}
+                  title={isSw ? 'Akaunti hii ni ya faragha' : 'This account is private'}
+                  message={isSw ? 'Fuata ili kuona machapisho' : 'Follow to see posts'}
+                  actionLabel={isFollowing ? undefined : isSw ? 'Fuata' : 'Follow'}
                   onAction={isFollowing ? undefined : handleToggleFollow}
                 />
               ) : (
-                <>
-                  {/* Pinned Row */}
-                  {(pinnedLoading || pinnedPosts.length > 0 || isOwnProfile) && (
-                    <section className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-secondary)] inline-flex items-center gap-1.5">
-                          <Pin size={12} className="text-amber-500" />
-                          <span>Pinned</span>
-                        </h3>
-                        {pinnedPosts.length > 0 && (
-                          <span className="text-[11px] font-bold text-[var(--text-secondary)]">
-                            {pinnedPosts.length}/3
-                          </span>
-                        )}
-                      </div>
-
-                      {pinnedLoading ? (
-                        <div className="grid grid-cols-3 gap-2">
-                          {Array.from({ length: 3 }).map((_, idx) => (
-                            <Skeleton key={idx} className="aspect-square rounded-xl" />
-                          ))}
-                        </div>
-                      ) : pinnedPosts.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-3 text-xs font-medium text-[var(--text-secondary)]">
-                          Nothing pinned yet
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-3 gap-2">
-                          {pinnedPosts.map((post) => (
-                            <SheetPostTile
-                              key={`pin-${post.id}`}
-                              post={post}
-                              isPinned={true}
-                              showViews={canShowPostViewCount({
-                                post,
-                                viewerUid: currentUser?.uid,
-                                authorProfile: profile
-                              })}
-                              onSelect={() => handleSelectPostTile(post)}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </section>
-                  )}
-
-                  {/* Posts Grid (12 at a time, Load more) */}
-                  <section className="space-y-2.5 pb-4">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-secondary)] inline-flex items-center gap-1.5">
-                        <Grid size={12} />
-                        <span>Posts</span>
-                      </h3>
-                    </div>
-
-                    {postsLoading ? (
-                      <div className="grid grid-cols-3 gap-2" role="status" aria-busy="true">
-                        {Array.from({ length: 9 }).map((_, i) => (
-                          <Skeleton key={i} className="aspect-square rounded-xl" />
-                        ))}
-                      </div>
-                    ) : postsError ? (
-                      <ErrorState
-                        compact
-                        isQuotaExceeded={postsError.isQuota}
-                        message={postsError.message}
-                        onRetry={() => setRetryToken((t) => t + 1)}
-                      />
-                    ) : nonPinnedPosts.length === 0 && pinnedPosts.length === 0 ? (
-                      <EmptyState
-                        compact
-                        icon={<Grid size={20} />}
-                        title="No posts yet"
-                        message={
-                          isOwnProfile
-                            ? 'Share your first post to see it appear here.'
-                            : 'This member has not shared any posts yet.'
-                        }
-                      />
-                    ) : (
-                      <>
-                        <div className="grid grid-cols-3 gap-2">
-                          {nonPinnedPosts.map((post) => (
-                            <SheetPostTile
-                              key={post.id}
-                              post={post}
-                              isPinned={false}
-                              showViews={canShowPostViewCount({
-                                post,
-                                viewerUid: currentUser?.uid,
-                                authorProfile: profile
-                              })}
-                              onSelect={() => handleSelectPostTile(post)}
-                            />
-                          ))}
-                        </div>
-
-                        {hasMore && (
-                          <button
-                            type="button"
-                            disabled={loadingMore}
-                            onClick={handleLoadMorePosts}
-                            className="w-full min-h-[44px] mt-2 rounded-xl bg-[var(--bg-subtle)] hover:opacity-90 border border-[var(--border-hairline)] text-xs font-extrabold text-[var(--text-primary)] transition cursor-pointer"
-                          >
-                            {loadingMore ? 'Loading more…' : 'Load more'}
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </section>
-                </>
+                <ProfileHomeMenu
+                  isOwnProfile={isOwnProfile}
+                  isAdmin={false}
+                  canShowProgression={canShowProgression}
+                  language={langCode}
+                  postsCount={postsMenuCount}
+                  badgesCount={progression.earnedBadges.length}
+                  insightsViewsCount={null}
+                  savedCount={userProfile?.savedPostIds?.length || 0}
+                  challengeJoinedCount={progression.challengeStats.joined}
+                  activeSection={null}
+                  onSelectSection={handleSelectMenuSection}
+                />
               )}
             </>
           )}
         </div>
       </div>
     </div>
-  );
-};
-
-interface SheetPostTileProps {
-  post: Post;
-  isPinned: boolean;
-  showViews: boolean;
-  onSelect: () => void;
-}
-
-const SheetPostTile: React.FC<SheetPostTileProps> = ({ post, isPinned, showViews, onSelect }) => {
-  const isVideo = Boolean(post.videoUrl || post.hasVideoChunks || post.mediaType === 'video');
-  const posterUrl = isVideo
-    ? deriveVideoPosterUrl(post)
-    : resolveMediaUrl(post.imageUrls?.[0] || post.imageUrl || post.mediaUrl);
-  const viewCount = getPostViewCount(post);
-  const excerpt = (post.text || post.content || post.caption || '').trim();
-
-  return (
-    <button
-      type="button"
-      onClick={onSelect}
-      className="relative aspect-square w-full rounded-xl overflow-hidden bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-left group focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary,#2563EB)] cursor-pointer"
-    >
-      {posterUrl ? (
-        <img
-          src={posterUrl}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          className="w-full h-full object-cover"
-        />
-      ) : (
-        <div className="w-full h-full p-2 flex items-center justify-center bg-gradient-to-br from-blue-600 to-teal-600 text-white">
-          <p className="text-[11px] font-bold line-clamp-4 text-center leading-snug break-words">
-            {excerpt || 'Post'}
-          </p>
-        </div>
-      )}
-
-      {/* Top badges */}
-      <div className="absolute top-1.5 left-1.5 flex items-center gap-1 pointer-events-none">
-        {isPinned && (
-          <span
-            title="Pinned post"
-            className="w-5 h-5 rounded-full bg-amber-500 text-white flex items-center justify-center shadow-xs"
-          >
-            <Pin size={10} />
-          </span>
-        )}
-        {isVideo && (
-          <span className="w-5 h-5 rounded-full bg-black/60 text-white flex items-center justify-center">
-            <Film size={10} />
-          </span>
-        )}
-      </div>
-
-      {/* Bottom view count (owner or public video opt-in) */}
-      {showViews && (
-        <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-gradient-to-t from-black/75 via-black/35 to-transparent flex items-center gap-1 text-white pointer-events-none">
-          <Eye size={10} className="shrink-0" />
-          <span className="text-[10px] font-bold tabular-nums">{formatViewCount(viewCount)}</span>
-        </div>
-      )}
-    </button>
   );
 };

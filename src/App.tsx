@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
-import { lazyWithRetry } from './utils/lazyWithRetry';
+import { lazyWithRetry, clearChunkReloadGuardAfterSuccess } from './utils/lazyWithRetry';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
@@ -320,6 +320,21 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   const activeTabRef = useRef<ActiveTab>(activeTab);
   activeTabRef.current = activeTab;
 
+  const [tabRetryTokens, setTabRetryTokens] = useState<Record<string, number>>({});
+  const bumpTabRetryToken = useCallback((tabKey: string) => {
+    setTabRetryTokens((prev) => ({
+      ...prev,
+      [tabKey]: (prev[tabKey] || 0) + 1
+    }));
+  }, []);
+
+  useEffect(() => {
+    const timerId = window.setTimeout(() => {
+      clearChunkReloadGuardAfterSuccess();
+    }, 16_000);
+    return () => window.clearTimeout(timerId);
+  }, [activeTab]);
+
   // Single source of truth for the open conversation ID (URL `?chat=<conversationId>`).
   // Auto-restore from localStorage ONLY on initial startup if the app opened directly on the Chat tab with no explicit choice.
   const [activeChatId, setActiveChatId] = useState<string>(() => {
@@ -484,6 +499,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
   // Track which tab the user came from before opening Explore Reels, and preserve exact Reel position when viewing a creator profile
   const previousTabBeforeExploreRef = useRef<ActiveTab>('feed');
+  const lastReelTargetRef = useRef<{ postId: string; index: number } | null>(null);
   const [exploreReelsRestore, setExploreReelsRestore] = useState<{
     postId: string;
     index: number;
@@ -503,6 +519,17 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   const [isHelpOpen, setIsHelpOpen] = useState(false);
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && !window.history.state?.wavelinkTab) {
+      try {
+        window.history.replaceState(
+          { ...(window.history.state || {}), wavelinkTab: activeTabRef.current },
+          ''
+        );
+      } catch {
+        // ignore history error
+      }
+    }
+
     const handlePopState = (event: PopStateEvent) => {
       // 0. Open modals, bottom sheets, image lightboxes, and Profile Sheet close first on Back
       if (isProfileSheetActiveOrJustClosed() || hasActiveBackLayer()) {
@@ -552,15 +579,22 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       }
       // 2. Restore previous tab from history state without looping, preserving scroll position
       const stateTab = event.state?.wavelinkTab as ActiveTab | undefined;
-      if (stateTab && stateTab !== activeTabRef.current) {
+      const fallbackReturnTab =
+        !stateTab && activeTabRef.current === 'videos'
+          ? previousTabBeforeExploreRef.current && previousTabBeforeExploreRef.current !== 'videos'
+            ? previousTabBeforeExploreRef.current
+            : 'feed'
+          : stateTab;
+
+      if (fallbackReturnTab && fallbackReturnTab !== activeTabRef.current) {
         saveScrollPosition(`tab_${activeTabRef.current}`);
         setViewedProfileUserId(event.state?.viewedProfileUserId ?? null);
-        setActiveTabState(stateTab);
+        setActiveTabState(fallbackReturnTab);
         window.setTimeout(() => {
-          restoreScrollPosition(`tab_${stateTab}`);
+          restoreScrollPosition(`tab_${fallbackReturnTab}`);
         }, 20);
         try {
-          localStorage.setItem('wavelink_last_active_tab', stateTab);
+          localStorage.setItem('wavelink_last_active_tab', fallbackReturnTab);
         } catch {
           // ignore
         }
@@ -1028,7 +1062,12 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     if (tab !== activeTabRef.current) {
       try {
         window.history.pushState(
-          { ...(window.history.state || {}), wavelinkTab: tab, viewedProfileUserId: null },
+          {
+            ...(window.history.state || {}),
+            wavelinkTab: tab,
+            viewedProfileUserId: null,
+            wavelinkHasBack: true
+          },
           ''
         );
       } catch {
@@ -1066,10 +1105,14 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         : 'feed';
     setProfileOpenedFromReels(false);
     setExploreReelsRestore(null);
+    lastReelTargetRef.current = null;
     if (returnTab === 'feed') {
       markFeedVisitedNow();
     }
     setActiveTabState(returnTab);
+    window.setTimeout(() => {
+      restoreScrollPosition(`tab_${returnTab}`);
+    }, 20);
     try {
       localStorage.setItem('wavelink_last_active_tab', returnTab);
     } catch {
@@ -1078,8 +1121,11 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   }, [markFeedVisitedNow]);
 
   const handleOpenCreatorProfileFromReels = useCallback(
-    (uid: string, _postId: string, _index: number) => {
-      // Open Profile Sheet directly over Reels: video pauses & resumes at exact position on close
+    (uid: string, postId: string, index: number) => {
+      // Save exact reel coordinates before opening Profile Sheet (so closing sheet OR returning from full profile restores position)
+      if (postId) {
+        lastReelTargetRef.current = { postId, index };
+      }
       openProfileSheet({ uid });
     },
     []
@@ -2189,53 +2235,59 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           hasNewPosts={hasNewPosts}
         />
 
-        {/* Main Body View with subtle GPU fade/slide transition when switching tabs */}
+        {/* Main Body View (omit transform page-enter on Explore so fixed 100dvh Reels are never trapped) */}
         <main
           key={activeTab}
-          className={`wavelink-main-content wl-page-enter ${
-            activeTab === 'chat' ? 'wavelink-main-content--chat' : ''
-          } ${activeTab === 'videos' ? 'wavelink-main-content--explore' : ''}`}
+          className={`wavelink-main-content ${
+            activeTab === 'videos' ? 'wavelink-main-content--explore' : 'wl-page-enter'
+          } ${activeTab === 'chat' ? 'wavelink-main-content--chat' : ''}`}
         >
-          <ErrorBoundary key={`eb_${activeTab}`} activeTab={activeTab} resetKey={`${activeTab}_${activeChatId || ''}`}>
-            <Suspense
-              fallback={
-                <div className="max-w-4xl mx-auto px-4 py-6">
-                  {activeTab === 'videos' ? (
-                    <ExploreReelsSkeleton />
-                  ) : activeTab === 'chat' ? (
-                    <ChatInboxSkeletonList count={6} />
-                  ) : activeTab === 'settings' ? (
-                    <ProfileSkeleton />
-                  ) : activeTab === 'trending' ? (
-                    <ChallengesSkeleton />
-                  ) : activeTab === 'admin' ? (
-                    <AdminPanelSkeleton />
-                  ) : (
-                    <FeedSkeletonList count={3} />
-                  )}
-                </div>
-              }
+          {activeTab === 'feed' && (
+            <ErrorBoundary
+              key={`eb_feed_${tabRetryTokens.feed || 0}`}
+              compact
+              pageName="Home Feed"
+              activeTab={activeTab}
+              resetKey={`feed_${tabRetryTokens.feed || 0}`}
+              onReset={() => bumpTabRetryToken('feed')}
             >
-              {activeTab === 'feed' && (
-                <FeedView
-                  onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
-                  initialFilterTag={selectedHashtag}
-                  onClearFilterTag={() => setSelectedHashtag(null)}
-                  initialFocusPostId={focusedPostId}
-                  onClearFocusPostId={() => setFocusedPostId(null)}
-                  onOpenWelink={handleOpenWelink}
-                  onStartChat={handleStartChatWithUser}
-                  hasNewPosts={hasNewPosts}
-                  onLoadNewPosts={markFeedVisitedNow}
-                  hasUnreadNotifications={unreadNotificationIds.length > 0}
-                  unreadNotificationCount={unreadNotificationIds.length}
-                  joiningChallenge={joiningChallenge}
-                  onClearJoiningChallenge={() => setJoiningChallenge(null)}
-                  onJoinChallenge={(challenge) => setJoiningChallenge(challenge)}
-                />
-              )}
-              {activeTab === 'trending' && (
+              <FeedView
+                onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
+                initialFilterTag={selectedHashtag}
+                onClearFilterTag={() => setSelectedHashtag(null)}
+                initialFocusPostId={focusedPostId}
+                onClearFocusPostId={() => setFocusedPostId(null)}
+                onOpenWelink={handleOpenWelink}
+                onStartChat={handleStartChatWithUser}
+                hasNewPosts={hasNewPosts}
+                onLoadNewPosts={markFeedVisitedNow}
+                hasUnreadNotifications={unreadNotificationIds.length > 0}
+                unreadNotificationCount={unreadNotificationIds.length}
+                joiningChallenge={joiningChallenge}
+                onClearJoiningChallenge={() => setJoiningChallenge(null)}
+                onJoinChallenge={(challenge) => setJoiningChallenge(challenge)}
+              />
+            </ErrorBoundary>
+          )}
+
+          {activeTab === 'trending' && (
+            <ErrorBoundary
+              key={`eb_trending_${tabRetryTokens.trending || 0}`}
+              compact
+              pageName="Challenges"
+              activeTab={activeTab}
+              resetKey={`trending_${tabRetryTokens.trending || 0}`}
+              onReset={() => bumpTabRetryToken('trending')}
+            >
+              <Suspense
+                fallback={
+                  <div className="max-w-4xl mx-auto px-4 py-6">
+                    <ChallengesSkeleton />
+                  </div>
+                }
+              >
                 <TrendingChallengesView
+                  key={`trending_${tabRetryTokens.trending || 0}`}
                   onSelectHashtag={(tag) => {
                     setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
                     setActiveTab('feed');
@@ -2253,9 +2305,27 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                   }}
                   onOpenAdminPanel={() => setActiveTab('admin')}
                 />
-              )}
-              {activeTab === 'studio' && (
-                <div className="wavelink-page-desktop-container">
+              </Suspense>
+            </ErrorBoundary>
+          )}
+
+          {activeTab === 'studio' && (
+            <ErrorBoundary
+              key={`eb_studio_${tabRetryTokens.studio || 0}`}
+              compact
+              pageName="Create Studio"
+              activeTab={activeTab}
+              resetKey={`studio_${tabRetryTokens.studio || 0}`}
+              onReset={() => bumpTabRetryToken('studio')}
+            >
+              <Suspense
+                fallback={
+                  <div className="max-w-4xl mx-auto px-4 py-6">
+                    <FeedSkeletonList count={3} />
+                  </div>
+                }
+              >
+                <div key={`studio_${tabRetryTokens.studio || 0}`} className="wavelink-page-desktop-container">
                   <div className="wavelink-page-desktop-row">
                     <div className="wavelink-page-desktop-center">
                       <StudioEditorView onNavigateToFeed={() => setActiveTab('feed')} />
@@ -2269,9 +2339,28 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                     />
                   </div>
                 </div>
-              )}
-              {activeTab === 'videos' && (
+              </Suspense>
+            </ErrorBoundary>
+          )}
+
+          {activeTab === 'videos' && (
+            <ErrorBoundary
+              key={`eb_videos_${tabRetryTokens.videos || 0}`}
+              compact
+              pageName="Explore Reels"
+              activeTab={activeTab}
+              resetKey={`videos_${tabRetryTokens.videos || 0}`}
+              onReset={() => bumpTabRetryToken('videos')}
+            >
+              <Suspense
+                fallback={
+                  <div className="max-w-4xl mx-auto px-4 py-6">
+                    <ExploreReelsSkeleton />
+                  </div>
+                }
+              >
                 <VideosHubView
+                  key={`videos_${tabRetryTokens.videos || 0}`}
                   onNavigateToFeed={() => setActiveTab('feed')}
                   onExitExplore={handleExitExploreReels}
                   onJoinChallenge={(challenge) => {
@@ -2286,31 +2375,169 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                   restoreReelTarget={exploreReelsRestore}
                   onClearRestoreReelTarget={() => setExploreReelsRestore(null)}
                 />
-              )}
-              {activeTab === 'announcements' && <AnnouncementsView />}
-              {activeTab === 'chat' && (
+              </Suspense>
+            </ErrorBoundary>
+          )}
+
+          {activeTab === 'announcements' && (
+            <ErrorBoundary
+              key={`eb_announcements_${tabRetryTokens.announcements || 0}`}
+              compact
+              pageName="Announcements"
+              activeTab={activeTab}
+              resetKey={`announcements_${tabRetryTokens.announcements || 0}`}
+              onReset={() => bumpTabRetryToken('announcements')}
+            >
+              <Suspense
+                fallback={
+                  <div className="max-w-4xl mx-auto px-4 py-6">
+                    <FeedSkeletonList count={3} />
+                  </div>
+                }
+              >
+                <AnnouncementsView key={`announcements_${tabRetryTokens.announcements || 0}`} />
+              </Suspense>
+            </ErrorBoundary>
+          )}
+
+          {activeTab === 'chat' && (
+            <ErrorBoundary
+              key={`eb_chat_${tabRetryTokens.chat || 0}`}
+              compact
+              pageName="Chats"
+              activeTab={activeTab}
+              resetKey={`chat_${activeChatId || ''}_${tabRetryTokens.chat || 0}`}
+              onReset={() => bumpTabRetryToken('chat')}
+            >
+              <Suspense
+                fallback={
+                  <div className="max-w-4xl mx-auto px-4 py-6">
+                    <ChatInboxSkeletonList count={6} />
+                  </div>
+                }
+              >
                 <ChatChannelsView
+                  key={`chat_${tabRetryTokens.chat || 0}`}
                   onOpenCall={handleOpenCall}
                   activeConversationId={activeChatId}
                   onSelectConversation={handleSelectChatConversation}
                 />
-              )}
-              {activeTab === 'directory' && (
-                <UserDirectoryView onStartChat={handleStartChatWithUser} />
-              )}
-              {activeTab === 'analytics' && (
-                <CreatorAnalyticsView onOpenUpgradeModal={() => setActiveTab('settings')} />
-              )}
-              {activeTab === 'monetization' && (
-                <MonetizationHub onNavigateToFeed={() => setActiveTab('feed')} />
-              )}
-              {activeTab === 'admin' && (
-                <AdminGuard>
+              </Suspense>
+            </ErrorBoundary>
+          )}
+
+          {activeTab === 'directory' && (
+            <ErrorBoundary
+              key={`eb_directory_${tabRetryTokens.directory || 0}`}
+              compact
+              pageName="People Directory"
+              activeTab={activeTab}
+              resetKey={`directory_${tabRetryTokens.directory || 0}`}
+              onReset={() => bumpTabRetryToken('directory')}
+            >
+              <Suspense
+                fallback={
+                  <div className="max-w-4xl mx-auto px-4 py-6">
+                    <FeedSkeletonList count={3} />
+                  </div>
+                }
+              >
+                <UserDirectoryView
+                  key={`directory_${tabRetryTokens.directory || 0}`}
+                  onStartChat={handleStartChatWithUser}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
+
+          {activeTab === 'analytics' && (
+            <ErrorBoundary
+              key={`eb_analytics_${tabRetryTokens.analytics || 0}`}
+              compact
+              pageName="Creator Analytics"
+              activeTab={activeTab}
+              resetKey={`analytics_${tabRetryTokens.analytics || 0}`}
+              onReset={() => bumpTabRetryToken('analytics')}
+            >
+              <Suspense
+                fallback={
+                  <div className="max-w-4xl mx-auto px-4 py-6">
+                    <FeedSkeletonList count={3} />
+                  </div>
+                }
+              >
+                <CreatorAnalyticsView
+                  key={`analytics_${tabRetryTokens.analytics || 0}`}
+                  onOpenUpgradeModal={() => setActiveTab('settings')}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
+
+          {activeTab === 'monetization' && (
+            <ErrorBoundary
+              key={`eb_monetization_${tabRetryTokens.monetization || 0}`}
+              compact
+              pageName="WaveLink Rewards"
+              activeTab={activeTab}
+              resetKey={`monetization_${tabRetryTokens.monetization || 0}`}
+              onReset={() => bumpTabRetryToken('monetization')}
+            >
+              <Suspense
+                fallback={
+                  <div className="max-w-4xl mx-auto px-4 py-6">
+                    <FeedSkeletonList count={3} />
+                  </div>
+                }
+              >
+                <MonetizationHub
+                  key={`monetization_${tabRetryTokens.monetization || 0}`}
+                  onNavigateToFeed={() => setActiveTab('feed')}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
+
+          {activeTab === 'admin' && (
+            <ErrorBoundary
+              key={`eb_admin_${tabRetryTokens.admin || 0}`}
+              compact
+              pageName="Admin Panel"
+              activeTab={activeTab}
+              resetKey={`admin_${tabRetryTokens.admin || 0}`}
+              onReset={() => bumpTabRetryToken('admin')}
+            >
+              <Suspense
+                fallback={
+                  <div className="max-w-4xl mx-auto px-4 py-6">
+                    <AdminPanelSkeleton />
+                  </div>
+                }
+              >
+                <AdminGuard key={`admin_${tabRetryTokens.admin || 0}`}>
                   <AdminDashboard onReturnToFeed={() => setActiveTab('settings')} />
                 </AdminGuard>
-              )}
-              {activeTab === 'settings' && (
-                <div className="wavelink-page-desktop-container">
+              </Suspense>
+            </ErrorBoundary>
+          )}
+
+          {activeTab === 'settings' && (
+            <ErrorBoundary
+              key={`eb_settings_${tabRetryTokens.settings || 0}`}
+              compact
+              pageName="Profile & Settings"
+              activeTab={activeTab}
+              resetKey={`settings_${viewedProfileUserId || 'me'}_${tabRetryTokens.settings || 0}`}
+              onReset={() => bumpTabRetryToken('settings')}
+            >
+              <Suspense
+                fallback={
+                  <div className="max-w-4xl mx-auto px-4 py-6">
+                    <ProfileSkeleton />
+                  </div>
+                }
+              >
+                <div key={`settings_${tabRetryTokens.settings || 0}`} className="wavelink-page-desktop-container">
                   <SettingsView
                     onOpenAdminPanel={() => setActiveTab('admin')}
                     viewedUserId={viewedProfileUserId}
@@ -2328,15 +2555,36 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                     onBackFromProfile={profileOpenedFromReels ? handleBackFromReelsProfile : undefined}
                   />
                 </div>
-              )}
-            </Suspense>
-          </ErrorBoundary>
+              </Suspense>
+            </ErrorBoundary>
+          )}
         </main>
       </div>
 
       {/* Shared Profile Sheet (Mobile ~85dvh bottom sheet / Desktop right panel) */}
-      <ProfileSheet
+      <ErrorBoundary compact pageName="Profile Preview" activeTab={activeTab} fallback={null}>
+        <ProfileSheet
         onOpenFullProfile={(uid) => {
+          if (activeTabRef.current === 'videos' && lastReelTargetRef.current) {
+            setExploreReelsRestore(lastReelTargetRef.current);
+            setProfileOpenedFromReels(true);
+            setViewedProfileUserId(uid);
+            setActiveTabState('settings');
+            try {
+              window.history.pushState(
+                {
+                  ...(window.history.state || {}),
+                  wavelinkTab: 'settings',
+                  viewedProfileUserId: uid,
+                  wavelinkNav: 'profile_from_reels'
+                },
+                ''
+              );
+            } catch {
+              // ignore
+            }
+            return;
+          }
           setViewedProfileUserId(uid);
           setActiveTab('settings');
         }}
@@ -2356,6 +2604,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           }, 50);
         }}
       />
+      </ErrorBoundary>
 
       {/* Teen Account Lock Screen (Daily Time Limit / Bedtime Hours / Parent Pause) */}
       {teenRestriction.lockReason && (
@@ -2368,23 +2617,27 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
       {/* Unified Once-Only Skippable Onboarding Flow for New Users */}
       {showOnboardingFlow && (
-        <Suspense fallback={null}>
-          <OnboardingFlowModal
-            isOpen={showOnboardingFlow}
-            onComplete={() => setShowOnboardingFlow(false)}
-          />
-        </Suspense>
+        <ErrorBoundary compact pageName="Onboarding" onReset={() => setShowOnboardingFlow(false)}>
+          <Suspense fallback={null}>
+            <OnboardingFlowModal
+              isOpen={showOnboardingFlow}
+              onComplete={() => setShowOnboardingFlow(false)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Phase 3: Skippable Post-Signup Interest Picker Modal (retained for Settings/manual trigger) */}
       {showInterestPicker && !showOnboardingFlow && (
-        <Suspense fallback={null}>
-          <InterestPickerModal
-            isOpen={showInterestPicker}
-            onClose={() => setShowInterestPicker(false)}
-            initialInterests={userProfile?.interests || []}
-          />
-        </Suspense>
+        <ErrorBoundary compact pageName="Interest Picker" onReset={() => setShowInterestPicker(false)}>
+          <Suspense fallback={null}>
+            <InterestPickerModal
+              isOpen={showInterestPicker}
+              onClose={() => setShowInterestPicker(false)}
+              initialInterests={userProfile?.interests || []}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Non-blocking Background Spark & Video Upload Queue Progress Trackers */}
@@ -2482,14 +2735,16 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
       {/* WELINK AI Assistant Drawer (lazy-loaded only when opened) */}
       {isWelinkOpen && !activeCall && (
-        <Suspense fallback={null}>
-          <WelinkAssistantDrawer
-            isOpen={true}
-            onClose={() => setIsWelinkOpen(false)}
-            onOpenUpgrade={() => setActiveTab('settings')}
-            initialMode={welinkInitialMode}
-          />
-        </Suspense>
+        <ErrorBoundary compact pageName="WELINK Assistant" onReset={() => setIsWelinkOpen(false)}>
+          <Suspense fallback={null}>
+            <WelinkAssistantDrawer
+              isOpen={true}
+              onClose={() => setIsWelinkOpen(false)}
+              onOpenUpgrade={() => setActiveTab('settings')}
+              initialMode={welinkInitialMode}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Full-Screen / Centered Incoming Call Screen */}
@@ -2725,16 +2980,18 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
       {/* WebRTC Video & Voice Calling Overlay Modal (lazy-loaded only during active call) */}
       {activeCall && !isWelinkOpen && (
-        <Suspense fallback={null}>
-          <CallingModal
-            initialType={activeCall.type}
-            recipient={activeCall.recipient}
-            isInitiator={activeCall.isInitiator}
-            callId={activeCall.callId}
-            initialOffer={activeCall.initialOffer}
-            onClose={() => setActiveCall(null)}
-          />
-        </Suspense>
+        <ErrorBoundary compact pageName="Call" onReset={() => setActiveCall(null)}>
+          <Suspense fallback={null}>
+            <CallingModal
+              initialType={activeCall.type}
+              recipient={activeCall.recipient}
+              isInitiator={activeCall.isInitiator}
+              callId={activeCall.callId}
+              initialOffer={activeCall.initialOffer}
+              onClose={() => setActiveCall(null)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Foreground In-App Push Notification Banner (when tab is open and visible) */}
@@ -2827,42 +3084,48 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
       {/* 3-Step First-Time Welcome Tour Modal */}
       {isTourOpen && (
-        <Suspense fallback={null}>
-          <FirstTimeTourModal
-            isOpen={isTourOpen}
-            onClose={() => setIsTourOpen(false)}
-            onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
-          />
-        </Suspense>
+        <ErrorBoundary compact pageName="Welcome Tour" onReset={() => setIsTourOpen(false)}>
+          <Suspense fallback={null}>
+            <FirstTimeTourModal
+              isOpen={isTourOpen}
+              onClose={() => setIsTourOpen(false)}
+              onNavigateTab={(tab) => setActiveTab(tab as ActiveTab)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Friendly Help & Answers Modal */}
       {isHelpOpen && (
-        <Suspense fallback={null}>
-          <HelpModal
-            isOpen={isHelpOpen}
-            onClose={() => setIsHelpOpen(false)}
-            onOpenWelink={handleOpenWelink}
-            onOpenTour={() => setIsTourOpen(true)}
-          />
-        </Suspense>
+        <ErrorBoundary compact pageName="Help" onReset={() => setIsHelpOpen(false)}>
+          <Suspense fallback={null}>
+            <HelpModal
+              isOpen={isHelpOpen}
+              onClose={() => setIsHelpOpen(false)}
+              onOpenWelink={handleOpenWelink}
+              onOpenTour={() => setIsTourOpen(true)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Weekly Challenge Winner Celebration Modal (respects prefers-reduced-motion & isSimpleMode, 0 extra reads) */}
       {userProfile?.pendingWinnerCelebration && (
-        <Suspense fallback={null}>
-          <WinnerCelebrationModal
-            celebration={userProfile?.pendingWinnerCelebration}
-            isSimpleMode={isSimpleMode}
-            onDismiss={async () => {
-              await updateUserProfile({ pendingWinnerCelebration: null });
-            }}
-            onEquipBadge={async (badgeId) => {
-              await updateUserProfile({ highlightedBadgeId: badgeId });
-            }}
-            onOpenChallenges={() => setActiveTab('trending')}
-          />
-        </Suspense>
+        <ErrorBoundary compact pageName="Winner Celebration" fallback={null}>
+          <Suspense fallback={null}>
+            <WinnerCelebrationModal
+              celebration={userProfile?.pendingWinnerCelebration}
+              isSimpleMode={isSimpleMode}
+              onDismiss={async () => {
+                await updateUserProfile({ pendingWinnerCelebration: null });
+              }}
+              onEquipBadge={async (badgeId) => {
+                await updateUserProfile({ highlightedBadgeId: badgeId });
+              }}
+              onOpenChallenges={() => setActiveTab('trending')}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
       {/* Global App Toasts & PWA Waiting Update Prompt */}
       <ToastHost />
@@ -2916,15 +3179,17 @@ function RootAppContent() {
   // 3. Unauthenticated Screen
   if (!currentUser) {
     return (
-      <Suspense
-        fallback={
-          <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] text-[#0F172A]">
-            <p className="text-sm font-semibold text-[#64748B]">Loading sign in…</p>
-          </div>
-        }
-      >
-        <AuthPage />
-      </Suspense>
+      <ErrorBoundary pageName="Sign In">
+        <Suspense
+          fallback={
+            <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] text-[#0F172A]">
+              <p className="text-sm font-semibold text-[#64748B]">Loading sign in…</p>
+            </div>
+          }
+        >
+          <AuthPage />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 

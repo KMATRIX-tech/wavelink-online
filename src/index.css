@@ -528,6 +528,18 @@ html[data-theme-mode="dark"] .wavelink-app-shell select {
   max-height: 100dvh;
 }
 
+/* Desktop centered 9:16 Reels stage frame (max-height: calc(100dvh - 48px)) */
+@media (min-width: 768px) {
+  .wavelink-reel-desktop-frame {
+    aspect-ratio: 9 / 16;
+    height: calc(100dvh - 48px);
+    max-height: calc(100dvh - 48px);
+    width: auto;
+    max-width: calc(100vw - 176px);
+    border-radius: 1.5rem;
+  }
+}
+
 /* Explore Reels tap & double-tap feedback animations */
 @keyframes wavelink-reel-heart-pop {
   0% {
@@ -3724,13 +3736,216 @@ html[data-keyboard-open="true"] .wavelink-comments-input-footer {
   }
 }
 
+/* ============================================================================
+   WAVELINK CLEAN PROFILE HOME & SLIDE-IN SECTION SYSTEM
+   - Mobile (< 1024px): Fits on ONE screen without scrolling (compact header + menu tiles)
+   - Sections slide in from the right on mobile using GPU-only transform & opacity
+   - Desktop (>= 1024px): Two-column layout (360px left header+menu | right section pane)
+============================================================================ */
+.wavelink-profile-compact-card {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  border-radius: 1.5rem;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+  box-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.18);
+}
+
+.wavelink-profile-compact-cover {
+  position: relative;
+  width: 100%;
+  height: 4.25rem; /* 68px ultra-compact cover banner on phones */
+  overflow: hidden;
+  background-color: var(--bg-subtle);
+}
+
+.wavelink-profile-compact-cover .wavelink-profile-cover {
+  height: 100% !important;
+}
+
+.wavelink-profile-compact-cover .wavelink-profile-cover-fade {
+  height: 2rem;
+}
+
+.wavelink-profile-compact-inner {
+  position: relative;
+  z-index: 3;
+  padding: 0 0.75rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.425rem;
+}
+
+.wavelink-profile-compact-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.25rem;
+  padding: 0.2rem;
+  border-radius: 1rem;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.wavelink-profile-compact-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0.125rem 0.25rem;
+  border-radius: 0.75rem;
+  text-align: center;
+  transition: background-color 150ms ease;
+}
+
+.wavelink-profile-compact-stat:hover {
+  background-color: color-mix(in srgb, var(--accent-primary) 8%, transparent);
+}
+
+.wavelink-profile-home-menu {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+  width: 100%;
+}
+
+.wavelink-profile-home-tile {
+  width: 100%;
+  min-height: 48px;
+  padding: 0.45rem 0.6rem;
+  border-radius: 1rem;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease;
+}
+
+.wavelink-profile-home-tile:hover {
+  border-color: color-mix(in srgb, var(--accent-primary) 42%, var(--border-hairline));
+  background-color: color-mix(in srgb, var(--bg-subtle) 65%, var(--bg-surface));
+}
+
+.wavelink-profile-home-tile:active {
+  transform: scale(0.98);
+}
+
+.wavelink-profile-home-tile--active {
+  border-color: var(--accent-primary);
+  background-color: color-mix(in srgb, var(--accent-primary) 10%, var(--bg-surface));
+  box-shadow: 0 6px 16px -10px color-mix(in srgb, var(--accent-primary) 50%, transparent);
+}
+
+.wavelink-profile-desktop-split {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.wavelink-profile-desktop-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.wavelink-profile-desktop-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.wavelink-profile-sticky-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 1.125rem;
+  background-color: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+  border: 1px solid var(--border-hairline);
+  box-shadow: 0 6px 18px -12px rgba(15, 23, 42, 0.25);
+}
+
+@keyframes wavelink-slide-in-right {
+  0% {
+    opacity: 0;
+    transform: translate3d(24px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.wavelink-profile-slide-screen {
+  width: 100%;
+  min-width: 0;
+  animation: wavelink-slide-in-right 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html.wl-lite .wavelink-profile-slide-screen {
+  animation: none !important;
+}
+
+@media (min-width: 1024px) {
+  .wavelink-profile-desktop-split {
+    display: grid;
+    grid-template-columns: 360px minmax(0, 1fr);
+    align-items: start;
+    gap: 1.375rem;
+  }
+
+  .wavelink-profile-desktop-rail {
+    width: 360px;
+    position: sticky;
+    top: 4.5rem;
+  }
+
+  .wavelink-profile-compact-cover {
+    height: 5.75rem; /* 92px compact cover inside 360px desktop rail */
+  }
+
+  .wavelink-profile-home-menu {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.375rem;
+  }
+
+  .wavelink-profile-home-tile {
+    min-height: 48px;
+    padding: 0.5rem 0.75rem;
+  }
+
+  .wavelink-profile-slide-screen {
+    animation: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wavelink-profile-cover--animated,
-  .wavelink-levelup-enter {
+  .wavelink-levelup-enter,
+  .wavelink-profile-slide-screen {
     animation: none !important;
   }
   .wavelink-gamer-level-card,
-  .wavelink-gamer-tab-pill {
+  .wavelink-gamer-tab-pill,
+  .wavelink-profile-home-tile,
+  .wavelink-profile-compact-stat {
     transition: none !important;
   }
 }
@@ -5405,13 +5620,21 @@ html[data-has-custom-bg="true"] .wavelink-feed-vivid-bg {
   }
 }
 
+.wavelink-main-content--explore {
+  animation: none !important;
+  transform: none !important;
+  padding: 0 !important;
+}
+
 @media (min-width: 1024px) {
-  /* Allow Explore view to use full width up to 1400px centered */
+  /* Allow Explore view to use full width up to 1400px centered without transform trapping fixed overlays */
   .wavelink-main-content--explore {
     max-width: 1400px !important;
     width: 100% !important;
     margin-left: auto !important;
     margin-right: auto !important;
+    animation: none !important;
+    transform: none !important;
   }
 
   .wavelink-explore-shell {

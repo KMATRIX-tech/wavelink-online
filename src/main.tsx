@@ -7,8 +7,25 @@ import {
 } from './utils/lazyWithRetry.ts';
 import './index.css';
 
-// Gracefully handle iframe cross-origin authentication ping rejections & Vite dynamic chunk preload failures
+// Clean up temporary cache-bust query parameter on load if added by chunk/update recovery
 if (typeof window !== 'undefined') {
+  try {
+    const currentUrl = new URL(window.location.href);
+    if (
+      currentUrl.searchParams.has('_wl_r') ||
+      currentUrl.searchParams.has('_wl_reset') ||
+      currentUrl.searchParams.has('_wl_chk')
+    ) {
+      currentUrl.searchParams.delete('_wl_r');
+      currentUrl.searchParams.delete('_wl_reset');
+      currentUrl.searchParams.delete('_wl_chk');
+      const cleaned = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
+      window.history.replaceState(window.history.state, '', cleaned || '/');
+    }
+  } catch {
+    // ignore URL/history cleanup error
+  }
+
   window.addEventListener('vite:preloadError', (event) => {
     event.preventDefault();
     tryTriggerOneTimeChunkReload('vite:preloadError');
@@ -37,44 +54,74 @@ if (typeof window !== 'undefined') {
   });
 }
 
-// Register PWA service worker for offline shell, installability, and update prompt (keeping OneSignalSDKWorker.js separate)
+// Register a SINGLE PWA service worker at root scope '/' (keeping OneSignalSDKWorker isolated under '/push/onesignal/')
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
+    // Clean up any legacy duplicate /sw.js registrations on root scope so only /firebase-messaging-sw.js controls '/'
     navigator.serviceWorker
-      .register('/firebase-messaging-sw.js', { scope: '/', updateViaCache: 'none' })
-      .then((registration) => {
-        registration.update().catch(() => {});
-
-        const notifyWaiting = (worker: ServiceWorker | null) => {
-          if (worker && navigator.serviceWorker.controller) {
-            window.dispatchEvent(
-              new CustomEvent('wavelink:sw-update-available', { detail: worker })
-            );
-          }
-        };
-
-        if (registration.waiting) {
-          notifyWaiting(registration.waiting);
-        }
-
-        registration.addEventListener('updatefound', () => {
-          const newWorker = registration.installing;
-          if (!newWorker) return;
-          newWorker.addEventListener('statechange', () => {
-            if (newWorker.state === 'installed') {
-              notifyWaiting(registration.waiting || newWorker);
+      .getRegistrations()
+      .then((registrations) =>
+        Promise.all(
+          registrations.map((reg) => {
+            const scriptUrl =
+              reg.active?.scriptURL ||
+              reg.waiting?.scriptURL ||
+              reg.installing?.scriptURL ||
+              '';
+            if (scriptUrl.endsWith('/sw.js')) {
+              return reg.unregister().catch(() => false);
             }
+            return Promise.resolve(false);
+          })
+        )
+      )
+      .catch(() => {})
+      .finally(() => {
+        navigator.serviceWorker
+          .register('/firebase-messaging-sw.js', { scope: '/', updateViaCache: 'none' })
+          .then((registration) => {
+            registration.update().catch(() => {});
+
+            const notifyWaiting = (worker: ServiceWorker | null) => {
+              if (worker && navigator.serviceWorker.controller) {
+                window.dispatchEvent(
+                  new CustomEvent('wavelink:sw-update-available', { detail: worker })
+                );
+              }
+            };
+
+            if (registration.waiting) {
+              notifyWaiting(registration.waiting);
+            }
+
+            registration.addEventListener('updatefound', () => {
+              const newWorker = registration.installing;
+              if (!newWorker) return;
+              newWorker.addEventListener('statechange', () => {
+                if (newWorker.state === 'installed') {
+                  notifyWaiting(registration.waiting || newWorker);
+                }
+              });
+            });
+
+            // Check for new deployments when user returns to an installed PWA window/tab (throttled to 60s)
+            let lastUpdateCheckAt = Date.now();
+            document.addEventListener('visibilitychange', () => {
+              if (document.visibilityState === 'visible' && Date.now() - lastUpdateCheckAt > 60_000) {
+                lastUpdateCheckAt = Date.now();
+                registration.update().catch(() => {});
+              }
+            });
+          })
+          .catch((err) => {
+            console.warn('ServiceWorker registration note:', err);
           });
-        });
-      })
-      .catch((err) => {
-        console.warn('ServiceWorker registration note:', err);
       });
   });
 }
 
 createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary>
+  <ErrorBoundary pageName="WaveLink App">
     <App />
   </ErrorBoundary>
 );

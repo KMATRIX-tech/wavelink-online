@@ -24,7 +24,6 @@ import {
   LogOut,
   ChevronRight,
   Trophy,
-  Terminal,
   Wifi,
   WifiOff,
   CheckCircle2,
@@ -76,9 +75,11 @@ interface SettingRowItem {
     | 'privacy'
     | 'notifications'
     | 'appearance'
+    | 'name_style'
     | 'data'
     | 'help'
-    | 'admin';
+    | 'about'
+    | 'logout';
   title: string;
   subtitle: string;
   keywords: string;
@@ -208,17 +209,17 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     subtitle: string;
   }> = useMemo(
     () => [
-      { id: 'account', title: isSw ? 'Akaunti' : 'Account', subtitle: 'Profile, username, language, Pro badge & sign out' },
-      { id: 'privacy', title: isSw ? 'Faragha na Usalama' : 'Privacy & Security', subtitle: 'Password, visibility, content filters & family safety' },
+      { id: 'account', title: isSw ? 'Akaunti' : 'Account', subtitle: 'Profile, username, language, Pro badge & creator stats' },
+      { id: 'privacy', title: isSw ? 'Faragha na Usalama' : 'Privacy and safety', subtitle: 'Password, visibility, content filters & family safety' },
       { id: 'notifications', title: isSw ? 'Arifa' : 'Notifications', subtitle: 'Push alerts, chat notes & Notification Doctor' },
-      { id: 'appearance', title: isSw ? 'Muonekano na Mandhari' : 'Appearance & Themes', subtitle: '9 free themes, Lite Mode, Simple Mode & Kanga accents' },
-      { id: 'data', title: isSw ? 'Data na Hifadhi' : 'Data & Storage', subtitle: 'Strict opt-in Data Saver, local cache & PWA install' },
-      { id: 'help', title: isSw ? 'Msaada na Maoni' : 'Help & Support', subtitle: "What's new, support desk, report a problem, FAQs & policies" },
-      ...(isAdmin
-        ? [{ id: 'admin' as const, title: 'Admin & Developer Tools', subtitle: 'Updates, Challenges, Moderation & Diagnostics' }]
-        : []),
+      { id: 'appearance', title: isSw ? 'Muonekano na Mandhari' : 'Appearance and themes', subtitle: 'Themes, Lite Mode, Simple Mode & Kanga accents' },
+      { id: 'name_style', title: isSw ? 'Mtindo wa Jina' : 'Name style', subtitle: 'Name color, avatar border aura & badge next to your name' },
+      { id: 'data', title: isSw ? 'Data na Hifadhi' : 'Data and storage', subtitle: 'Strict opt-in Data Saver, local cache & PWA install' },
+      { id: 'help', title: isSw ? 'Msaada' : 'Help', subtitle: "What's new, support desk, report a problem & FAQs" },
+      { id: 'about', title: isSw ? 'Kuhusu' : 'About', subtitle: 'WaveLink version, Community Guidelines, Terms & Privacy Policy' },
+      { id: 'logout', title: isSw ? 'Toka' : 'Log out', subtitle: 'Sign out safely from this device' },
     ],
-    [isSw, isAdmin]
+    [isSw]
   );
 
   const currentPrivacy: UserPrivacySettings = useMemo(
@@ -299,17 +300,6 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
             'success'
           );
         },
-      },
-      {
-        id: 'log_out',
-        group: 'account',
-        title: isLoggingOut ? 'Logging Out…' : 'Log Out',
-        subtitle: 'Sign out safely from this device',
-        keywords: 'logout log out sign out exit account',
-        icon: <LogOut size={16} />,
-        iconBg: 'bg-rose-600 text-white',
-        kind: 'danger',
-        onClick: () => setIsLogoutConfirmOpen(true),
       },
 
       // 2. Privacy & Security
@@ -551,7 +541,20 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         },
       },
 
-      // 5. Data & Storage
+      // 5. Name Style
+      {
+        id: 'name_style_customize',
+        group: 'name_style',
+        title: isSw ? 'Rangi ya Jina, Beji na Fremu' : 'Name Color, Aura & Badge Next to Name',
+        subtitle: 'Customize name accent color, avatar aura & highlighted badge',
+        keywords: 'name style color aura border highlighted badge pro effect',
+        icon: <Sparkles size={16} />,
+        iconBg: 'bg-violet-500/15 text-violet-600',
+        kind: 'link',
+        onClick: () => onSelectSection('name_style'),
+      },
+
+      // 6. Data & Storage
       {
         id: 'data_saver_toggle',
         group: 'data',
@@ -602,7 +605,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         ),
       },
 
-      // 6. Help & Support
+      // 7. Help
       {
         id: 'whats_new',
         group: 'help',
@@ -664,9 +667,11 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         kind: 'action',
         onClick: () => window.dispatchEvent(new CustomEvent('wavelink:open-tour')),
       },
+
+      // 8. About
       {
         id: 'community_guidelines',
-        group: 'help',
+        group: 'about',
         title: 'Community Guidelines',
         subtitle: 'Respect, safety standards & positive community rules',
         keywords: 'community guidelines rules safety conduct about',
@@ -677,7 +682,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       },
       {
         id: 'terms_of_service',
-        group: 'help',
+        group: 'about',
         title: 'Terms of Service',
         subtitle: 'Platform terms & user agreement',
         keywords: 'terms service agreement legal about',
@@ -687,8 +692,19 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         onClick: () => setLegalDoc('terms'),
       },
       {
+        id: 'terms_reader',
+        group: 'about',
+        title: isSw ? 'Kisoma Makubaliano na Masharti' : 'Full Agreement Reader',
+        subtitle: 'Review your accepted agreements & community clauses',
+        keywords: 'terms reader agreement data protection monetization about',
+        icon: <FileText size={16} />,
+        iconBg: 'bg-emerald-500/15 text-emerald-600',
+        kind: 'link',
+        onClick: () => onSelectSection('terms'),
+      },
+      {
         id: 'privacy_policy',
-        group: 'help',
+        group: 'about',
         title: 'Privacy Policy',
         subtitle: 'How WaveLink protects and handles your data',
         keywords: 'privacy policy data legal about',
@@ -699,7 +715,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       },
       {
         id: 'app_version',
-        group: 'help',
+        group: 'about',
         title: 'WaveLink Version',
         subtitle: `v${APP_VERSION} • Web & Mobile PWA`,
         keywords: 'version about build info',
@@ -710,55 +726,18 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         onClick: () => emitAppToast(`WaveLink v${APP_VERSION} is up to date`, 'info'),
       },
 
-      // Admin Tools (preserved for Admins)
-      ...(isAdmin
-        ? [
-            {
-              id: 'admin_updates',
-              group: 'admin' as const,
-              title: 'Admin Updates Manager',
-              subtitle: 'Post official updates & manage sub-admins',
-              keywords: 'admin updates announcements broadcast',
-              icon: <Sparkles size={16} />,
-              iconBg: 'bg-indigo-500/15 text-indigo-600',
-              kind: 'link' as const,
-              onClick: () => onSelectSection('admin_updates'),
-            },
-            {
-              id: 'admin_challenges',
-              group: 'admin' as const,
-              title: 'Admin • Challenges & Badges',
-              subtitle: 'Create weekly challenges, choose winners & badges',
-              keywords: 'admin challenges badges winners',
-              icon: <Trophy size={16} />,
-              iconBg: 'bg-amber-500/15 text-amber-600',
-              kind: 'link' as const,
-              onClick: () => onSelectSection('admin_challenges'),
-            },
-            {
-              id: 'moderation_queue',
-              group: 'admin' as const,
-              title: 'Admin • Moderation Queue',
-              subtitle: 'Review community flags, safety reports & appeals',
-              keywords: 'admin moderation queue flags safety reports',
-              icon: <ShieldCheck size={16} />,
-              iconBg: 'bg-amber-500/15 text-amber-600',
-              kind: 'link' as const,
-              onClick: () => onSelectSection('moderation_queue'),
-            },
-            {
-              id: 'developer_tools',
-              group: 'admin' as const,
-              title: 'Developer Diagnostics',
-              subtitle: 'Run post self-test & clear failed upload queue',
-              keywords: 'developer diagnostics self test upload queue',
-              icon: <Terminal size={16} />,
-              iconBg: 'bg-emerald-500/15 text-emerald-600',
-              kind: 'link' as const,
-              onClick: () => onSelectSection('developer'),
-            },
-          ]
-        : []),
+      // 9. Log Out
+      {
+        id: 'log_out',
+        group: 'logout',
+        title: isLoggingOut ? 'Logging Out…' : 'Log Out',
+        subtitle: 'Sign out safely from this device',
+        keywords: 'logout log out sign out exit account',
+        icon: <LogOut size={16} />,
+        iconBg: 'bg-rose-600 text-white',
+        kind: 'danger',
+        onClick: () => setIsLogoutConfirmOpen(true),
+      },
     ],
     [
       isSw,
