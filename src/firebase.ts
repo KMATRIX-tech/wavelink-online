@@ -684,8 +684,14 @@ export function getClientDeviceId(): string {
  * and App Check token for protected server routes.
  */
 export async function getAuthHeaders(extraHeaders: Record<string, string> = {}): Promise<Record<string, string>> {
+  const browserLang =
+    typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'Accept-Language': browserLang,
+    'X-Requested-With': 'XMLHttpRequest',
+    'X-WaveLink-Client': 'WaveLink-Web/1.0',
     'X-WaveLink-Device-Id': getClientDeviceId(),
     ...extraHeaders
   };

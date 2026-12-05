@@ -1,5 +1,6 @@
 import { db, cleanFirestoreData, getAuthHeaders, handleFirestoreError, OperationType } from '../firebase';
 import { doc, setDoc, collection } from 'firebase/firestore';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 import {
   SubscriptionTier,
   MobileMoneyProvider,
@@ -167,9 +168,9 @@ export async function checkAzamPayGatewayStatus(): Promise<{
   supportedProviders: string[];
 } | null> {
   try {
-    const res = await fetch('/api/azampay/status');
+    const res = await apiFetch('/api/azampay/status');
     if (res.ok) {
-      return await res.json();
+      return await safeReadApiJson(res);
     }
   } catch (e) {
     console.warn('Could not reach /api/azampay/status:', e);
@@ -195,7 +196,7 @@ export async function initiateAzamPayAirtelCheckout(
 
   try {
     const headers = await getAuthHeaders();
-    const response = await fetch('/api/azampay/checkout', {
+    const response = await apiFetch('/api/azampay/checkout', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -206,7 +207,7 @@ export async function initiateAzamPayAirtelCheckout(
       })
     });
 
-    apiData = await response.json();
+    apiData = await safeReadApiJson(response);
   } catch (err) {
     console.warn('Network call to /api/azampay/checkout encountered error:', err);
     apiData = {
@@ -329,7 +330,7 @@ export async function completeSubscription(
   // 2. Fallback to Express backend server verification (/api/payments/complete-subscription)
   if (!verifiedOnServer) {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/payments/complete-subscription', {
+    const res = await apiFetch('/api/payments/complete-subscription', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -339,7 +340,7 @@ export async function completeSubscription(
         phoneNumber
       })
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await safeReadApiJson(res);
     if (!res.ok || !data?.success) {
       throw new Error(
         data?.error ||
@@ -381,7 +382,7 @@ export async function initiatePostBoost(params: {
 
   try {
     const headers = await getAuthHeaders();
-    await fetch('/api/azampay/checkout', {
+    await apiFetch('/api/azampay/checkout', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -435,12 +436,12 @@ export async function completePostBoost(
   postId: string
 ): Promise<void> {
   const headers = await getAuthHeaders();
-  const res = await fetch('/api/payments/complete-boost', {
+  const res = await apiFetch('/api/payments/complete-boost', {
     method: 'POST',
     headers,
     body: JSON.stringify({ transactionId, postId })
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await safeReadApiJson(res);
   if (!res.ok || !data?.success) {
     throw new Error(data?.error || 'Could not complete post boost verification.');
   }
@@ -471,7 +472,7 @@ export async function initiateCreatorTip(params: {
 
   try {
     const headers = await getAuthHeaders();
-    await fetch('/api/azampay/checkout', {
+    await apiFetch('/api/azampay/checkout', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -530,12 +531,12 @@ export async function completeCreatorTip(
   grossAmountTZS: number
 ): Promise<void> {
   const headers = await getAuthHeaders();
-  const res = await fetch('/api/payments/complete-tip', {
+  const res = await apiFetch('/api/payments/complete-tip', {
     method: 'POST',
     headers,
     body: JSON.stringify({ transactionId, postId, grossAmountTZS })
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await safeReadApiJson(res);
   if (!res.ok || !data?.success) {
     throw new Error(data?.error || 'Could not verify creator tip payment.');
   }

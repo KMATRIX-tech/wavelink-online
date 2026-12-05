@@ -11,6 +11,7 @@ import {
   limit
 } from 'firebase/firestore';
 import { db, cleanFirestoreData, getAuthHeaders } from '../firebase';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 import { UserNotificationSettings, FcmDeviceTokenDoc, FcmTokenEntry } from '../types';
 
 /**
@@ -250,8 +251,11 @@ export async function closeCallNotificationInSW(callId?: string): Promise<void> 
   }
 }
 
+const lastSyncedSettingsSig = new Map<string, string>();
+
 /**
  * Passively syncs user's notification settings to the backend server.
+ * Skips redundant POSTs when settings payload hasn't changed for this session.
  */
 export async function syncNotificationSettingsToServer(
   userId: string,
@@ -259,19 +263,25 @@ export async function syncNotificationSettingsToServer(
 ): Promise<void> {
   if (!userId) return;
   try {
+    const normalizedSettings = {
+      ...DEFAULT_NOTIFICATION_SETTINGS,
+      ...settings,
+      timezoneOffsetMinutes: new Date().getTimezoneOffset()
+    };
+    const sig = JSON.stringify({ userId, settings: normalizedSettings });
+    if (lastSyncedSettingsSig.get(userId) === sig) {
+      return;
+    }
+
     const headers = await getAuthHeaders();
-    await fetch('/api/notifications/sync-settings', {
+    const resp = await apiFetch('/api/notifications/sync-settings', {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        userId,
-        settings: {
-          ...DEFAULT_NOTIFICATION_SETTINGS,
-          ...settings,
-          timezoneOffsetMinutes: new Date().getTimezoneOffset()
-        }
-      })
+      body: sig
     });
+    if (resp.ok) {
+      lastSyncedSettingsSig.set(userId, sig);
+    }
   } catch (err) {
     console.warn('Could not sync notification settings to server (non-fatal):', err);
   }
@@ -533,7 +543,7 @@ export async function requestPushPermissionAndSaveToken(userId: string): Promise
   // Register with local Express server as well for immediate server test alerts (non-fatal)
   try {
     const headers = await getAuthHeaders();
-    await fetch('/api/notifications/register-token', {
+    await apiFetch('/api/notifications/register-token', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -598,7 +608,7 @@ export async function removeCurrentDeviceFcmToken(userId?: string): Promise<void
     if (savedToken || savedTokenId) {
       try {
         const headers = await getAuthHeaders();
-        await fetch('/api/notifications/unregister-token', {
+        await apiFetch('/api/notifications/unregister-token', {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -681,7 +691,7 @@ export async function syncExistingDeviceTokenState(
           localStorage.setItem(LOCAL_TOKEN_ID_KEY, tokenId);
           localStorage.setItem(lastSyncKey, String(Date.now()));
           const headers = await getAuthHeaders();
-          fetch('/api/notifications/register-token', {
+          apiFetch('/api/notifications/register-token', {
             method: 'POST',
             headers,
             body: JSON.stringify({
@@ -708,7 +718,7 @@ export async function syncExistingDeviceTokenState(
     snap.forEach((docSnap) => {
       const data = docSnap.data() as FcmDeviceTokenDoc;
       if (data?.token && !data.token.startsWith('fcm_web_')) {
-        fetch('/api/notifications/register-token', {
+        apiFetch('/api/notifications/register-token', {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -738,11 +748,18 @@ export async function sendTestPushNotificationToSelf(): Promise<{
   error?: string;
 }> {
   const headers = await getAuthHeaders();
-  const resp = await fetch('/api/notifications/send-test', {
+  const resp = await apiFetch('/api/notifications/send-test', {
     method: 'POST',
     headers
   });
-  const data = await resp.json().catch(() => ({}));
+  const data = await safeReadApiJson<{
+    sent: boolean;
+    successCount?: number;
+    totalTokens?: number;
+    invalidRemovedCount?: number;
+    reason?: string;
+    error?: string;
+  }>(resp);
   if (!resp.ok) {
     return {
       sent: false,

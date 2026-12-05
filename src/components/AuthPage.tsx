@@ -53,6 +53,7 @@ import {
   isPlaceholderUsername
 } from '../utils/usernameTransaction';
 import { useAuth } from '../context/AuthContext';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 import { LegalModal, LegalDocType } from './LegalModals';
 import {
   MIN_SIGNUP_AGE,
@@ -92,7 +93,7 @@ async function logFailureOnServerOnly(
         : typeof errOrReason === 'string'
         ? errOrReason
         : JSON.stringify(errOrReason || 'Unknown error');
-    await fetch('/api/auth/log-failure', {
+    await apiFetch('/api/auth/log-failure', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -113,6 +114,7 @@ async function logFailureOnServerOnly(
 export const AuthPage: React.FC = () => {
   const { refreshAdminVerification, completeVerifiedAuthSession, sendPasswordReset } = useAuth();
   const [isSendingPasswordReset, setIsSendingPasswordReset] = useState(false);
+  const lastVerifyPollAtRef = useRef<number>(0);
 
   // Tab state: 'signin' | 'signup' | 'existing' ("I already have an account")
   const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'existing'>('signin');
@@ -298,7 +300,7 @@ export const AuthPage: React.FC = () => {
 
     // 1. Check server-side username lookup
     try {
-      const resp = await fetch('/api/auth/lookup-username', {
+      const resp = await apiFetch('/api/auth/lookup-username', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -307,7 +309,7 @@ export const AuthPage: React.FC = () => {
         body: JSON.stringify({ username: cleanHandle })
       });
       if (resp.ok) {
-        const data = await resp.json();
+        const data = await safeReadApiJson(resp);
         if (data?.authEmail) {
           return String(data.authEmail).trim().toLowerCase();
         }
@@ -358,7 +360,7 @@ export const AuthPage: React.FC = () => {
    * and confirm with the server.
    * Only after the server confirms email_verified, show 'Email verified' in the UI and allow sign-up to finish.
    */
-  const checkFirebaseEmailVerified = useCallback(async (): Promise<boolean> => {
+  const checkFirebaseEmailVerified = useCallback(async (force = false): Promise<boolean> => {
     const activeUser = auth.currentUser;
     if (!activeUser) return false;
 
@@ -367,6 +369,12 @@ export const AuthPage: React.FC = () => {
       return false;
     }
 
+    const now = Date.now();
+    if (!force && now - lastVerifyPollAtRef.current < 4000) {
+      return false;
+    }
+    lastVerifyPollAtRef.current = now;
+
     try {
       await activeUser.reload();
       if (activeUser.emailVerified) {
@@ -374,7 +382,7 @@ export const AuthPage: React.FC = () => {
         if (!idToken) return false;
 
         // Authoritatively verify on the server before showing 'Email verified'
-        const resp = await fetch('/api/auth/verify-email-status', {
+        const resp = await apiFetch('/api/auth/verify-email-status', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -383,7 +391,7 @@ export const AuthPage: React.FC = () => {
           },
           body: JSON.stringify({ email: cleanTypedEmail })
         });
-        const data = await resp.json().catch(() => ({}));
+        const data = await safeReadApiJson(resp);
 
         if (resp.ok && data?.verified && data?.emailVerified) {
           if (data.existingAccount) {
@@ -427,11 +435,13 @@ export const AuthPage: React.FC = () => {
   useEffect(() => {
     const handleAppReturn = () => {
       if (document.visibilityState === 'visible') {
-        checkFirebaseEmailVerified().catch(() => {});
+        checkFirebaseEmailVerified(false).catch(() => {});
       }
     };
     const handleWindowFocus = () => {
-      checkFirebaseEmailVerified().catch(() => {});
+      if (document.visibilityState === 'visible') {
+        checkFirebaseEmailVerified(false).catch(() => {});
+      }
     };
 
     window.addEventListener('focus', handleWindowFocus);
@@ -439,9 +449,12 @@ export const AuthPage: React.FC = () => {
 
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     if ((verificationLinkSent && !isEmailVerified) || (existingEmailLinkSent && !existingVerifiedUid)) {
+      // Gentle 15s background check while tab is visible (focus/visibility handles immediate return)
       pollTimer = setInterval(() => {
-        checkFirebaseEmailVerified().catch(() => {});
-      }, 3500);
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          checkFirebaseEmailVerified(false).catch(() => {});
+        }
+      }, 15_000);
     }
 
     return () => {
@@ -489,7 +502,7 @@ export const AuthPage: React.FC = () => {
     setIsSendingVerification(true);
     try {
       // 1. Validate password rule on the server
-      const pwServerResp = await fetch('/api/auth/validate-password', {
+      const pwServerResp = await apiFetch('/api/auth/validate-password', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -497,7 +510,7 @@ export const AuthPage: React.FC = () => {
         },
         body: JSON.stringify({ password })
       });
-      const pwServerData = await pwServerResp.json().catch(() => ({}));
+      const pwServerData = await safeReadApiJson(pwServerResp);
       if (!pwServerResp.ok || !pwServerData?.valid) {
         setError(
           'Please choose a password with eight to twenty-four characters, including a letter and a number.'
@@ -514,7 +527,7 @@ export const AuthPage: React.FC = () => {
       // 2. Check if email already belongs to a completed/verified account on the server
       if (!alreadySignedInSameUnverified) {
         try {
-          const checkResp = await fetch('/api/auth/check-email-availability', {
+          const checkResp = await apiFetch('/api/auth/check-email-availability', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -522,7 +535,7 @@ export const AuthPage: React.FC = () => {
             },
             body: JSON.stringify({ email: cleanEmail })
           });
-          const checkData = await checkResp.json().catch(() => ({}));
+          const checkData = await safeReadApiJson(checkResp);
           if (checkData?.exists) {
             setExistingAccountDetected(true);
             setError('This email already has an account');
@@ -534,7 +547,7 @@ export const AuthPage: React.FC = () => {
       }
 
       // 2B. Check 60-second resend cooldown on the server
-      const cooldownResp = await fetch('/api/auth/check-verification-cooldown', {
+      const cooldownResp = await apiFetch('/api/auth/check-verification-cooldown', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -546,7 +559,7 @@ export const AuthPage: React.FC = () => {
           password
         })
       });
-      const cooldownData = await cooldownResp.json().catch(() => ({}));
+      const cooldownData = await safeReadApiJson(cooldownResp);
       if (!cooldownResp.ok || !cooldownData?.success) {
         if (
           typeof cooldownData?.cooldownRemainingSeconds === 'number' &&
@@ -632,7 +645,7 @@ export const AuthPage: React.FC = () => {
       if (targetUser.emailVerified) {
         const idToken = await targetUser.getIdToken(true).catch(() => '');
         if (idToken) {
-          const verifyResp = await fetch('/api/auth/verify-email-status', {
+          const verifyResp = await apiFetch('/api/auth/verify-email-status', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -641,7 +654,7 @@ export const AuthPage: React.FC = () => {
             },
             body: JSON.stringify({ email: cleanEmail })
           });
-          const verifyData = await verifyResp.json().catch(() => ({}));
+          const verifyData = await safeReadApiJson(verifyResp);
           if (verifyResp.ok && verifyData?.verified && verifyData?.emailVerified) {
             if (verifyData.existingAccount) {
               setExistingAccountDetected(true);
@@ -849,7 +862,7 @@ export const AuthPage: React.FC = () => {
 
     try {
       // 1. Validate password rule on the server
-      const pwServerResp = await fetch('/api/auth/validate-password', {
+      const pwServerResp = await apiFetch('/api/auth/validate-password', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -857,7 +870,7 @@ export const AuthPage: React.FC = () => {
         },
         body: JSON.stringify({ password })
       });
-      const pwServerData = await pwServerResp.json().catch(() => ({}));
+      const pwServerData = await safeReadApiJson(pwServerResp);
       if (!pwServerResp.ok || !pwServerData?.valid) {
         setError(
           'Please choose a password with eight to twenty-four characters, including a letter and a number.'
@@ -908,7 +921,7 @@ export const AuthPage: React.FC = () => {
       const idToken = await activeUser.getIdToken(true);
 
       // 3. Register username -> email mapping on the server for this existing UID (with isLinkingExisting: true)
-      const regResp = await fetch('/api/auth/register-username', {
+      const regResp = await apiFetch('/api/auth/register-username', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -925,7 +938,7 @@ export const AuthPage: React.FC = () => {
           isLinkingExisting: true
         })
       });
-      const regData = await regResp.json().catch(() => ({}));
+      const regData = await safeReadApiJson(regResp);
       if (!regResp.ok || !regData?.success) {
         await logFailureOnServerOnly(
           'existing_account_register_username',
@@ -998,7 +1011,7 @@ export const AuthPage: React.FC = () => {
 
     // 2. Server-side password rule check
     try {
-      const pwServerResp = await fetch('/api/auth/validate-password', {
+      const pwServerResp = await apiFetch('/api/auth/validate-password', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1006,7 +1019,7 @@ export const AuthPage: React.FC = () => {
         },
         body: JSON.stringify({ password })
       });
-      const pwServerData = await pwServerResp.json().catch(() => ({}));
+      const pwServerData = await safeReadApiJson(pwServerResp);
       if (!pwServerResp.ok || !pwServerData?.valid) {
         setError(
           'Please choose a password with eight to twenty-four characters, including a letter and a number.'
@@ -1037,7 +1050,7 @@ export const AuthPage: React.FC = () => {
       await activeUser.reload();
       const idToken = await activeUser.getIdToken(true);
 
-      const verifiedNow = await checkFirebaseEmailVerified();
+      const verifiedNow = await checkFirebaseEmailVerified(true);
 
       if (
         !verifiedNow ||
@@ -1105,7 +1118,7 @@ export const AuthPage: React.FC = () => {
         await fbUpdateProfile(activeUser, { displayName: name }).catch(() => {});
 
         // Server authoritatively verifies the ID token with Firebase Admin SDK and checks email_verified directly in Firebase Auth
-        const regResp = await fetch('/api/auth/register-username', {
+        const regResp = await apiFetch('/api/auth/register-username', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1121,7 +1134,7 @@ export const AuthPage: React.FC = () => {
             password
           })
         });
-        const regData = await regResp.json().catch(() => ({}));
+        const regData = await safeReadApiJson(regResp);
         if (!regResp.ok || !regData?.success) {
           await logFailureOnServerOnly(
             'signup_register_username',
@@ -1223,7 +1236,7 @@ export const AuthPage: React.FC = () => {
 
         // 1. Check server-side temporary lockout (15-min lockout after 5 failed attempts)
         try {
-          const lockCheckResp = await fetch('/api/auth/check-lockout', {
+          const lockCheckResp = await apiFetch('/api/auth/check-lockout', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -1231,7 +1244,7 @@ export const AuthPage: React.FC = () => {
             },
             body: JSON.stringify({ email: resolvedEmail })
           });
-          const lockCheckData = await lockCheckResp.json().catch(() => ({}));
+          const lockCheckData = await safeReadApiJson(lockCheckResp);
           if (lockCheckData?.locked) {
             setLockedAccountEmail(resolvedEmail);
             setLockoutSecondsLeft(lockCheckData.remainingSeconds || 900);
@@ -1271,7 +1284,7 @@ export const AuthPage: React.FC = () => {
           } else {
             // Record failed login attempt on server (never triggered for MFA challenge)
             try {
-              const failResp = await fetch('/api/auth/record-failed-login', {
+              const failResp = await apiFetch('/api/auth/record-failed-login', {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
@@ -1279,7 +1292,7 @@ export const AuthPage: React.FC = () => {
                 },
                 body: JSON.stringify({ email: resolvedEmail })
               });
-              const failData = await failResp.json().catch(() => ({}));
+              const failData = await safeReadApiJson(failResp);
               if (failData?.locked) {
                 setLockedAccountEmail(resolvedEmail);
                 setLockoutSecondsLeft(failData.remainingSeconds || 900);
@@ -1304,7 +1317,7 @@ export const AuthPage: React.FC = () => {
         signInRes.user
           .getIdToken()
           .then((token) =>
-            fetch('/api/auth/clear-failed-login', {
+            apiFetch('/api/auth/clear-failed-login', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -1386,12 +1399,12 @@ export const AuthPage: React.FC = () => {
     try {
       const resolvedEmail = await resolveAuthEmailFromIdentifier(rawTarget);
       const targetEmail = resolvedEmail || rawTarget;
-      const resp = await fetch('/api/auth/request-unlock-code', {
+      const resp = await apiFetch('/api/auth/request-unlock-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: targetEmail, identifier: rawTarget })
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson(resp);
       if (resp.ok && data.success) {
         setUnlockCodeSent(true);
         const hint = data.previewFallbackCode || data.demoCodeHint;
@@ -1415,12 +1428,12 @@ export const AuthPage: React.FC = () => {
     try {
       const resolvedEmail = await resolveAuthEmailFromIdentifier(rawTarget);
       const targetEmail = resolvedEmail || rawTarget;
-      const resp = await fetch('/api/auth/verify-unlock-code', {
+      const resp = await apiFetch('/api/auth/verify-unlock-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: targetEmail, identifier: rawTarget, code: unlockCodeInput.trim() })
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson(resp);
       if (resp.ok && data.success) {
         clearClientFailedLogins();
         setLockedAccountEmail(null);
@@ -1674,7 +1687,7 @@ export const AuthPage: React.FC = () => {
 
       if (flow?.type === 'owner' && flow.ownerAccessCode) {
         const freshToken = await fbUser.getIdToken(true);
-        const resp = await fetch('/api/auth/owner-signin', {
+        const resp = await apiFetch('/api/auth/owner-signin', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1687,7 +1700,7 @@ export const AuthPage: React.FC = () => {
             deviceId: getClientDeviceId()
           })
         });
-        const data = await resp.json().catch(() => ({}));
+        const data = await safeReadApiJson(resp);
         if (!resp.ok || !data?.success || !data?.authorized) {
           try {
             sessionStorage.removeItem('wavelink_owner_flow_pending');
@@ -1823,7 +1836,7 @@ export const AuthPage: React.FC = () => {
     }
 
     try {
-      const resp = await fetch('/api/auth/owner-signin', {
+      const resp = await apiFetch('/api/auth/owner-signin', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1837,7 +1850,7 @@ export const AuthPage: React.FC = () => {
         })
       });
 
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson(resp);
 
       if (!resp.ok || !data?.success || !data?.authorized) {
         try {

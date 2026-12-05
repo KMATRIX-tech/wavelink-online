@@ -307,6 +307,35 @@ const FEED_CATEGORIES = [
 
 type FeedCategoryId = (typeof FEED_CATEGORIES)[number]['id'];
 
+const FEED_SESSION_CACHE_TTL_MS = 2 * 60 * 1000;
+const feedSessionCache: {
+  uid: string | null;
+  posts: Post[];
+  postsFetchedAt: number;
+  lastVisibleDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMorePosts: boolean;
+  trendingCreatorPost: Post | null;
+  trendingFetchedAt: number;
+  latestAnnouncement: Announcement | null;
+  pinnedAnnouncement: Announcement | null;
+  announcementsFetchedAt: number;
+  suggestedMembers: UserProfile[];
+  suggestedFetchedAt: number;
+} = {
+  uid: null,
+  posts: [],
+  postsFetchedAt: 0,
+  lastVisibleDoc: null,
+  hasMorePosts: true,
+  trendingCreatorPost: null,
+  trendingFetchedAt: 0,
+  latestAnnouncement: null,
+  pinnedAnnouncement: null,
+  announcementsFetchedAt: 0,
+  suggestedMembers: [],
+  suggestedFetchedAt: 0
+};
+
 interface FeedViewProps {
   onNavigateTab?: (tab: string) => void;
   initialFilterTag?: string | null;
@@ -794,9 +823,18 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
   }, [userProfile?.followingIds]);
 
-  // Suggested community members: load once with limit(8) and batch cache profiles
+  // Suggested community members: load once per session cache window (limit 8)
   useEffect(() => {
     if (!currentUser?.uid || !showWelcomeFlow) {
+      setIsLoadingSuggested(false);
+      return;
+    }
+    if (
+      feedSessionCache.uid === currentUser.uid &&
+      feedSessionCache.suggestedMembers.length > 0 &&
+      Date.now() - feedSessionCache.suggestedFetchedAt < 5 * 60 * 1000
+    ) {
+      setSuggestedMembers(feedSessionCache.suggestedMembers);
       setIsLoadingSuggested(false);
       return;
     }
@@ -815,12 +853,17 @@ export const FeedView: React.FC<FeedViewProps> = ({
           }
         });
         batchCacheUserProfiles(candidates);
-        const ranked = [...candidates].sort((a, b) => {
-          const scoreB = scoreCreatorByInterests(b, userProfile?.interests || []);
-          const scoreA = scoreCreatorByInterests(a, userProfile?.interests || []);
-          return scoreB - scoreA;
-        });
-        setSuggestedMembers(ranked.slice(0, 3));
+        const ranked = [...candidates]
+          .sort((a, b) => {
+            const scoreB = scoreCreatorByInterests(b, userProfile?.interests || []);
+            const scoreA = scoreCreatorByInterests(a, userProfile?.interests || []);
+            return scoreB - scoreA;
+          })
+          .slice(0, 3);
+        feedSessionCache.uid = currentUser.uid;
+        feedSessionCache.suggestedMembers = ranked;
+        feedSessionCache.suggestedFetchedAt = Date.now();
+        setSuggestedMembers(ranked);
       } catch (err) {
         if (isFirestoreQuotaError(err)) notifyQuotaExceeded(err);
       } finally {
@@ -912,15 +955,29 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
   };
 
-  // Trending Creator Loader: single limited query (limit(1)) ordered by likesCount desc
-  const loadTrendingCreatorPost = async () => {
+  // Trending Creator Loader: single limited query (limit(1)) ordered by likesCount desc with session cache
+  const loadTrendingCreatorPost = async (forceRefresh = false) => {
+    if (
+      !forceRefresh &&
+      feedSessionCache.uid === (currentUser?.uid || null) &&
+      feedSessionCache.trendingCreatorPost &&
+      Date.now() - feedSessionCache.trendingFetchedAt < FEED_SESSION_CACHE_TTL_MS
+    ) {
+      setTrendingCreatorPost(feedSessionCache.trendingCreatorPost);
+      setIsLoadingTrendingCreator(false);
+      return;
+    }
     setIsLoadingTrendingCreator(true);
     try {
       const trendingQuery = query(collection(db, 'posts'), orderBy('likesCount', 'desc'), limit(1));
       const snap = await getDocs(trendingQuery);
       if (!snap.empty) {
         const d = snap.docs[0];
-        setTrendingCreatorPost({ id: d.id, ...d.data() } as Post);
+        const postObj = { id: d.id, ...d.data() } as Post;
+        feedSessionCache.uid = currentUser?.uid || null;
+        feedSessionCache.trendingCreatorPost = postObj;
+        feedSessionCache.trendingFetchedAt = Date.now();
+        setTrendingCreatorPost(postObj);
       }
     } catch (error) {
       if (isFirestoreQuotaError(error)) notifyQuotaExceeded(error);
@@ -944,8 +1001,24 @@ export const FeedView: React.FC<FeedViewProps> = ({
     showToast(language === 'sw' ? 'Chapisho limefichwa' : 'Post hidden from your feed', 'success');
   };
 
-  // Single Unified Feed Loader: 12 posts at a time using getDocs (eliminates duplicate grid query & cuts reads in half)
+  // Single Unified Feed Loader: 12 posts at a time using getDocs + in-memory session cache on tab switch
   const loadInitialPosts = async (showRefreshSpinner = false) => {
+    const uid = currentUser?.uid || null;
+    if (
+      !showRefreshSpinner &&
+      feedSessionCache.uid === uid &&
+      feedSessionCache.posts.length > 0 &&
+      Date.now() - feedSessionCache.postsFetchedAt < FEED_SESSION_CACHE_TTL_MS
+    ) {
+      setFeedLoadError(null);
+      setPosts(feedSessionCache.posts);
+      setLastVisibleDoc(feedSessionCache.lastVisibleDoc);
+      setHasMorePosts(feedSessionCache.hasMorePosts);
+      setIsLoading(false);
+      setIsRefreshing(false);
+      return;
+    }
+
     setFeedLoadError(null);
     if (showRefreshSpinner) setIsRefreshing(true);
     else setIsLoading(true);
@@ -956,10 +1029,18 @@ export const FeedView: React.FC<FeedViewProps> = ({
       snapshot.forEach((docSnap) => {
         docs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
       });
+      const lastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
+      const hasMore = snapshot.docs.length === 12;
+      feedSessionCache.uid = uid;
+      feedSessionCache.posts = docs;
+      feedSessionCache.postsFetchedAt = Date.now();
+      feedSessionCache.lastVisibleDoc = lastDoc;
+      feedSessionCache.hasMorePosts = hasMore;
+
       setPosts(docs);
       saveFeedSnapshot(docs);
-      setLastVisibleDoc(snapshot.docs[snapshot.docs.length - 1] || null);
-      setHasMorePosts(snapshot.docs.length === 12);
+      setLastVisibleDoc(lastDoc);
+      setHasMorePosts(hasMore);
     } catch (error: any) {
       console.warn('Feed posts fetch notice:', error);
       const quota = isFirestoreQuotaError(error);
@@ -1003,14 +1084,21 @@ export const FeedView: React.FC<FeedViewProps> = ({
         snapshot.forEach((docSnap) => {
           newDocs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
         });
+        const nextLastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
+        const nextHasMore = snapshot.docs.length === 12;
         setPosts((prev) => {
           const existingIds = new Set(prev.map((p) => p.id));
           const uniqueNew = newDocs.filter((p) => !existingIds.has(p.id));
-          return [...prev, ...uniqueNew];
+          const merged = [...prev, ...uniqueNew];
+          feedSessionCache.posts = merged;
+          feedSessionCache.lastVisibleDoc = nextLastDoc;
+          feedSessionCache.hasMorePosts = nextHasMore;
+          return merged;
         });
-        setLastVisibleDoc(snapshot.docs[snapshot.docs.length - 1] || null);
-        setHasMorePosts(snapshot.docs.length === 12);
+        setLastVisibleDoc(nextLastDoc);
+        setHasMorePosts(nextHasMore);
       } else {
+        feedSessionCache.hasMorePosts = false;
         setHasMorePosts(false);
       }
     } catch (error) {
@@ -1025,12 +1113,34 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
   // Initial load on mount + instant offline snapshot hydration + deep-link support for shared ?post=ID URLs
   useEffect(() => {
-    const cached = loadFeedSnapshot();
-    if (cached && cached.posts.length > 0) {
-      setPosts((prev) => (prev.length > 0 ? prev : cached.posts));
-      setIsLoading(false);
+    const uid = currentUser?.uid || null;
+    if (feedSessionCache.uid !== uid) {
+      feedSessionCache.uid = uid;
+      feedSessionCache.posts = [];
+      feedSessionCache.postsFetchedAt = 0;
+      feedSessionCache.trendingCreatorPost = null;
+      feedSessionCache.trendingFetchedAt = 0;
+      feedSessionCache.announcementsFetchedAt = 0;
+      feedSessionCache.suggestedMembers = [];
+      feedSessionCache.suggestedFetchedAt = 0;
     }
-    loadInitialPosts();
+
+    if (
+      feedSessionCache.posts.length > 0 &&
+      Date.now() - feedSessionCache.postsFetchedAt < FEED_SESSION_CACHE_TTL_MS
+    ) {
+      setPosts(feedSessionCache.posts);
+      setLastVisibleDoc(feedSessionCache.lastVisibleDoc);
+      setHasMorePosts(feedSessionCache.hasMorePosts);
+      setIsLoading(false);
+    } else {
+      const cached = loadFeedSnapshot();
+      if (cached && cached.posts.length > 0) {
+        setPosts((prev) => (prev.length > 0 ? prev : cached.posts));
+        setIsLoading(false);
+      }
+      loadInitialPosts();
+    }
     loadTrendingCreatorPost();
 
     if (typeof window !== 'undefined') {
@@ -1041,7 +1151,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
           .then((snap) => {
             if (snap.exists()) {
               const sharedPost = normalizePostDocument(snap.id, snap.data() as Record<string, any>);
-              setPosts((prev) => [sharedPost, ...prev.filter((p) => p.id !== sharedPost.id)]);
+              setPosts((prev) => {
+                const next = [sharedPost, ...prev.filter((p) => p.id !== sharedPost.id)];
+                feedSessionCache.posts = next;
+                return next;
+              });
               setFocusedPost(sharedPost);
             }
           })
@@ -1056,6 +1170,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
         setPosts((prev) => {
           if (prev[0]?.id === created.id) return prev;
           const next = [created, ...prev.filter((p) => p.id !== created.id)];
+          feedSessionCache.posts = next;
+          feedSessionCache.postsFetchedAt = Date.now();
           saveFeedSnapshot(next);
           return next;
         });
@@ -1148,8 +1264,19 @@ export const FeedView: React.FC<FeedViewProps> = ({
     };
   }, [posts, feedMode, internalFilterTag]);
 
-  // Fetch announcements for pinned banner and right sidebar: load once with limit(5)
+  // Fetch announcements for pinned banner and right sidebar: load once per session cache window (limit 5)
   useEffect(() => {
+    if (
+      feedSessionCache.uid === (currentUser?.uid || null) &&
+      feedSessionCache.announcementsFetchedAt > 0 &&
+      Date.now() - feedSessionCache.announcementsFetchedAt < FEED_SESSION_CACHE_TTL_MS
+    ) {
+      setLatestAnnouncement(feedSessionCache.latestAnnouncement);
+      setPinnedAnnouncement(feedSessionCache.pinnedAnnouncement);
+      setIsLoadingAnnouncements(false);
+      return;
+    }
+
     let isMounted = true;
     setIsLoadingAnnouncements(true);
     const fetchAnnouncements = async () => {
@@ -1164,6 +1291,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
           if (!latest) latest = item;
           if (!pinned && item.isPinned) pinned = item;
         });
+        feedSessionCache.uid = currentUser?.uid || null;
+        feedSessionCache.latestAnnouncement = latest;
+        feedSessionCache.pinnedAnnouncement = pinned;
+        feedSessionCache.announcementsFetchedAt = Date.now();
         setLatestAnnouncement(latest);
         setPinnedAnnouncement(pinned);
       } catch (err) {

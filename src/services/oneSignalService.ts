@@ -1,4 +1,5 @@
 import { getAuthHeaders } from '../firebase';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 
 export type OneSignalNotifyType = 'message' | 'photo' | 'voice' | 'call' | 'test';
 
@@ -555,51 +556,77 @@ export function getOneSignalDiagnostics(expectedUid?: string | null): OneSignalD
   };
 }
 
+let cachedHealthResult: { value: NotifyServerHealthResult; expiresAt: number } | null = null;
+let inFlightHealthCheck: Promise<NotifyServerHealthResult> | null = null;
+
 /**
  * Pings GET /health on the WaveLink / Render server to verify reachability and OneSignal server config.
+ * Deduplicates concurrent checks and caches healthy responses for 30s unless `forceRefresh: true`.
  */
-export async function checkNotifyServerHealth(): Promise<NotifyServerHealthResult> {
-  const startedAt = Date.now();
-  const checkedAt = new Date().toISOString();
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 12000);
-  try {
-    const resp = await fetch(buildApiUrl('/health'), {
-      method: 'GET',
-      cache: 'no-store',
-      signal: controller.signal
-    });
-    const latencyMs = Date.now() - startedAt;
-    const data = await resp.json().catch(() => ({}));
-    const isOk = Boolean(resp.ok && (data?.status === 'ok' || data?.ok !== false));
-    const missingEnvList = Array.isArray(data?.missingEnvVars) && data.missingEnvVars.length > 0
-      ? `Missing env: ${data.missingEnvVars.join(', ')}`
-      : undefined;
-    return {
-      reachable: isOk,
-      httpStatus: resp.status,
-      latencyMs,
-      onesignalConfigured: Boolean(data?.onesignalConfigured ?? true),
-      appIdConfigured: Boolean(data?.onesignalAppIdConfigured ?? true),
-      error: isOk ? missingEnvList : data?.error || `HTTP ${resp.status}`,
-      checkedAt
-    };
-  } catch (err: any) {
-    return {
-      reachable: false,
-      httpStatus: 0,
-      latencyMs: Date.now() - startedAt,
-      onesignalConfigured: false,
-      appIdConfigured: false,
-      error:
-        err?.name === 'AbortError'
-          ? 'Health request timed out (server may be waking up from Render sleep).'
-          : err?.message || String(err) || 'Could not reach server /health.',
-      checkedAt
-    };
-  } finally {
-    window.clearTimeout(timer);
+export async function checkNotifyServerHealth(
+  options?: { forceRefresh?: boolean }
+): Promise<NotifyServerHealthResult> {
+  const forceRefresh = Boolean(options && typeof options === 'object' && options.forceRefresh === true);
+  if (!forceRefresh && cachedHealthResult && cachedHealthResult.expiresAt > Date.now()) {
+    return cachedHealthResult.value;
   }
+  if (!forceRefresh && inFlightHealthCheck) {
+    return inFlightHealthCheck;
+  }
+
+  const runCheck = (async (): Promise<NotifyServerHealthResult> => {
+    const startedAt = Date.now();
+    const checkedAt = new Date().toISOString();
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12000);
+    try {
+      const resp = await apiFetch(buildApiUrl('/health'), {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      const latencyMs = Date.now() - startedAt;
+      const data = await safeReadApiJson<Record<string, any>>(resp);
+      const isOk = Boolean(resp.ok && (data?.status === 'ok' || data?.ok !== false));
+      const missingEnvList = Array.isArray(data?.missingEnvVars) && data.missingEnvVars.length > 0
+        ? `Missing env: ${data.missingEnvVars.join(', ')}`
+        : undefined;
+      const result: NotifyServerHealthResult = {
+        reachable: isOk,
+        httpStatus: resp.status,
+        latencyMs,
+        onesignalConfigured: Boolean(data?.onesignalConfigured ?? true),
+        appIdConfigured: Boolean(data?.onesignalAppIdConfigured ?? true),
+        error: isOk ? missingEnvList : data?.error || `HTTP ${resp.status}`,
+        checkedAt
+      };
+      if (isOk) {
+        cachedHealthResult = { value: result, expiresAt: Date.now() + 30_000 };
+      }
+      return result;
+    } catch (err: any) {
+      return {
+        reachable: false,
+        httpStatus: 0,
+        latencyMs: Date.now() - startedAt,
+        onesignalConfigured: false,
+        appIdConfigured: false,
+        error:
+          err?.name === 'AbortError'
+            ? 'Health request timed out (server may be waking up from Render sleep).'
+            : err?.message || String(err) || 'Could not reach server /health.',
+        checkedAt
+      };
+    } finally {
+      window.clearTimeout(timer);
+      inFlightHealthCheck = null;
+    }
+  })();
+
+  if (!forceRefresh) {
+    inFlightHealthCheck = runCheck;
+  }
+  return runCheck;
 }
 
 export interface TriggerNotifyParams {
@@ -701,7 +728,7 @@ export async function sendOneSignalNotifyRequest(
 
     while (attempt <= MAX_NOTIFY_RETRIES) {
       attempt += 1;
-      resp = await fetch(buildApiUrl('/api/notify'), {
+      resp = await apiFetch(buildApiUrl('/api/notify'), {
         method: 'POST',
         headers,
         keepalive: true,

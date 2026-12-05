@@ -11,6 +11,7 @@
 
 import { doc, updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
 import { db, getAuthHeaders } from '../firebase';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 import {
   checkTextModerationLocal,
   getUserRestrictionStatus,
@@ -119,7 +120,7 @@ export async function validateAndModerateText(
     const headers = await getAuthHeaders();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
-    const resp = await fetch('/api/moderation/check-text', {
+    const resp = await apiFetch('/api/moderation/check-text', {
       method: 'POST',
       headers,
       signal: controller.signal,
@@ -131,7 +132,7 @@ export async function validateAndModerateText(
     });
     clearTimeout(timer);
 
-    const data = await resp.json().catch(() => ({}));
+    const data = await safeReadApiJson<Record<string, any>>(resp);
 
     if (resp.status === 429) {
       return {
@@ -216,7 +217,7 @@ export async function checkImageSafetyOnce(
     const headers = await getAuthHeaders();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 9000);
-    const resp = await fetch('/api/moderation/check-image', {
+    const resp = await apiFetch('/api/moderation/check-image', {
       method: 'POST',
       headers,
       signal: controller.signal,
@@ -228,7 +229,7 @@ export async function checkImageSafetyOnce(
     });
     clearTimeout(timer);
 
-    const data = await resp.json().catch(() => ({}));
+    const data = await safeReadApiJson<Record<string, any>>(resp);
     if (resp.status === 429) {
       return {
         allowed: false,
@@ -282,7 +283,7 @@ export async function submitContentReport(params: {
   message: string;
 }> {
   const headers = await getAuthHeaders();
-  const resp = await fetch('/api/safety/report', {
+  const resp = await apiFetch('/api/safety/report', {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -299,7 +300,7 @@ export async function submitContentReport(params: {
       details: (params.details || '').trim().slice(0, 500),
     }),
   });
-  const data = await resp.json().catch(() => ({}));
+  const data = await safeReadApiJson<Record<string, any>>(resp);
   if (!resp.ok || !data.success) {
     throw new Error(data.error || 'Could not submit report right now. Please try again.');
   }
@@ -348,11 +349,11 @@ export async function toggleMuteUser(
  */
 export async function fetchModerationQueue(): Promise<ModerationQueueResponse> {
   const headers = await getAuthHeaders();
-  const resp = await fetch('/api/moderation/queue', {
+  const resp = await apiFetch('/api/moderation/queue', {
     method: 'GET',
     headers,
   });
-  const data = await resp.json().catch(() => ({}));
+  const data = await safeReadApiJson<Record<string, any>>(resp);
   if (!resp.ok || !data.success) {
     throw new Error(data.error || 'Could not load moderation queue.');
   }
@@ -384,7 +385,7 @@ export async function executeModerationQueueAction(params: {
   reason?: string;
 }): Promise<{ success: boolean; message: string; appliedStrike?: StrikeLevel }> {
   const headers = await getAuthHeaders();
-  const resp = await fetch('/api/moderation/action', {
+  const resp = await apiFetch('/api/moderation/action', {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -392,7 +393,7 @@ export async function executeModerationQueueAction(params: {
       targetUserId: params.targetUserId || params.targetAuthorId || '',
     }),
   });
-  const data = await resp.json().catch(() => ({}));
+  const data = await safeReadApiJson<Record<string, any>>(resp);
   if (!resp.ok || !data.success) {
     throw new Error(data.error || 'Could not complete moderation action.');
   }
@@ -412,12 +413,12 @@ export async function reviewModerationAppeal(params: {
   resolutionNote?: string;
 }): Promise<{ success: boolean; message: string }> {
   const headers = await getAuthHeaders();
-  const resp = await fetch('/api/safety/appeal/review', {
+  const resp = await apiFetch('/api/safety/appeal/review', {
     method: 'POST',
     headers,
     body: JSON.stringify(params),
   });
-  const data = await resp.json().catch(() => ({}));
+  const data = await safeReadApiJson<Record<string, any>>(resp);
   if (!resp.ok || !data.success) {
     throw new Error(data.error || 'Could not update appeal right now.');
   }
@@ -436,12 +437,12 @@ export async function submitUserAppeal(params: {
   reason: string;
 }): Promise<{ success: boolean; message: string }> {
   const headers = await getAuthHeaders();
-  const resp = await fetch('/api/safety/appeal', {
+  const resp = await apiFetch('/api/safety/appeal', {
     method: 'POST',
     headers,
     body: JSON.stringify(params),
   });
-  const data = await resp.json().catch(() => ({}));
+  const data = await safeReadApiJson<Record<string, any>>(resp);
   if (!resp.ok || !data.success) {
     throw new Error(data.error || 'Could not submit appeal right now.');
   }

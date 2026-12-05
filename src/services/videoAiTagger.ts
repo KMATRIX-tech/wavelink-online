@@ -240,7 +240,7 @@ export async function requestUploadTimeVideoTagging(params: {
       return buildClientFallbackVideoTags(cleanCaption);
     }
 
-    const response = await fetch('/api/ai/tag-video', {
+    const response = await apiFetch('/api/ai/tag-video', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -262,7 +262,7 @@ export async function requestUploadTimeVideoTagging(params: {
       };
     }
 
-    const data = await response.json();
+    const data = await safeReadApiJson<Record<string, any>>(response);
     const matchedCat =
       EXPLORE_CATEGORIES.find(
         (c) => c.toLowerCase() === String(data.category || '').trim().toLowerCase()

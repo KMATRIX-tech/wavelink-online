@@ -14,6 +14,7 @@ import {
   ADMIN_EMAIL,
   getAuthHeaders
 } from '../firebase';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 import { PendingVerification, PaymentRequest, SystemDomain } from '../types';
 import { sendNotification } from './notificationService';
 
@@ -97,7 +98,7 @@ export async function approveVerification(
 
     // 2. Call server function to set user.isPro = true and grant full perks via Admin SDK
     const headers = await getAuthHeaders();
-    const resp = await fetch('/api/admin/approve-verification', {
+    const resp = await apiFetch('/api/admin/approve-verification', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -108,7 +109,7 @@ export async function approveVerification(
       })
     });
     if (!resp.ok) {
-      const errData = await resp.json().catch(() => ({}));
+      const errData = await safeReadApiJson(resp);
       throw new Error(errData.error || 'Server could not approve Pro verification.');
     }
 
@@ -237,7 +238,7 @@ export async function approvePaymentRequest(
 
     // 2. Call server function to set user.isPro = true and grant full perks via Admin SDK
     const headers = await getAuthHeaders();
-    const resp = await fetch('/api/admin/approve-verification', {
+    const resp = await apiFetch('/api/admin/approve-verification', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -248,7 +249,7 @@ export async function approvePaymentRequest(
       })
     });
     if (!resp.ok) {
-      const errData = await resp.json().catch(() => ({}));
+      const errData = await safeReadApiJson(resp);
       throw new Error(errData.error || 'Server could not approve Pro payment request.');
     }
 

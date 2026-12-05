@@ -2357,8 +2357,13 @@ async function startServer() {
       allowedHeaders: [
         'Content-Type',
         'Authorization',
+        'Accept',
+        'Accept-Language',
+        'Cache-Control',
+        'Pragma',
         'X-Requested-With',
         'X-Firebase-AppCheck',
+        'X-WaveLink-Client',
         'X-WaveLink-Uid',
         'X-WaveLink-Email',
         'X-WaveLink-Device-Id',
@@ -2376,6 +2381,8 @@ async function startServer() {
       credentials: true,
     })
   );
+
+  app.set('trust proxy', 1);
 
   app.use(express.json({ limit: '15mb' }));
   app.use('/api', rateLimitGlobal);

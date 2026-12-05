@@ -1,4 +1,5 @@
 import { auth, getAuthHeaders } from '../firebase';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 
 export const WELINK_SYSTEM_INSTRUCTION = `You are WELINK, the warm, intelligent, and official AI Assistant & Community Guide built into the WaveLink social platform.
 HOW TO RESPOND:
@@ -148,7 +149,7 @@ export async function sendWelinkChatMessage(params: {
   const normalizedMessages = normalizeTurnsForRequest(params.messages);
   try {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/welink/chat', {
+    const res = await apiFetch('/api/welink/chat', {
       method: 'POST',
       headers,
       signal: params.signal,
@@ -158,7 +159,7 @@ export async function sendWelinkChatMessage(params: {
       }),
     });
 
-    const data = await res.json().catch(() => ({}));
+    const data = await safeReadApiJson<Record<string, any>>(res);
     if (res.ok && data.success && data.reply) {
       return {
         reply: data.reply,
@@ -193,7 +194,7 @@ export async function sendWelinkChatMessageStream(params: {
   const normalizedMessages = normalizeTurnsForRequest(params.messages);
   try {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/welink/chat-stream', {
+    const res = await apiFetch('/api/welink/chat-stream', {
       method: 'POST',
       headers,
       signal: params.signal,
@@ -201,6 +202,7 @@ export async function sendWelinkChatMessageStream(params: {
         model: params.model || 'gemini-3.8-flash',
         messages: normalizedMessages,
       }),
+      accept: 'text/event-stream'
     });
 
     if (!res.ok || !res.body) {
@@ -388,7 +390,7 @@ export async function generateWelinkImage(params: {
 }): Promise<{ imageUrl: string; caption: string; model: string }> {
   try {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/welink/image', {
+    const res = await apiFetch('/api/welink/image', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -400,7 +402,7 @@ export async function generateWelinkImage(params: {
       }),
     });
 
-    const data = await res.json().catch(() => ({}));
+    const data = await safeReadApiJson<Record<string, any>>(res);
     if (res.ok && data.success && data.imageUrl) {
       const pngUrl = await rasterizeSvgDataUrlToPng(data.imageUrl, params.aspectRatio);
       return {
@@ -461,7 +463,7 @@ export async function sendWelinkVoiceTurn(params: {
   const history = Array.isArray(params.history) ? params.history : [];
   try {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/welink/voice-turn', {
+    const res = await apiFetch('/api/welink/voice-turn', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -469,7 +471,7 @@ export async function sendWelinkVoiceTurn(params: {
         history,
       }),
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await safeReadApiJson<Record<string, any>>(res);
     if (res.ok && data.success && data.reply) {
       return {
         reply: data.reply,
@@ -513,12 +515,12 @@ export async function moderatePostContent(text: string): Promise<ModerationResul
 
   try {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/moderation/check-text', {
+    const res = await apiFetch('/api/moderation/check-text', {
       method: 'POST',
       headers,
       body: JSON.stringify({ text: cleanText, context: 'spark' }),
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await safeReadApiJson<Record<string, any>>(res);
     if (res.status === 429) {
       throw new Error(data.error || 'Safety check is busy right now. Please wait a moment and try again.');
     }
@@ -552,7 +554,7 @@ export async function generatePostCaptions(params: {
   const safeInput = sanitizeAiCaptionText(params.text || '');
   try {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/ai/post-assist', {
+    const res = await apiFetch('/api/ai/post-assist', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -563,7 +565,7 @@ export async function generatePostCaptions(params: {
         isPro: Boolean(params.isPro),
       }),
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await safeReadApiJson<Record<string, any>>(res);
     if (res.ok && data.success && Array.isArray(data.suggestions)) {
       const safeList = data.suggestions
         .map((s: unknown) => sanitizeAiCaptionText(typeof s === 'string' ? s : ''))
@@ -592,7 +594,7 @@ export async function improvePostContent(params: {
   const { sanitizeAiCaptionText } = await import('../utils/contentModeration');
   try {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/ai/post-assist', {
+    const res = await apiFetch('/api/ai/post-assist', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -602,7 +604,7 @@ export async function improvePostContent(params: {
         isPro: Boolean(params.isPro),
       }),
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await safeReadApiJson<Record<string, any>>(res);
     if (res.ok && data.success && typeof data.improvedText === 'string') {
       return sanitizeAiCaptionText(data.improvedText) || params.text;
     }

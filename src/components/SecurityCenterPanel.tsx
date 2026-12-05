@@ -43,6 +43,13 @@ import {
 } from '../firebase';
 import { ActiveSessionDoc, UserPrivacySettings } from '../types';
 import { sanitizeUserFacingError } from '../utils/safetyFilters';
+import {
+  apiFetch,
+  cachedApiFetchJson,
+  invalidateApiCache,
+  registerDeviceSessionOnce,
+  safeReadApiJson
+} from '../utils/apiClient';
 
 interface SecurityCenterPanelProps {
   onOpenPasswordSection?: () => void;
@@ -118,29 +125,34 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     syncEnrolledFactors();
   }, [currentUser?.uid, currentUser?.emailVerified, syncEnrolledFactors]);
 
-  const loadActiveSessions = useCallback(async () => {
+  const loadActiveSessions = useCallback(async (forceRefresh = false) => {
     if (!currentUser) return;
     setIsLoadingSessions(true);
     try {
       const headers = await getAuthHeaders();
       const meta = detectClientDeviceMetadata();
-      // Ensure current session is registered first
-      await fetch('/api/security/sessions/register', {
-        method: 'POST',
+      // Deduplicated: avoids firing /register again if AuthContext already registered this session
+      await registerDeviceSessionOnce(
+        currentUser.uid,
         headers,
-        body: JSON.stringify({
+        {
           ...meta,
           username: userProfile?.username || undefined
-        })
-      }).catch(() => {});
+        }
+      ).catch(() => {});
 
-      const resp = await fetch('/api/security/sessions', {
-        method: 'GET',
-        headers
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && Array.isArray(data.sessions)) {
-        setSessions(data.sessions);
+      const res = await cachedApiFetchJson<{ sessions?: ActiveSessionDoc[] }>(
+        `security_sessions:${currentUser.uid}`,
+        '/api/security/sessions',
+        {
+          method: 'GET',
+          headers,
+          ttlMs: 60_000,
+          forceRefresh
+        }
+      );
+      if (res.ok && Array.isArray(res.data?.sessions)) {
+        setSessions(res.data.sessions);
       } else {
         setSessions([
           {
@@ -174,10 +186,10 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     } finally {
       setIsLoadingSessions(false);
     }
-  }, [currentUser]);
+  }, [currentUser?.uid, userProfile?.username]);
 
   useEffect(() => {
-    loadActiveSessions();
+    loadActiveSessions(false);
   }, [loadActiveSessions]);
 
   // Privacy quick settings state synced with userProfile
@@ -608,16 +620,17 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     setStatusNotice(null);
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/security/sessions/revoke-all', {
+      const resp = await apiFetch('/api/security/sessions/revoke-all', {
         method: 'POST',
         headers,
         body: JSON.stringify({ keepDeviceId: currentDeviceId })
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson(resp);
       if (!resp.ok || !data.success) {
         throw new Error(data.error || 'Could not log out of other devices.');
       }
-      await loadActiveSessions();
+      invalidateApiCache(`security_sessions:${currentUser.uid}`);
+      await loadActiveSessions(true);
       setStatusNotice({
         type: 'success',
         text:
@@ -641,15 +654,16 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     setStatusNotice(null);
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/security/not-me', {
+      const resp = await apiFetch('/api/security/not-me', {
         method: 'POST',
         headers
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson(resp);
       if (!resp.ok || !data.success) {
         throw new Error(data.error || 'Could not execute emergency lock.');
       }
-      await loadActiveSessions();
+      invalidateApiCache(`security_sessions:${currentUser.uid}`);
+      await loadActiveSessions(true);
       setStatusNotice({
         type: 'warning',
         text:
@@ -673,7 +687,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     try {
       const headers = await getAuthHeaders();
       const simulatedDeviceId = `sim_dev_${Date.now().toString(36)}`;
-      const resp = await fetch('/api/security/sessions/register', {
+      const resp = await apiFetch('/api/security/sessions/register', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -683,11 +697,12 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
           browser: 'Chrome'
         })
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson(resp);
       if (!resp.ok || !data.success) {
         throw new Error(data.error || 'Could not trigger login alert test.');
       }
-      await loadActiveSessions();
+      invalidateApiCache(`security_sessions:${currentUser.uid}`);
+      await loadActiveSessions(true);
       setStatusNotice({
         type: 'warning',
         text:
@@ -712,11 +727,11 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     setStatusNotice(null);
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/security/export-data', {
+      const resp = await apiFetch('/api/security/export-data', {
         method: 'GET',
         headers
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson(resp);
       if (!resp.ok || !data.success) {
         throw new Error(data.error || 'Could not prepare data export.');
       }
@@ -965,7 +980,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={loadActiveSessions}
+              onClick={() => loadActiveSessions(true)}
               disabled={isLoadingSessions}
               className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-[var(--bg-subtle)] hover:bg-stone-200/60 text-[#1C1917] border border-[var(--border-hairline)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >

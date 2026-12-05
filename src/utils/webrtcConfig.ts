@@ -1,4 +1,5 @@
 import { auth } from '../firebase';
+import { cachedApiFetchJson } from './apiClient';
 
 /**
  * Shared WebRTC STUN/TURN client helper.
@@ -52,41 +53,39 @@ export async function fetchIceServersForCall(explicitIdToken?: string | null): P
       };
     }
 
-    const res = await fetch('/api/ice-servers', {
+    const uid = auth.currentUser?.uid || 'anon';
+    const result = await cachedApiFetchJson<{
+      iceServers?: RTCIceServer[];
+      fallback?: boolean;
+      missingEnvVars?: string[];
+      reason?: string;
+      error?: string;
+    }>(`ice_servers:${uid}`, '/api/ice-servers', {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${idToken}`,
-        Accept: 'application/json',
+        Accept: 'application/json'
       },
+      ttlMs: 5 * 60 * 1000,
+      shouldCache: (payload) => Array.isArray(payload?.iceServers) && payload.iceServers.length > 0
     });
 
-    if (!res.ok) {
-      let errMsg = `HTTP ${res.status}`;
-      try {
-        const errBody = await res.json();
-        if (typeof errBody?.error === 'string' && errBody.error) {
-          errMsg = errBody.error;
-        }
-      } catch {
-        // ignore JSON parse error
-      }
+    if (!result.ok) {
+      const errMsg =
+        typeof result.data?.error === 'string' && result.data.error
+          ? result.data.error
+          : `HTTP ${result.status}`;
       return {
         iceServers: GOOGLE_STUN_SERVERS,
         hasRelayServers: false,
         isFallback: true,
         missingEnvVars: [],
         reason: errMsg,
-        httpStatus: res.status,
+        httpStatus: result.status,
       };
     }
 
-    const data = (await res.json()) as {
-      iceServers?: RTCIceServer[];
-      fallback?: boolean;
-      missingEnvVars?: string[];
-      reason?: string;
-    };
-
+    const data = result.data || {};
     const servers =
       Array.isArray(data?.iceServers) && data.iceServers.length > 0
         ? data.iceServers
@@ -100,7 +99,7 @@ export async function fetchIceServersForCall(explicitIdToken?: string | null): P
       isFallback,
       missingEnvVars: Array.isArray(data?.missingEnvVars) ? data.missingEnvVars : [],
       reason: typeof data?.reason === 'string' ? data.reason : undefined,
-      httpStatus: res.status,
+      httpStatus: result.status,
     };
   } catch {
     return {

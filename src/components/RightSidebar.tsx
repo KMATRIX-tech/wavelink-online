@@ -35,6 +35,19 @@ const DEFAULT_TRENDING_TAGS = [
   { tag: '#AmapianoEast', count: '4.2k waves', growth: '+15%' }
 ];
 
+const RIGHT_SIDEBAR_CACHE_TTL_MS = 5 * 60 * 1000;
+const rightSidebarSessionCache: {
+  uid: string | null;
+  challenge: CreatorChallenge | null;
+  creators: UserProfile[];
+  fetchedAt: number;
+} = {
+  uid: null,
+  challenge: null,
+  creators: [],
+  fetchedAt: 0
+};
+
 export const RightSidebar: React.FC<RightSidebarProps> = ({
   onNavigateTab,
   onSelectHashtag,
@@ -46,8 +59,14 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   const { t } = useLanguage();
   const [legalDoc, setLegalDoc] = useState<LegalDocType | null>(null);
 
-  const [activeChallenge, setActiveChallenge] = useState<CreatorChallenge | null>(null);
-  const [suggestedCreators, setSuggestedCreators] = useState<UserProfile[]>([]);
+  const [activeChallenge, setActiveChallenge] = useState<CreatorChallenge | null>(() =>
+    rightSidebarSessionCache.challenge
+  );
+  const [suggestedCreators, setSuggestedCreators] = useState<UserProfile[]>(() =>
+    rightSidebarSessionCache.uid === (currentUser?.uid || null)
+      ? rightSidebarSessionCache.creators
+      : []
+  );
   const [followedIds, setFollowedIds] = useState<string[]>(userProfile?.followingIds || []);
 
   const [internalCollapsed, setInternalCollapsed] = useState<boolean>(() => {
@@ -82,11 +101,25 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
     }
   }, [userProfile?.followingIds]);
 
-  // Load weekly challenge & suggested creators with light queries
+  // Load weekly challenge & suggested creators once per cache window
   useEffect(() => {
+    const uid = currentUser?.uid || null;
+    if (
+      rightSidebarSessionCache.uid === uid &&
+      rightSidebarSessionCache.challenge &&
+      Date.now() - rightSidebarSessionCache.fetchedAt < RIGHT_SIDEBAR_CACHE_TTL_MS
+    ) {
+      setActiveChallenge(rightSidebarSessionCache.challenge);
+      setSuggestedCreators(rightSidebarSessionCache.creators);
+      return;
+    }
+
     let isMounted = true;
 
     const loadData = async () => {
+      let resolvedChallenge: CreatorChallenge | null = null;
+      let resolvedCreators: UserProfile[] = [];
+
       // 1. Weekly challenge
       try {
         const qChallenge = query(collection(db, 'creator_challenges'), orderBy('createdAt', 'desc'), limit(1));
@@ -94,9 +127,9 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
         if (!isMounted) return;
         if (!snapChallenge.empty) {
           const d = snapChallenge.docs[0];
-          setActiveChallenge({ id: d.id, ...d.data() } as CreatorChallenge);
+          resolvedChallenge = { id: d.id, ...d.data() } as CreatorChallenge;
         } else {
-          setActiveChallenge({
+          resolvedChallenge = {
             id: 'default_weekly',
             theme: 'Best Campus & Daily Hustle Moment',
             themeSw: 'Wakati Bora wa Chuo au Mihangaiko ya Kila Siku',
@@ -106,26 +139,24 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
             status: 'active',
             createdBy: 'admin',
             createdAt: new Date().toISOString()
-          });
+          };
         }
       } catch {
-        if (isMounted) {
-          setActiveChallenge({
-            id: 'default_weekly',
-            theme: 'Best Campus & Daily Hustle Moment',
-            themeSw: 'Wakati Bora wa Chuo au Mihangaiko ya Kila Siku',
-            hashtag: '#WaveHustleTZ',
-            description: 'Share a photo or reel showing your daily hustle or school life.',
-            deadline: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
-            status: 'active',
-            createdBy: 'admin',
-            createdAt: new Date().toISOString()
-          });
-        }
+        resolvedChallenge = {
+          id: 'default_weekly',
+          theme: 'Best Campus & Daily Hustle Moment',
+          themeSw: 'Wakati Bora wa Chuo au Mihangaiko ya Kila Siku',
+          hashtag: '#WaveHustleTZ',
+          description: 'Share a photo or reel showing your daily hustle or school life.',
+          deadline: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
+          status: 'active',
+          createdBy: 'admin',
+          createdAt: new Date().toISOString()
+        };
       }
 
       // 2. Trending & Suggested creators (single light query limit(8), cached)
-      if (currentUser?.uid) {
+      if (uid) {
         try {
           const qUsers = query(collection(db, 'users'), limit(8));
           const snapUsers = await getDocs(qUsers);
@@ -133,16 +164,24 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
           const allOthers: UserProfile[] = [];
           snapUsers.forEach((d) => {
             const u = { ...(d.data() as UserProfile), id: d.id };
-            if (u.id !== currentUser.uid) {
+            if (u.id !== uid) {
               allOthers.push(u);
             }
           });
           batchCacheUserProfiles(allOthers);
-          setSuggestedCreators(allOthers);
+          resolvedCreators = allOthers;
         } catch {
           // ignore
         }
       }
+
+      if (!isMounted) return;
+      rightSidebarSessionCache.uid = uid;
+      rightSidebarSessionCache.challenge = resolvedChallenge;
+      rightSidebarSessionCache.creators = resolvedCreators;
+      rightSidebarSessionCache.fetchedAt = Date.now();
+      setActiveChallenge(resolvedChallenge);
+      setSuggestedCreators(resolvedCreators);
     };
 
     loadData();

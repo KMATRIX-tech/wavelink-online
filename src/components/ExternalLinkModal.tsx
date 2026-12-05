@@ -4,6 +4,7 @@ import { sendPasswordResetEmail } from 'firebase/auth';
 import { db, auth } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { isInternalWaveLinkUrl } from '../utils/safetyFilters';
+import { cachedApiFetchJson } from '../utils/apiClient';
 import { SystemStatusBannerConfig } from '../types';
 import {
   AlertTriangle,
@@ -31,31 +32,40 @@ export const GlobalServiceStatusBanner: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    // Fetch initial from server fallback
-    fetch('/api/system/status-banner')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (active && data?.banner) {
-          setBanner(data.banner);
+
+    // When authenticated, Firestore real-time listener already delivers the live status banner
+    // without an extra HTTP call to the Render backend.
+    if (user) {
+      const unsub = onSnapshot(
+        doc(db, 'system_config', 'status_banner'),
+        (snap) => {
+          if (active && snap.exists()) {
+            setBanner(snap.data() as SystemStatusBannerConfig);
+          }
+        },
+        () => {}
+      );
+      return () => {
+        active = false;
+        unsub();
+      };
+    }
+
+    // Signed-out fallback: fetch once and cache client-side for 2 minutes
+    cachedApiFetchJson<{ banner?: SystemStatusBannerConfig }>(
+      'system_status_banner',
+      '/api/system/status-banner',
+      { ttlMs: 120_000 }
+    )
+      .then((res) => {
+        if (active && res.ok && res.data?.banner) {
+          setBanner(res.data.banner);
         }
       })
       .catch(() => {});
 
-    // Real-time Firestore listener if authenticated
-    if (!user) return () => { active = false; };
-    const unsub = onSnapshot(
-      doc(db, 'system_config', 'status_banner'),
-      (snap) => {
-        if (snap.exists()) {
-          setBanner(snap.data() as SystemStatusBannerConfig);
-        }
-      },
-      () => {}
-    );
-
     return () => {
       active = false;
-      unsub();
     };
   }, [user?.uid]);
 

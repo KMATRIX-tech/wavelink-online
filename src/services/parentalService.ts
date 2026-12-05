@@ -1,4 +1,10 @@
 import { auth } from '../firebase';
+import {
+  apiFetch,
+  cachedApiFetchJson,
+  invalidateApiCache,
+  safeReadApiJson
+} from '../utils/apiClient';
 import type {
   ParentalControlsConfig,
   ParentalLinkedTeenSummary,
@@ -242,12 +248,22 @@ export async function requestParentLink(parentEmail: string): Promise<{
   error?: string;
 }> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/parental/request-link', {
+  const resp = await apiFetch('/api/parental/request-link', {
     method: 'POST',
     headers,
     body: JSON.stringify({ parentEmail: parentEmail.trim().toLowerCase() })
   });
-  return resp.json().catch(() => ({ success: false, error: 'Network error.' }));
+  const data = await safeReadApiJson<{
+    success: boolean;
+    maskedEmail?: string;
+    emailSent?: boolean;
+    message?: string;
+    error?: string;
+  }>(resp);
+  if (resp.ok && data?.success) {
+    invalidateApiCache('parental_');
+  }
+  return Object.keys(data).length > 0 ? data : { success: false, error: 'Network error.' };
 }
 
 export async function verifyParentLink(payload: {
@@ -264,15 +280,27 @@ export async function verifyParentLink(payload: {
   error?: string;
 }> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/parental/verify-link', {
+  const resp = await apiFetch('/api/parental/verify-link', {
     method: 'POST',
     headers,
     body: JSON.stringify(payload)
   });
-  return resp.json().catch(() => ({ success: false, error: 'Network error.' }));
+  const data = await safeReadApiJson<{
+    success: boolean;
+    alreadyVerified?: boolean;
+    teenUid?: string;
+    teenDisplayName?: string;
+    controls?: ParentalControlsConfig;
+    message?: string;
+    error?: string;
+  }>(resp);
+  if (resp.ok && data?.success) {
+    invalidateApiCache('parental_');
+  }
+  return Object.keys(data).length > 0 ? data : { success: false, error: 'Network error.' };
 }
 
-export async function fetchTeenParentalStatus(): Promise<{
+export async function fetchTeenParentalStatus(forceRefresh = false): Promise<{
   success: boolean;
   isUnder18?: boolean;
   turns18At?: string | null;
@@ -285,8 +313,27 @@ export async function fetchTeenParentalStatus(): Promise<{
   error?: string;
 }> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/parental/teen-status', { method: 'GET', headers });
-  return resp.json().catch(() => ({ success: false, error: 'Network error.' }));
+  const uid = auth.currentUser?.uid || 'anon';
+  const res = await cachedApiFetchJson<{
+    success: boolean;
+    isUnder18?: boolean;
+    turns18At?: string | null;
+    parentalStatus?: 'none' | 'unverified_teen' | 'pending_parent' | 'linked';
+    parentEmailMasked?: string | null;
+    verifiedAt?: string | null;
+    controls?: ParentalControlsConfig | null;
+    todayMinutes?: number;
+    deletionRequested?: boolean;
+    error?: string;
+  }>(`parental_teen_status:${uid}`, '/api/parental/teen-status', {
+    method: 'GET',
+    headers,
+    ttlMs: 120_000,
+    forceRefresh
+  });
+  return Object.keys(res.data || {}).length > 0
+    ? res.data
+    : { success: false, error: 'Network error.' };
 }
 
 export async function syncTeenScreenTime(deltaMinutes: number): Promise<{
@@ -296,25 +343,38 @@ export async function syncTeenScreenTime(deltaMinutes: number): Promise<{
   if (deltaMinutes <= 0) return { success: true };
   try {
     const headers = await getBearerHeaders();
-    const resp = await fetch('/api/parental/sync-screen-time', {
+    const resp = await apiFetch('/api/parental/sync-screen-time', {
       method: 'POST',
       headers,
       body: JSON.stringify({ date: getLocalDateKey(), deltaMinutes })
     });
-    return resp.json().catch(() => ({ success: false }));
+    const data = await safeReadApiJson<{ success: boolean; todayMinutes?: number }>(resp);
+    return Object.keys(data).length > 0 ? data : { success: false };
   } catch {
     return { success: false };
   }
 }
 
-export async function fetchParentDashboard(): Promise<{
+export async function fetchParentDashboard(forceRefresh = false): Promise<{
   success: boolean;
   teens?: ParentalLinkedTeenSummary[];
   error?: string;
 }> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/parental/dashboard', { method: 'GET', headers });
-  return resp.json().catch(() => ({ success: false, error: 'Network error.' }));
+  const uid = auth.currentUser?.uid || 'anon';
+  const res = await cachedApiFetchJson<{
+    success: boolean;
+    teens?: ParentalLinkedTeenSummary[];
+    error?: string;
+  }>(`parental_dashboard:${uid}`, '/api/parental/dashboard', {
+    method: 'GET',
+    headers,
+    ttlMs: 120_000,
+    forceRefresh
+  });
+  return Object.keys(res.data || {}).length > 0
+    ? res.data
+    : { success: false, error: 'Network error.' };
 }
 
 export async function updateTeenControlsByParent(
@@ -326,12 +386,20 @@ export async function updateTeenControlsByParent(
   error?: string;
 }> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/parental/update-controls', {
+  const resp = await apiFetch('/api/parental/update-controls', {
     method: 'POST',
     headers,
     body: JSON.stringify({ teenUid, controls })
   });
-  return resp.json().catch(() => ({ success: false, error: 'Network error.' }));
+  const data = await safeReadApiJson<{
+    success: boolean;
+    controls?: ParentalControlsConfig;
+    error?: string;
+  }>(resp);
+  if (resp.ok && data?.success) {
+    invalidateApiCache('parental_');
+  }
+  return Object.keys(data).length > 0 ? data : { success: false, error: 'Network error.' };
 }
 
 export async function submitTeenFollowRequest(teenUid: string): Promise<{
@@ -341,12 +409,18 @@ export async function submitTeenFollowRequest(teenUid: string): Promise<{
   error?: string;
 }> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/parental/follow-request', {
+  const resp = await apiFetch('/api/parental/follow-request', {
     method: 'POST',
     headers,
     body: JSON.stringify({ teenUid })
   });
-  return resp.json().catch(() => ({ success: false, error: 'Network error.' }));
+  const data = await safeReadApiJson<{
+    success: boolean;
+    pendingApproval?: boolean;
+    message?: string;
+    error?: string;
+  }>(resp);
+  return Object.keys(data).length > 0 ? data : { success: false, error: 'Network error.' };
 }
 
 export async function decideTeenFollowerByParent(
@@ -354,12 +428,16 @@ export async function decideTeenFollowerByParent(
   decision: 'approve' | 'decline'
 ): Promise<{ success: boolean; decision?: string; error?: string }> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/parental/approve-follower', {
+  const resp = await apiFetch('/api/parental/approve-follower', {
     method: 'POST',
     headers,
     body: JSON.stringify({ requestId, decision })
   });
-  return resp.json().catch(() => ({ success: false, error: 'Network error.' }));
+  const data = await safeReadApiJson<{ success: boolean; decision?: string; error?: string }>(resp);
+  if (resp.ok && data?.success) {
+    invalidateApiCache('parental_');
+  }
+  return Object.keys(data).length > 0 ? data : { success: false, error: 'Network error.' };
 }
 
 export async function triggerParentalAlert(
@@ -369,7 +447,7 @@ export async function triggerParentalAlert(
 ): Promise<void> {
   try {
     const headers = await getBearerHeaders();
-    await fetch('/api/parental/trigger-alert', {
+    await apiFetch('/api/parental/trigger-alert', {
       method: 'POST',
       headers,
       body: JSON.stringify({ teenUid, type, actorName })
@@ -381,12 +459,16 @@ export async function triggerParentalAlert(
 
 export async function markParentAlertsRead(teenUid: string): Promise<{ success: boolean }> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/parental/alerts/mark-read', {
+  const resp = await apiFetch('/api/parental/alerts/mark-read', {
     method: 'POST',
     headers,
     body: JSON.stringify({ teenUid })
   });
-  return resp.json().catch(() => ({ success: false }));
+  const data = await safeReadApiJson<{ success: boolean }>(resp);
+  if (resp.ok && data?.success) {
+    invalidateApiCache('parental_');
+  }
+  return Object.keys(data).length > 0 ? data : { success: false };
 }
 
 export async function unlinkTeenByParent(teenUid: string): Promise<{
@@ -395,12 +477,20 @@ export async function unlinkTeenByParent(teenUid: string): Promise<{
   error?: string;
 }> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/parental/unlink', {
+  const resp = await apiFetch('/api/parental/unlink', {
     method: 'POST',
     headers,
     body: JSON.stringify({ teenUid })
   });
-  return resp.json().catch(() => ({ success: false, error: 'Network error.' }));
+  const data = await safeReadApiJson<{
+    success: boolean;
+    message?: string;
+    error?: string;
+  }>(resp);
+  if (resp.ok && data?.success) {
+    invalidateApiCache('parental_');
+  }
+  return Object.keys(data).length > 0 ? data : { success: false, error: 'Network error.' };
 }
 
 export async function requestTeenDeletionByParent(
@@ -413,10 +503,19 @@ export async function requestTeenDeletionByParent(
   error?: string;
 }> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/parental/request-deletion', {
+  const resp = await apiFetch('/api/parental/request-deletion', {
     method: 'POST',
     headers,
     body: JSON.stringify({ teenUid, reason })
   });
-  return resp.json().catch(() => ({ success: false, error: 'Network error.' }));
+  const data = await safeReadApiJson<{
+    success: boolean;
+    requestId?: string;
+    message?: string;
+    error?: string;
+  }>(resp);
+  if (resp.ok && data?.success) {
+    invalidateApiCache('parental_');
+  }
+  return Object.keys(data).length > 0 ? data : { success: false, error: 'Network error.' };
 }

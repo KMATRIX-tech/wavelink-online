@@ -42,6 +42,13 @@ import {
 } from '../firebase';
 import { migrateDataUrlImageToCloudinary } from '../utils/mediaStorage';
 import {
+  apiFetch,
+  cachedApiFetchJson,
+  invalidateApiCache,
+  registerDeviceSessionOnce,
+  safeReadApiJson
+} from '../utils/apiClient';
+import {
   normalizeUsernameHandle,
   isPlaceholderUsername,
   isGeneratedWaveUsernamePattern,
@@ -521,17 +528,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/admin/verify', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          email: activeUser.email,
-          isSubAdmin: Boolean(userProfile?.isSubAdmin || userProfile?.role === 'sub_admin'),
-          passiveCheck
-        })
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && data?.authorized) {
+      const verifyResult = passiveCheck
+        ? await cachedApiFetchJson<Record<string, any>>(
+            `admin_verify:${activeUser.uid}`,
+            '/api/admin/verify',
+            {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                email: activeUser.email,
+                isSubAdmin: Boolean(userProfile?.isSubAdmin || userProfile?.role === 'sub_admin'),
+                passiveCheck: true
+              }),
+              ttlMs: 120_000,
+              shouldCache: (payload) => Boolean(payload?.authorized)
+            }
+          )
+        : await (async () => {
+            const resp = await apiFetch('/api/admin/verify', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                email: activeUser.email,
+                isSubAdmin: Boolean(userProfile?.isSubAdmin || userProfile?.role === 'sub_admin'),
+                passiveCheck: false
+              })
+            });
+            const payload = await safeReadApiJson<Record<string, any>>(resp);
+            return { ok: resp.ok, status: resp.status, data: payload, fromCache: false };
+          })();
+
+      const data = verifyResult.data || {};
+      if (verifyResult.ok && data?.authorized) {
         if (typeof data.ownerSessionToken === 'string' && data.ownerSessionToken.trim()) {
           try {
             sessionStorage.setItem(OWNER_SESSION_STORAGE_KEY, data.ownerSessionToken.trim());
@@ -603,7 +631,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const idToken = await activeUser.getIdToken(true);
-      const resp = await fetch('/api/auth/owner-signin', {
+      const resp = await apiFetch('/api/auth/owner-signin', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -617,7 +645,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         })
       });
 
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson(resp);
+      invalidateApiCache(`admin_verify:${activeUser.uid}`);
       if (!resp.ok || !data?.success) {
         const failedCheck =
           typeof data?.failedCheck === 'string' && data.failedCheck.trim()
@@ -1033,17 +1062,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         syncExistingDeviceTokenState(user.uid, data.notificationSettings).catch(() => {});
       }
 
-      // Register active device session for Security Center & New-Device Login Alerts
+      // Register active device session (deduplicated once per 30m per uid:deviceId)
       try {
         const deviceMeta = detectClientDeviceMetadata();
         const sessionHeaders = await getAuthHeaders();
-        fetch('/api/security/sessions/register', {
-          method: 'POST',
-          headers: sessionHeaders,
-          body: JSON.stringify({
-            ...deviceMeta,
-            username: customUsername || userProfile?.username || ''
-          })
+        registerDeviceSessionOnce(user.uid, sessionHeaders, {
+          ...deviceMeta,
+          username: customUsername || userProfile?.username || ''
         }).catch(() => {});
       } catch {
         // non-blocking session registration
@@ -1634,12 +1659,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     // Check server-side temporary lockout (15-min lockout after 5 failed attempts)
     try {
-      const serverLockResp = await fetch('/api/auth/check-lockout', {
+      const serverLockResp = await apiFetch('/api/auth/check-lockout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanEmail })
       });
-      const serverLockData = await serverLockResp.json().catch(() => ({}));
+      const serverLockData = await safeReadApiJson(serverLockResp);
       if (serverLockData?.locked) {
         throw new Error(
           serverLockData.message ||
@@ -1660,7 +1685,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       res.user
         .getIdToken()
         .then((token) =>
-          fetch('/api/auth/clear-failed-login', {
+          apiFetch('/api/auth/clear-failed-login', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -1678,12 +1703,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       const attempt = recordClientFailedLogin();
       try {
-        const recResp = await fetch('/api/auth/record-failed-login', {
+        const recResp = await apiFetch('/api/auth/record-failed-login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: cleanEmail })
         });
-        const recData = await recResp.json().catch(() => ({}));
+        const recData = await safeReadApiJson(recResp);
         if (recData?.locked) {
           throw new Error(
             recData.message ||
@@ -1713,12 +1738,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           'Password must be between 8 and 24 characters and contain at least one letter and one number.'
       );
     }
-    const serverPwResp = await fetch('/api/auth/validate-password', {
+    const serverPwResp = await apiFetch('/api/auth/validate-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: pass })
     });
-    const serverPwData = await serverPwResp.json().catch(() => ({}));
+    const serverPwData = await safeReadApiJson(serverPwResp);
     if (!serverPwResp.ok || !serverPwData.valid) {
       throw new Error(
         serverPwData.error ||
@@ -1846,6 +1871,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const uid = currentUser?.uid;
 
       // Immediately transition UI to signed-out state when the user presses Log Out
+      invalidateApiCache();
       setCurrentUser(null);
       setUserProfile(null);
       setServerVerifiedRole('user');
@@ -1899,12 +1925,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
     }
 
-    const serverPwResp = await fetch('/api/auth/validate-password', {
+    const serverPwResp = await apiFetch('/api/auth/validate-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: cleanNew })
     });
-    const serverPwData = await serverPwResp.json().catch(() => ({}));
+    const serverPwData = await safeReadApiJson(serverPwResp);
     if (!serverPwResp.ok || !serverPwData.valid) {
       throw new Error(
         'Please choose a password with eight to twenty-four characters, including a letter and a number.'
@@ -1934,7 +1960,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ).catch(() => {});
       try {
         const headers = await getAuthHeaders();
-        await fetch('/api/security/password-updated', { method: 'POST', headers });
+        await apiFetch('/api/security/password-updated', { method: 'POST', headers });
       } catch {
         // non-blocking
       }
@@ -2531,7 +2557,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let autoHiddenByServer = false;
     try {
       const headers = await getAuthHeaders();
-      const srvResp = await fetch('/api/safety/report', {
+      const srvResp = await apiFetch('/api/safety/report', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -2542,7 +2568,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           reason: cleanReason
         })
       });
-      const srvData = await srvResp.json().catch(() => ({}));
+      const srvData = await safeReadApiJson(srvResp);
       if (srvResp.ok && srvData?.success) {
         autoHiddenByServer = Boolean(srvData.autoHidden);
       }
@@ -2580,7 +2606,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!activeUser || !activeUser.email) {
       throw new Error('Please sign in with an email address first.');
     }
-    const resp = await fetch('/api/auth/check-verification-cooldown', {
+    const resp = await apiFetch('/api/auth/check-verification-cooldown', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2588,7 +2614,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         email: activeUser.email
       })
     });
-    const data = await resp.json().catch(() => ({}));
+    const data = await safeReadApiJson(resp);
     if (!resp.ok || !data.success) {
       throw new Error(data.error || 'Please wait before resending the verification email.');
     }
@@ -2691,7 +2717,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await removeCurrentDeviceFcmToken(uid).catch(() => {});
     try {
       const headers = await getAuthHeaders();
-      await fetch('/api/security/delete-account', {
+      await apiFetch('/api/security/delete-account', {
         method: 'POST',
         headers,
         body: JSON.stringify({ uid })
@@ -2888,7 +2914,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Roles can ONLY be changed by a server function (client writes to role are blocked by Firestore rules)
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/admin/role', {
+      const resp = await apiFetch('/api/admin/role', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -2902,7 +2928,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (resp.ok) {
         serverSucceeded = true;
       } else {
-        const errJson = await resp.json().catch(() => ({}));
+        const errJson = await safeReadApiJson(resp);
         lastErr = new Error(errJson.error || 'Could not update role on server.');
       }
     } catch (err) {
@@ -2949,7 +2975,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Pro status can ONLY be changed by a server function (client writes to isPro are blocked by Firestore rules)
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/admin/grant-pro', {
+      const resp = await apiFetch('/api/admin/grant-pro', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -2963,7 +2989,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (resp.ok) {
         serverSucceeded = true;
       } else {
-        const errJson = await resp.json().catch(() => ({}));
+        const errJson = await safeReadApiJson(resp);
         lastErr = new Error(errJson.error || 'Could not update Pro status on server.');
       }
     } catch (err) {
@@ -2996,12 +3022,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearLegacyLocalProPass(currentUser.uid);
 
     const headers = await getAuthHeaders();
-    const resp = await fetch('/api/pro/redeem-coupon', {
+    const resp = await apiFetch('/api/pro/redeem-coupon', {
       method: 'POST',
       headers,
       body: JSON.stringify({ code: clean }),
     });
-    const data = await resp.json().catch(() => ({}));
+    const data = await safeReadApiJson(resp);
     if (!resp.ok || !data?.success) {
       throw new Error(data?.error || 'Invalid or expired coupon code.');
     }
