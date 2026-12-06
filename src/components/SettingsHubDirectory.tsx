@@ -2,11 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   User,
   AtSign,
-  Crown,
   KeyRound,
   Lock,
-  ShieldCheck,
-  Shield,
   Bell,
   Palette,
   BatteryCharging,
@@ -28,6 +25,7 @@ import {
   WifiOff,
   CheckCircle2,
   AlertTriangle,
+  Database,
 } from 'lucide-react';
 import {
   Button,
@@ -45,7 +43,115 @@ import { recordUpgradeFeedback } from '../services/upgradeFeedbackService';
 import { clearLocalAppCache } from '../utils/offlineCache';
 import type { UpgradeCategory, UserPrivacySettings, UserProfile } from '../types';
 
+export type SettingsGroupId =
+  | 'account'
+  | 'privacy'
+  | 'notifications'
+  | 'appearance'
+  | 'name_style'
+  | 'data'
+  | 'help'
+  | 'about'
+  | 'logout';
+
+export interface SettingsGroupMeta {
+  id: SettingsGroupId;
+  title: string;
+  subtitle: string;
+  icon: React.ReactNode;
+  iconBg: string;
+  isDanger?: boolean;
+}
+
+export function getSettingsGroupsMeta(isSw: boolean): SettingsGroupMeta[] {
+  return [
+    {
+      id: 'account',
+      title: isSw ? 'Akaunti' : 'Account',
+      subtitle: isSw
+        ? 'Wasifu, @username, lugha na takwimu'
+        : 'Profile, username, language & creator stats',
+      icon: <User size={17} />,
+      iconBg: 'bg-blue-500/15 text-[#2563EB]',
+    },
+    {
+      id: 'privacy',
+      title: isSw ? 'Faragha na Usalama' : 'Privacy and safety',
+      subtitle: isSw
+        ? 'Neno la siri, muonekano na vichujio vya maudhui'
+        : 'Password, visibility & content filters',
+      icon: <Lock size={17} />,
+      iconBg: 'bg-indigo-500/15 text-indigo-600',
+    },
+    {
+      id: 'notifications',
+      title: isSw ? 'Arifa' : 'Notifications',
+      subtitle: isSw
+        ? 'Arifa za simu, vidokezo vya gumzo na Push Doctor'
+        : 'Push alerts, chat notes & Notification Doctor',
+      icon: <Bell size={17} />,
+      iconBg: 'bg-sky-500/15 text-sky-600',
+    },
+    {
+      id: 'appearance',
+      title: isSw ? 'Muonekano na Mandhari' : 'Appearance and themes',
+      subtitle: isSw
+        ? 'Mandhari, Lite Mode, Hali Rahisi na Kanga'
+        : 'Themes, Lite Mode, Simple Mode & Kanga accents',
+      icon: <Palette size={17} />,
+      iconBg: 'bg-purple-500/15 text-purple-600',
+    },
+    {
+      id: 'name_style',
+      title: isSw ? 'Mtindo wa Jina' : 'Name style',
+      subtitle: isSw
+        ? 'Rangi ya jina, fremu na beji pembeni ya jina'
+        : 'Name color, avatar aura & badge next to your name',
+      icon: <Sparkles size={17} />,
+      iconBg: 'bg-violet-500/15 text-violet-600',
+    },
+    {
+      id: 'data',
+      title: isSw ? 'Data na Hifadhi' : 'Data and storage',
+      subtitle: isSw
+        ? 'Data Saver, hifadhi ya muda na kusakinisha app'
+        : 'Data Saver, local cache & app install',
+      icon: <Database size={17} />,
+      iconBg: 'bg-teal-500/15 text-[#0D9488]',
+    },
+    {
+      id: 'help',
+      title: isSw ? 'Msaada' : 'Help',
+      subtitle: isSw
+        ? 'Nini kipya, dawati la msaada, ripoti tatizo na maswali'
+        : "What's new, support desk, report a problem & FAQs",
+      icon: <HelpCircle size={17} />,
+      iconBg: 'bg-emerald-500/15 text-emerald-600',
+    },
+    {
+      id: 'about',
+      title: isSw ? 'Kuhusu' : 'About',
+      subtitle: isSw
+        ? 'Toleo la WaveLink, Miongozo, Masharti na Faragha'
+        : 'WaveLink version, Guidelines, Terms & Privacy Policy',
+      icon: <Info size={17} />,
+      iconBg: 'bg-stone-500/15 text-[var(--text-secondary)]',
+    },
+    {
+      id: 'logout',
+      title: isSw ? 'Toka' : 'Log out',
+      subtitle: isSw ? 'Ondoka kwa usalama kwenye kifaa hiki' : 'Sign out safely from this device',
+      icon: <LogOut size={17} />,
+      iconBg: 'bg-rose-500/15 text-rose-600',
+      isDanger: true,
+    },
+  ];
+}
+
 export interface SettingsHubDirectoryProps {
+  mode?: 'list' | 'group';
+  selectedGroup?: SettingsGroupId | null;
+  onSelectGroup?: (group: SettingsGroupId | null) => void;
   language: string;
   userProfile: UserProfile | null;
   currentUserUid?: string;
@@ -70,16 +176,7 @@ export interface SettingsHubDirectoryProps {
 
 interface SettingRowItem {
   id: string;
-  group:
-    | 'account'
-    | 'privacy'
-    | 'notifications'
-    | 'appearance'
-    | 'name_style'
-    | 'data'
-    | 'help'
-    | 'about'
-    | 'logout';
+  group: SettingsGroupId;
   title: string;
   subtitle: string;
   keywords: string;
@@ -96,12 +193,13 @@ interface SettingRowItem {
 const APP_VERSION = '2.4.0';
 
 export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
+  mode = 'list',
+  selectedGroup = null,
+  onSelectGroup,
   language,
   userProfile,
   currentUserUid,
   currentUserEmail,
-  isAdmin,
-  isTeenActive,
   isAccountUnder18 = false,
   isSimpleMode,
   onToggleSimpleMode,
@@ -134,8 +232,12 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     onToggleSimpleMode();
     emitAppToast(
       !isSimpleMode
-        ? isSw ? 'Hali Rahisi imewashwa' : 'Simple Mode enabled — saved'
-        : isSw ? 'Hali Rahisi imezimwa' : 'Simple Mode turned off — saved',
+        ? isSw
+          ? 'Hali Rahisi imewashwa'
+          : 'Simple Mode enabled — saved'
+        : isSw
+        ? 'Hali Rahisi imezimwa'
+        : 'Simple Mode turned off — saved',
       'success'
     );
   };
@@ -144,8 +246,12 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     onToggleLiteMode(next);
     emitAppToast(
       next
-        ? isSw ? 'Lite Mode / Battery Saver imewashwa' : 'Lite Mode & Battery Saver enabled — saved'
-        : isSw ? 'Lite Mode imezimwa' : 'Lite Mode turned off — saved',
+        ? isSw
+          ? 'Lite Mode / Battery Saver imewashwa'
+          : 'Lite Mode & Battery Saver enabled — saved'
+        : isSw
+        ? 'Lite Mode imezimwa'
+        : 'Lite Mode turned off — saved',
       'success'
     );
   };
@@ -154,8 +260,12 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     onToggleDataSaver(next);
     emitAppToast(
       next
-        ? isSw ? 'Data Saver (720p) imewashwa' : 'Data Saver enabled (autoplay paused) — saved'
-        : isSw ? 'Data Saver imezimwa (1080p HD)' : 'Data Saver off (videos autoplay automatically) — saved',
+        ? isSw
+          ? 'Data Saver (720p) imewashwa'
+          : 'Data Saver enabled (autoplay paused) — saved'
+        : isSw
+        ? 'Data Saver imezimwa (1080p HD)'
+        : 'Data Saver off (videos autoplay automatically) — saved',
       'success'
     );
   };
@@ -190,7 +300,9 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         impactScore: feedbackType === 'bug' ? 'high' : 'medium',
       });
       emitAppToast(
-        isSw ? 'Asante! Ujumbe wako umetumwa kwa msimamizi.' : 'Sent! Thank you for helping improve WaveLink.',
+        isSw
+          ? 'Asante! Ujumbe wako umetumwa kwa msimamizi.'
+          : 'Sent! Thank you for helping improve WaveLink.',
         'success'
       );
       setFeedbackSubject('');
@@ -203,24 +315,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     }
   };
 
-  const groupsMeta: Array<{
-    id: SettingRowItem['group'];
-    title: string;
-    subtitle: string;
-  }> = useMemo(
-    () => [
-      { id: 'account', title: isSw ? 'Akaunti' : 'Account', subtitle: 'Profile, username, language, Pro badge & creator stats' },
-      { id: 'privacy', title: isSw ? 'Faragha na Usalama' : 'Privacy and safety', subtitle: 'Password, visibility, content filters & family safety' },
-      { id: 'notifications', title: isSw ? 'Arifa' : 'Notifications', subtitle: 'Push alerts, chat notes & Notification Doctor' },
-      { id: 'appearance', title: isSw ? 'Muonekano na Mandhari' : 'Appearance and themes', subtitle: 'Themes, Lite Mode, Simple Mode & Kanga accents' },
-      { id: 'name_style', title: isSw ? 'Mtindo wa Jina' : 'Name style', subtitle: 'Name color, avatar border aura & badge next to your name' },
-      { id: 'data', title: isSw ? 'Data na Hifadhi' : 'Data and storage', subtitle: 'Strict opt-in Data Saver, local cache & PWA install' },
-      { id: 'help', title: isSw ? 'Msaada' : 'Help', subtitle: "What's new, support desk, report a problem & FAQs" },
-      { id: 'about', title: isSw ? 'Kuhusu' : 'About', subtitle: 'WaveLink version, Community Guidelines, Terms & Privacy Policy' },
-      { id: 'logout', title: isSw ? 'Toka' : 'Log out', subtitle: 'Sign out safely from this device' },
-    ],
-    [isSw]
-  );
+  const groupsMeta = useMemo(() => getSettingsGroupsMeta(isSw), [isSw]);
 
   const currentPrivacy: UserPrivacySettings = useMemo(
     () => ({
@@ -250,24 +345,14 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         id: 'edit_profile',
         group: 'account',
         title: isSw ? 'Hariri Wasifu na Jina (@username)' : 'Edit Profile & Username',
-        subtitle: userProfile?.username ? `Signed in as ${userProfile.username}` : 'Update display name, photo, bio & handle',
+        subtitle: userProfile?.username
+          ? `Signed in as ${userProfile.username}`
+          : 'Update display name, photo, bio & handle',
         keywords: 'account profile name bio photo avatar username handle',
         icon: <User size={16} />,
         iconBg: 'bg-blue-500/15 text-[#2563EB]',
         kind: 'link',
         onClick: () => onSelectSection('edit_profile'),
-      },
-      {
-        id: 'pro_verified',
-        group: 'account',
-        title: isSw ? 'WaveLink Pro na Uhakiki' : 'Pro & Verified Badge',
-        subtitle: userProfile?.isPro ? 'Pro membership active' : 'Manage Pro badge, profile effects & 90s HD reels',
-        keywords: 'pro verified badge subscription monetization account',
-        icon: <Crown size={16} />,
-        iconBg: 'bg-amber-500/15 text-amber-600',
-        badge: userProfile?.isPro ? 'Active' : undefined,
-        kind: 'link',
-        onClick: () => onSelectSection('pro'),
       },
       {
         id: 'creator_stats',
@@ -284,7 +369,9 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         id: 'language_toggle',
         group: 'account',
         title: isSw ? 'Lugha ya Programu (Kiswahili / English)' : 'Switch to Kiswahili',
-        subtitle: isSw ? 'Kiswahili kimechaguliwa • Zima kurudi Kiingereza' : 'Currently English • Toggle on for Kiswahili UI',
+        subtitle: isSw
+          ? 'Kiswahili kimechaguliwa • Zima kurudi Kiingereza'
+          : 'Currently English • Toggle on for Kiswahili UI',
         keywords: 'language swahili english kiswahili translation account',
         icon: <Compass size={16} />,
         iconBg: 'bg-emerald-500/15 text-emerald-600',
@@ -296,7 +383,9 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
           onSetLanguage?.(targetLang);
           onUpdateUserProfile?.({ language: targetLang, panAfricanLanguage: targetLang }).catch(() => {});
           emitAppToast(
-            targetLang === 'sw' ? 'Lugha imebadilishwa kuwa Kiswahili' : 'Language switched to English — saved',
+            targetLang === 'sw'
+              ? 'Lugha imebadilishwa kuwa Kiswahili'
+              : 'Language switched to English — saved',
             'success'
           );
         },
@@ -395,7 +484,9 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
           }
           onUpdateUserProfile?.({ sensitiveContentFilter: next }).catch(() => {});
           emitAppToast(
-            next ? 'Sensitive Content Filter enabled — saved' : 'Sensitive Content Filter disabled — saved',
+            next
+              ? 'Sensitive Content Filter enabled — saved'
+              : 'Sensitive Content Filter disabled — saved',
             'success'
           );
         },
@@ -422,34 +513,6 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
           );
         },
       },
-      {
-        id: 'parental_control',
-        group: 'privacy',
-        title: 'Parental Control & Family Safety',
-        subtitle: isTeenActive
-          ? 'Parent link status, limits & transparency'
-          : 'Link as a parent & manage teen safety controls',
-        keywords: 'parental teen family safety screen time child',
-        icon: <ShieldCheck size={16} />,
-        iconBg: 'bg-teal-500/15 text-[#0D9488]',
-        kind: 'link',
-        onClick: () => onSelectSection('parental_control'),
-      },
-      ...(!isTeenActive
-        ? [
-            {
-              id: 'parent_dashboard',
-              group: 'privacy' as const,
-              title: 'Parent Dashboard',
-              subtitle: 'Teen activity summary, screen time, approvals & alerts',
-              keywords: 'parent dashboard teen monitoring approvals alerts',
-              icon: <Shield size={16} />,
-              iconBg: 'bg-indigo-500/15 text-indigo-600',
-              kind: 'link' as const,
-              onClick: () => onSelectSection('parent_dashboard'),
-            },
-          ]
-        : []),
 
       // 3. Notifications
       {
@@ -535,7 +598,9 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         onToggle: (next) => {
           onUpdateUserProfile?.({ kangaBackgroundEnabled: next }).catch(() => {});
           emitAppToast(
-            next ? 'Subtle Kanga Pattern enabled — saved' : 'Subtle Kanga Pattern turned off — saved',
+            next
+              ? 'Subtle Kanga Pattern enabled — saved'
+              : 'Subtle Kanga Pattern turned off — saved',
             'success'
           );
         },
@@ -547,7 +612,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         group: 'name_style',
         title: isSw ? 'Rangi ya Jina, Beji na Fremu' : 'Name Color, Aura & Badge Next to Name',
         subtitle: 'Customize name accent color, avatar aura & highlighted badge',
-        keywords: 'name style color aura border highlighted badge pro effect',
+        keywords: 'name style color aura border highlighted badge effect',
         icon: <Sparkles size={16} />,
         iconBg: 'bg-violet-500/15 text-violet-600',
         kind: 'link',
@@ -585,14 +650,16 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         id: 'install_pwa',
         group: 'data',
         title: 'Install WaveLink App (PWA)',
-        subtitle: isOnline ? 'Online — ready for home screen installation' : 'Offline — cached app shell active',
+        subtitle: isOnline
+          ? 'Online — ready for home screen installation'
+          : 'Offline — cached app shell active',
         keywords: 'install app pwa home screen offline download',
         icon: isOnline ? <Wifi size={16} /> : <WifiOff size={16} />,
         iconBg: isOnline ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600',
         kind: 'custom',
         customRender: (
           <div className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-extrabold text-[var(--text-primary)]">
                 App Installation &amp; Offline Status
               </span>
@@ -696,7 +763,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         group: 'about',
         title: isSw ? 'Kisoma Makubaliano na Masharti' : 'Full Agreement Reader',
         subtitle: 'Review your accepted agreements & community clauses',
-        keywords: 'terms reader agreement data protection monetization about',
+        keywords: 'terms reader agreement data protection about',
         icon: <FileText size={16} />,
         iconBg: 'bg-emerald-500/15 text-emerald-600',
         kind: 'link',
@@ -731,7 +798,9 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         id: 'log_out',
         group: 'logout',
         title: isLoggingOut ? 'Logging Out…' : 'Log Out',
-        subtitle: 'Sign out safely from this device',
+        subtitle: currentUserEmail
+          ? `Signed in as ${currentUserEmail}`
+          : 'Sign out safely from this device',
         keywords: 'logout log out sign out exit account',
         icon: <LogOut size={16} />,
         iconBg: 'bg-rose-600 text-white',
@@ -742,7 +811,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     [
       isSw,
       userProfile?.username,
-      userProfile?.isPro,
+      currentUserEmail,
       isPrivateAccount,
       showOnlineDot,
       sensitiveFilterEnabled,
@@ -750,14 +819,12 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       showChatNotes,
       isKangaAccentOn,
       isAccountUnder18,
-      isTeenActive,
       isLiteMode,
       isSimpleMode,
       isDataSaverOn,
       formattedSaved,
       isOnline,
       isLoggingOut,
-      isAdmin,
       onSelectSection,
       onOpenWhatsNew,
       onUpdateUserProfile,
@@ -767,195 +834,225 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const filteredByGroup = useMemo(() => {
-    const map = new Map<SettingRowItem['group'], SettingRowItem[]>();
-    for (const item of items) {
-      if (normalizedQuery) {
-        const haystack = `${item.title} ${item.subtitle} ${item.keywords}`.toLowerCase();
-        if (!haystack.includes(normalizedQuery)) continue;
-      }
-      const list = map.get(item.group) || [];
-      list.push(item);
-      map.set(item.group, list);
-    }
-    return map;
+  const matchingSearchItems = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return items.filter((item) => {
+      const haystack = `${item.title} ${item.subtitle} ${item.keywords}`.toLowerCase();
+      return haystack.includes(normalizedQuery);
+    });
   }, [items, normalizedQuery]);
 
-  const totalMatches = useMemo(() => {
-    let count = 0;
-    filteredByGroup.forEach((arr) => {
-      count += arr.length;
-    });
-    return count;
-  }, [filteredByGroup]);
+  const groupItems = useMemo(() => {
+    if (!selectedGroup) return [];
+    return items.filter((item) => item.group === selectedGroup);
+  }, [items, selectedGroup]);
+
+  const renderSettingItemRow = (item: SettingRowItem) => {
+    if (item.kind === 'custom' && item.customRender) {
+      return <div key={item.id}>{item.customRender}</div>;
+    }
+
+    if (item.kind === 'toggle') {
+      const checked = Boolean(item.checked);
+      return (
+        <div
+          key={item.id}
+          className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-between gap-3 min-w-0"
+        >
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${item.iconBg}`}
+            >
+              {item.icon}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] break-words">
+                  {item.title}
+                </span>
+                {item.badge && (
+                  <Badge variant={checked ? 'accent' : 'default'}>{item.badge}</Badge>
+                )}
+              </div>
+              <span className="text-[11px] sm:text-xs text-[var(--text-secondary)] block leading-snug break-words mt-0.5">
+                {item.subtitle}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={checked}
+            aria-label={item.title}
+            onClick={() => item.onToggle?.(!checked)}
+            className={`relative inline-flex h-7 w-13 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 wl-pressable ${
+              checked ? 'bg-[var(--accent-primary)]' : 'bg-stone-300 dark:bg-stone-600'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow transition duration-200 ${
+                checked ? 'translate-x-6' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+      );
+    }
+
+    const isDanger = item.kind === 'danger';
+    return (
+      <button
+        key={item.id}
+        type="button"
+        disabled={isDanger && isLoggingOut}
+        onClick={item.onClick}
+        className={`w-full min-h-[56px] p-3.5 rounded-2xl border flex items-center justify-between gap-3 transition text-left cursor-pointer wl-pressable disabled:opacity-50 min-w-0 ${
+          isDanger
+            ? 'bg-rose-500/10 hover:bg-rose-500/15 border-rose-500/30'
+            : 'bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)]/40 border-[var(--border-hairline)]'
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${item.iconBg}`}
+          >
+            {item.icon}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span
+                className={`text-xs sm:text-sm font-extrabold block break-words ${
+                  isDanger
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-[var(--text-primary)]'
+                }`}
+              >
+                {item.title}
+              </span>
+              {item.badge && <Badge variant="accent">{item.badge}</Badge>}
+            </div>
+            <span
+              className={`text-[11px] sm:text-xs block leading-snug break-words mt-0.5 ${
+                isDanger
+                  ? 'text-rose-600/80 dark:text-rose-300/80'
+                  : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              {item.subtitle}
+            </span>
+          </div>
+        </div>
+        <ChevronRight
+          size={16}
+          className={
+            isDanger ? 'text-rose-500 shrink-0' : 'text-[var(--text-secondary)] shrink-0'
+          }
+        />
+      </button>
+    );
+  };
 
   return (
-    <div className="space-y-4">
-      {/* Search Bar */}
-      <Card padding="md" className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-base font-extrabold text-[var(--text-primary)]">
-            {isSw ? 'Mipangilio Yote' : 'Settings'}
-          </h3>
-          <span className="text-xs font-semibold text-[var(--text-secondary)]">
-            {isSw ? 'Hifadhi ya papo hapo' : 'Saves automatically'}
-          </span>
-        </div>
-        <SearchInput
-          value={searchQuery}
-          onChange={setSearchQuery}
-          placeholder={
-            isSw
-              ? 'Tafuta mipangilio (mfano: faragha, data, mandhari, arifa)…'
-              : 'Search settings (e.g. privacy, data saver, theme, password)…'
-          }
-          ariaLabel="Search settings"
-        />
-      </Card>
+    <div className="space-y-3 min-w-0">
+      {mode === 'list' && (
+        <>
+          <div className="min-w-0">
+            <SearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder={
+                isSw
+                  ? 'Tafuta mipangilio (mfano: faragha, data, mandhari)…'
+                  : 'Search settings (privacy, theme, password)…'
+              }
+              ariaLabel="Search settings"
+            />
+          </div>
 
-      {totalMatches === 0 ? (
-        <Card padding="lg" className="text-center space-y-3">
-          <p className="text-sm font-extrabold text-[var(--text-primary)]">
-            No settings match &ldquo;{searchQuery}&rdquo;
-          </p>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Try searching for Account, Privacy, Notifications, Themes, Data Saver, or Log out.
-          </p>
-          <Button variant="secondary" size="sm" onClick={() => setSearchQuery('')}>
-            Clear Search
-          </Button>
-        </Card>
-      ) : (
-        groupsMeta.map((group) => {
-          const groupItems = filteredByGroup.get(group.id);
-          if (!groupItems || groupItems.length === 0) return null;
-
-          return (
-            <Card key={group.id} padding="md" className="space-y-3">
-              <div className="px-1">
-                <h4 className="text-sm font-extrabold text-[var(--text-primary)]">
-                  {group.title}
-                </h4>
-                <p className="text-xs text-[var(--text-secondary)]">{group.subtitle}</p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {groupItems.map((item) => {
-                  if (item.kind === 'custom' && item.customRender) {
-                    return (
-                      <div key={item.id} className="sm:col-span-2">
-                        {item.customRender}
-                      </div>
-                    );
-                  }
-
-                  if (item.kind === 'toggle') {
-                    const checked = Boolean(item.checked);
-                    return (
-                      <div
-                        key={item.id}
-                        className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-between gap-3"
+          {normalizedQuery ? (
+            matchingSearchItems.length === 0 ? (
+              <Card padding="lg" className="text-center space-y-3">
+                <p className="text-sm font-extrabold text-[var(--text-primary)]">
+                  No settings match &ldquo;{searchQuery}&rdquo;
+                </p>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Try searching for Account, Privacy, Notifications, Themes, Data Saver, or Log out.
+                </p>
+                <Button variant="secondary" size="sm" onClick={() => setSearchQuery('')}>
+                  Clear Search
+                </Button>
+              </Card>
+            ) : (
+              <Card padding="sm" className="space-y-2">
+                {matchingSearchItems.map(renderSettingItemRow)}
+              </Card>
+            )
+          ) : (
+            <nav
+              aria-label={isSw ? 'Vikundi vya mipangilio' : 'Settings categories'}
+              className="wavelink-settings-group-list"
+            >
+              {groupsMeta.map((group) => {
+                const isActive = selectedGroup === group.id;
+                return (
+                  <button
+                    key={group.id}
+                    type="button"
+                    onClick={() => onSelectGroup?.(group.id)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`wavelink-settings-group-row ${
+                      group.isDanger
+                        ? 'wavelink-settings-group-row--danger'
+                        : isActive
+                        ? 'wavelink-settings-group-row--active'
+                        : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <span
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${group.iconBg}`}
                       >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div
-                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${item.iconBg}`}
-                          >
-                            {item.icon}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)]">
-                                {item.title}
-                              </span>
-                              {item.badge && (
-                                <Badge variant={checked ? 'accent' : 'default'}>
-                                  {item.badge}
-                                </Badge>
-                              )}
-                            </div>
-                            <span className="text-[11px] sm:text-xs text-[var(--text-secondary)] block leading-snug">
-                              {item.subtitle}
-                            </span>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={checked}
-                          aria-label={item.title}
-                          onClick={() => item.onToggle?.(!checked)}
-                          className={`relative inline-flex h-7 w-13 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 wl-pressable ${
-                            checked
-                              ? 'bg-[var(--accent-primary)]'
-                              : 'bg-stone-300 dark:bg-stone-600'
+                        {group.icon}
+                      </span>
+                      <div className="min-w-0 flex-1 text-left">
+                        <span
+                          className={`text-sm font-extrabold block truncate ${
+                            group.isDanger
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-[var(--text-primary)]'
                           }`}
                         >
-                          <span
-                            aria-hidden="true"
-                            className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow transition duration-200 ${
-                              checked ? 'translate-x-6' : 'translate-x-0'
-                            }`}
-                          />
-                        </button>
+                          {group.title}
+                        </span>
+                        <span className="text-xs text-[var(--text-secondary)] block truncate mt-0.5">
+                          {group.subtitle}
+                        </span>
                       </div>
-                    );
-                  }
-
-                  const isDanger = item.kind === 'danger';
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      disabled={isDanger && isLoggingOut}
-                      onClick={item.onClick}
-                      className={`min-h-[56px] p-3.5 rounded-2xl border flex items-center justify-between gap-3 transition text-left cursor-pointer wl-pressable disabled:opacity-50 ${
-                        isDanger
-                          ? 'bg-rose-500/10 hover:bg-rose-500/15 border-rose-500/30'
-                          : 'bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)]/40 border-[var(--border-hairline)]'
+                    </div>
+                    <ChevronRight
+                      size={17}
+                      className={`shrink-0 ${
+                        group.isDanger
+                          ? 'text-rose-500'
+                          : isActive
+                          ? 'text-[var(--accent-primary)]'
+                          : 'text-[var(--text-secondary)]'
                       }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${item.iconBg}`}
-                        >
-                          {item.icon}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span
-                              className={`text-xs sm:text-sm font-extrabold block ${
-                                isDanger
-                                  ? 'text-rose-600 dark:text-rose-400'
-                                  : 'text-[var(--text-primary)]'
-                              }`}
-                            >
-                              {item.title}
-                            </span>
-                            {item.badge && <Badge variant="accent">{item.badge}</Badge>}
-                          </div>
-                          <span
-                            className={`text-[11px] sm:text-xs block leading-snug ${
-                              isDanger
-                                ? 'text-rose-600/80 dark:text-rose-300/80'
-                                : 'text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            {item.subtitle}
-                          </span>
-                        </div>
-                      </div>
-                      <ChevronRight
-                        size={16}
-                        className={isDanger ? 'text-rose-500 shrink-0' : 'text-[var(--text-secondary)] shrink-0'}
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-            </Card>
-          );
-        })
+                    />
+                  </button>
+                );
+              })}
+            </nav>
+          )}
+        </>
+      )}
+
+      {mode === 'group' && selectedGroup && (
+        <Card padding="md" className="space-y-2.5 min-w-0">
+          {groupItems.map(renderSettingItemRow)}
+        </Card>
       )}
 
       {/* Report a Problem / Send Feedback Modal */}
@@ -1023,7 +1120,11 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
             label="Short summary"
             value={feedbackSubject}
             onChange={(e) => setFeedbackSubject(e.target.value)}
-            placeholder={feedbackType === 'bug' ? 'e.g. Video paused on Explore' : 'e.g. Idea for weekly challenges'}
+            placeholder={
+              feedbackType === 'bug'
+                ? 'e.g. Video paused on Explore'
+                : 'e.g. Idea for weekly challenges'
+            }
             maxLength={90}
           />
 
@@ -1038,11 +1139,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
           />
 
           <div className="flex items-center justify-end gap-2 pt-1">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setIsFeedbackOpen(false)}
-            >
+            <Button type="button" variant="secondary" onClick={() => setIsFeedbackOpen(false)}>
               Cancel
             </Button>
             <Button

@@ -4,7 +4,11 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
-import { lazyWithRetry, clearChunkReloadGuardAfterSuccess } from './utils/lazyWithRetry';
+import {
+  lazyWithRetry,
+  clearChunkReloadGuardAfterSuccess,
+  clearTemporaryAppStatePreservingAuth
+} from './utils/lazyWithRetry';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
@@ -141,10 +145,6 @@ const CreatorAnalyticsView = lazyWithRetry(
   () => import('./components/CreatorAnalyticsView').then((m) => ({ default: m.CreatorAnalyticsView })),
   'CreatorAnalyticsView'
 );
-const MonetizationHub = lazyWithRetry(
-  () => import('./components/MonetizationHub').then((m) => ({ default: m.MonetizationHub })),
-  'MonetizationHub'
-);
 const CallingModal = lazyWithRetry(
   () => import('./components/CallingModal').then((m) => ({ default: m.CallingModal })),
   'CallingModal'
@@ -166,13 +166,7 @@ import {
   ONESIGNAL_CLICK_EVENT
 } from './services/oneSignalService';
 import { GlobalServiceStatusBanner, ExternalLinkInterceptorModal } from './components/ExternalLinkModal';
-import { TeenLockScreen } from './components/TeenLockScreen';
-import {
-  getTeenRestrictionState,
-  getLocalTodayMinutes,
-  addLocalTodayMinutes,
-  syncTeenScreenTime
-} from './services/parentalService';
+
 import { Waves, PhoneCall, PhoneOff, Video, AlertTriangle, Sparkles, Volume2, VolumeX, MessageSquare, Send, X, Bell } from 'lucide-react';
 import type { User as FirebaseUser } from 'firebase/auth';
 
@@ -304,7 +298,6 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         'trending',
         'studio',
         'videos',
-        'monetization',
         'announcements',
         'chat',
         'directory',
@@ -507,6 +500,8 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   const [profileOpenedFromReels, setProfileOpenedFromReels] = useState<boolean>(false);
   const profileOpenedFromReelsRef = useRef<boolean>(false);
   profileOpenedFromReelsRef.current = profileOpenedFromReels;
+  const externalSettingsReturnTabRef = useRef<ActiveTab | null>(null);
+  const [hasExternalSettingsReturn, setHasExternalSettingsReturn] = useState<boolean>(false);
 
   const [showOnboardingFlow, setShowOnboardingFlow] = useState<boolean>(false);
   const [isTourOpen, setIsTourOpen] = useState<boolean>(() => {
@@ -588,6 +583,10 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
       if (fallbackReturnTab && fallbackReturnTab !== activeTabRef.current) {
         saveScrollPosition(`tab_${activeTabRef.current}`);
+        if (fallbackReturnTab !== 'settings') {
+          externalSettingsReturnTabRef.current = null;
+          setHasExternalSettingsReturn(false);
+        }
         setViewedProfileUserId(event.state?.viewedProfileUserId ?? null);
         setActiveTabState(fallbackReturnTab);
         window.setTimeout(() => {
@@ -605,6 +604,27 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   }, [normalizeChatConversationId, isWelinkOpen, isHelpOpen, isTourOpen]);
 
   useEffect(() => {
+    const handleExternalSettingsIntent = () => {
+      if (activeTabRef.current !== 'settings') {
+        externalSettingsReturnTabRef.current = activeTabRef.current;
+        setHasExternalSettingsReturn(true);
+      }
+    };
+    const handleProfileHomeIntent = () => {
+      externalSettingsReturnTabRef.current = null;
+      setHasExternalSettingsReturn(false);
+    };
+    window.addEventListener('wavelink:open-settings-hub', handleExternalSettingsIntent);
+    window.addEventListener('wavelink:open-notification-settings', handleExternalSettingsIntent);
+    window.addEventListener('wavelink:open-profile-home', handleProfileHomeIntent);
+    return () => {
+      window.removeEventListener('wavelink:open-settings-hub', handleExternalSettingsIntent);
+      window.removeEventListener('wavelink:open-notification-settings', handleExternalSettingsIntent);
+      window.removeEventListener('wavelink:open-profile-home', handleProfileHomeIntent);
+    };
+  }, []);
+
+  useEffect(() => {
     if (parentVerifyToken) {
       setActiveTabState('settings');
       setRequestedSettingsSection('parent_dashboard');
@@ -619,38 +639,6 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     }
   }, [parentVerifyToken]);
 
-  // Lightweight Teen Daily Screen-Time Tracker (1-min visible tick, localStorage + 5-min batched server sync, ZERO Firestore listeners)
-  const [teenTodayMinutes, setTeenTodayMinutes] = useState<number>(() =>
-    getLocalTodayMinutes(currentUser?.uid || '')
-  );
-  const unsyncedTeenMinutesRef = useRef<number>(0);
-  const teenRestriction = getTeenRestrictionState(userProfile, teenTodayMinutes);
-
-  useEffect(() => {
-    if (!currentUser?.uid || !teenRestriction.isTeen) return;
-    setTeenTodayMinutes(getLocalTodayMinutes(currentUser.uid));
-
-    const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      const next = addLocalTodayMinutes(currentUser.uid, 1);
-      setTeenTodayMinutes(next);
-      unsyncedTeenMinutesRef.current += 1;
-      if (unsyncedTeenMinutesRef.current >= 5) {
-        const toFlush = unsyncedTeenMinutesRef.current;
-        unsyncedTeenMinutesRef.current = 0;
-        syncTeenScreenTime(toFlush).catch(() => {});
-      }
-    }, 60 * 1000);
-
-    return () => {
-      clearInterval(timer);
-      if (unsyncedTeenMinutesRef.current > 0) {
-        const toFlush = unsyncedTeenMinutesRef.current;
-        unsyncedTeenMinutesRef.current = 0;
-        syncTeenScreenTime(toFlush).catch(() => {});
-      }
-    };
-  }, [currentUser?.uid, teenRestriction.isTeen]);
   const [welinkInitialMode, setWelinkInitialMode] = useState<WelinkMode>('chat');
   const {
     unseenCount: unseenAdminUpdatesCount,
@@ -1054,6 +1042,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     }
     if (tab === 'settings') {
       setViewedProfileUserId(null);
+    } else {
+      externalSettingsReturnTabRef.current = null;
+      setHasExternalSettingsReturn(false);
     }
     if (tab === 'feed') {
       markFeedVisitedNow();
@@ -1760,14 +1751,6 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   ]);
 
   const handleOpenCall = (type: 'video' | 'voice', recipient?: CallRecipient) => {
-    if (teenRestriction.isTeen && !teenRestriction.canUseCalls) {
-      showGlobalToast(
-        teenRestriction.isParentVerified
-          ? 'Voice and video calls are disabled by Parental Control.'
-          : 'Voice and video calls are locked until a parent confirms your Teen Account.'
-      );
-      return;
-    }
     const callRate = checkActionRateLimit(currentUser?.uid || 'user', 'call');
     if (!callRate.allowed) {
       showGlobalToast(callRate.message || 'You are starting calls too fast. Please wait a moment and try again.');
@@ -1775,13 +1758,6 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     }
     if (recipient?.id) {
       const targetCached = getCachedUserProfile(recipient.id);
-      if (targetCached) {
-        const targetTeen = getTeenRestrictionState(targetCached);
-        if (targetTeen.isTeen && !targetTeen.canUseCalls) {
-          showGlobalToast('This teen account cannot receive voice or video calls.');
-          return;
-        }
-      }
       if (
         (userProfile?.blockedUserIds || []).includes(recipient.id) ||
         (currentUser?.uid && targetCached?.blockedUserIds?.includes(currentUser.uid))
@@ -1811,12 +1787,6 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
   const handleAcceptIncomingCall = (overrideMode?: 'video' | 'voice') => {
     if (!incomingCall) return;
-    if (teenRestriction.isTeen && !teenRestriction.canUseCalls) {
-      stopIncomingRingtone();
-      setIncomingCall(null);
-      showGlobalToast('Calls are currently blocked by Parental Control.');
-      return;
-    }
     stopIncomingRingtone();
     const { callId, callerId, callerName, callerPhotoURL, callType, offer } = incomingCall;
     closeCallNotificationInSW(callId).catch(() => {});
@@ -2184,56 +2154,82 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     userProfile?.isBanned ||
     (typeof userProfile?.suspendedUntilMs === 'number' && userProfile.suspendedUntilMs > Date.now())
   ) {
-    return <BannedView onOpenSupport={() => setActiveTab('settings')} />;
+    return (
+      <ErrorBoundary pageName="Account Notice" onReset={() => setActiveTabState('feed')}>
+        <BannedView onOpenSupport={() => setActiveTab('settings')} />
+      </ErrorBoundary>
+    );
   }
 
   return (
     <div className="wavelink-app-shell bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased transition-colors duration-300">
-      {/* Pro Custom App Background Layer (fixed, lazy-loaded, hidden behind call overlays) */}
-      <CustomAppBackgroundLayer hidden={Boolean(activeCall || incomingCall)} />
+      {/* Pro Custom App Background Layer & Global Banners (isolated so a banner hiccup never crashes the app) */}
+      <ErrorBoundary fallback={null} pageName="App Background">
+        <CustomAppBackgroundLayer hidden={Boolean(activeCall || incomingCall)} />
+      </ErrorBoundary>
 
-      {/* Global Offline Connectivity Banner */}
-      <OfflineBanner />
+      <ErrorBoundary fallback={null} pageName="App Banners">
+        {/* Global Offline Connectivity Banner */}
+        <OfflineBanner />
 
-      {/* Global Service Status Banner & Force Password Reset Prompt */}
-      <GlobalServiceStatusBanner />
+        {/* Global Service Status Banner & Force Password Reset Prompt */}
+        <GlobalServiceStatusBanner />
 
-      {/* External Link Safety Warning Modal */}
-      <ExternalLinkInterceptorModal />
+        {/* External Link Safety Warning Modal */}
+        <ExternalLinkInterceptorModal />
 
-      {/* Top in-app warning notice if issued by admin */}
-      <WarningBanner />
+        {/* Top in-app warning notice if issued by admin */}
+        <WarningBanner />
+      </ErrorBoundary>
 
       {/* Top Header Bar */}
-      <TopHeader
-        activeTab={activeTab}
-        onOpenMobileMenu={() => {}}
-        onNavigateTab={(tab) => setActiveTab(tab)}
-        onStartChat={handleStartChatWithUser}
-        onOpenWelink={handleOpenWelink}
-        hasUnreadNotifications={unreadNotificationIds.length > 0}
-        unreadNotificationCount={unreadNotificationIds.length}
-        onSelectHashtag={(tag) => {
-          setSelectedHashtag(tag);
-          setActiveTab('feed');
-        }}
-      />
+      <ErrorBoundary
+        compact
+        pageName="Top Header"
+        onReset={() => bumpTabRetryToken('shell_header')}
+        resetKey={`header_${tabRetryTokens.shell_header || 0}`}
+      >
+        <TopHeader
+          activeTab={activeTab}
+          onOpenMobileMenu={() => {}}
+          onNavigateTab={(tab) => setActiveTab(tab)}
+          onStartChat={handleStartChatWithUser}
+          onOpenWelink={handleOpenWelink}
+          hasUnreadNotifications={unreadNotificationIds.length > 0}
+          unreadNotificationCount={unreadNotificationIds.length}
+          onSelectHashtag={(tag) => {
+            setSelectedHashtag(tag);
+            setActiveTab('feed');
+          }}
+        />
+      </ErrorBoundary>
 
       {/* Step 4 Fallback: "Choose your username" banner for any user still on a wave#### placeholder */}
-      {activeTab !== 'videos' && activeTab !== 'chat' && <ClaimUsernameBanner />}
+      {activeTab !== 'videos' && activeTab !== 'chat' && (
+        <ErrorBoundary fallback={null} pageName="Claim Username Banner">
+          <ClaimUsernameBanner />
+        </ErrorBoundary>
+      )}
 
       {/* Responsive Workspace: Single-Column on Mobile (< 768px) / Left Sidebar + Main View on Desktop (>= 1024px) */}
       <div className="wavelink-body-workspace">
         {/* Desktop Left Sidebar Navigation (strictly >= 1024px) */}
-        <Sidebar
-          activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          isOpenMobile={false}
-          onCloseMobile={() => {}}
-          onOpenWelink={() => handleOpenWelink('chat')}
-          unreadChatCount={unreadChatCount}
-          hasNewPosts={hasNewPosts}
-        />
+        <ErrorBoundary
+          compact
+          pageName="Sidebar"
+          onReset={() => bumpTabRetryToken('shell_sidebar')}
+          resetKey={`sidebar_${tabRetryTokens.shell_sidebar || 0}`}
+        >
+          <Sidebar
+            activeTab={activeTab}
+            setActiveTab={setActiveTab}
+            isOpenMobile={false}
+            onCloseMobile={() => {}}
+            onOpenWelink={() => handleOpenWelink('chat')}
+            unreadChatCount={unreadChatCount}
+            hasNewPosts={hasNewPosts}
+          />
+        </ErrorBoundary>
 
         {/* Main Body View (omit transform page-enter on Explore so fixed 100dvh Reels are never trapped) */}
         <main
@@ -2330,13 +2326,15 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                     <div className="wavelink-page-desktop-center">
                       <StudioEditorView onNavigateToFeed={() => setActiveTab('feed')} />
                     </div>
-                    <RightSidebar
-                      onNavigateTab={(tab) => setActiveTab(tab)}
-                      onSelectHashtag={(tag) => {
-                        setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
-                        setActiveTab('feed');
-                      }}
-                    />
+                    <ErrorBoundary fallback={null} pageName="Right Sidebar">
+                      <RightSidebar
+                        onNavigateTab={(tab) => setActiveTab(tab)}
+                        onSelectHashtag={(tag) => {
+                          setSelectedHashtag(tag.startsWith('#') ? tag : `#${tag}`);
+                          setActiveTab('feed');
+                        }}
+                      />
+                    </ErrorBoundary>
                   </div>
                 </div>
               </Suspense>
@@ -2474,29 +2472,6 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             </ErrorBoundary>
           )}
 
-          {activeTab === 'monetization' && (
-            <ErrorBoundary
-              key={`eb_monetization_${tabRetryTokens.monetization || 0}`}
-              compact
-              pageName="WaveLink Rewards"
-              activeTab={activeTab}
-              resetKey={`monetization_${tabRetryTokens.monetization || 0}`}
-              onReset={() => bumpTabRetryToken('monetization')}
-            >
-              <Suspense
-                fallback={
-                  <div className="max-w-4xl mx-auto px-4 py-6">
-                    <FeedSkeletonList count={3} />
-                  </div>
-                }
-              >
-                <MonetizationHub
-                  key={`monetization_${tabRetryTokens.monetization || 0}`}
-                  onNavigateToFeed={() => setActiveTab('feed')}
-                />
-              </Suspense>
-            </ErrorBoundary>
-          )}
 
           {activeTab === 'admin' && (
             <ErrorBoundary
@@ -2553,6 +2528,22 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                       setParentVerifyTeenUid(null);
                     }}
                     onBackFromProfile={profileOpenedFromReels ? handleBackFromReelsProfile : undefined}
+                    hasExternalSettingsReturn={hasExternalSettingsReturn}
+                    onExitExternalSettings={() => {
+                      const prev = externalSettingsReturnTabRef.current;
+                      externalSettingsReturnTabRef.current = null;
+                      setHasExternalSettingsReturn(false);
+                      if (
+                        typeof window !== 'undefined' &&
+                        window.history.state?.wavelinkTab === 'settings' &&
+                        prev &&
+                        prev !== 'settings'
+                      ) {
+                        window.history.back();
+                        return;
+                      }
+                      setActiveTab(prev && prev !== 'settings' ? prev : 'feed');
+                    }}
                   />
                 </div>
               </Suspense>
@@ -2606,14 +2597,6 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       />
       </ErrorBoundary>
 
-      {/* Teen Account Lock Screen (Daily Time Limit / Bedtime Hours / Parent Pause) */}
-      {teenRestriction.lockReason && (
-        <TeenLockScreen
-          restriction={teenRestriction}
-          parentEmailMasked={userProfile?.parentEmailMasked}
-          onSignOut={() => signOut()}
-        />
-      )}
 
       {/* Unified Once-Only Skippable Onboarding Flow for New Users */}
       {showOnboardingFlow && (
@@ -2641,22 +2624,35 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       )}
 
       {/* Non-blocking Background Spark & Video Upload Queue Progress Trackers */}
-      {activeTab !== 'studio' && <SparkUploadQueueBanner variant="floating" />}
+      {activeTab !== 'studio' && (
+        <ErrorBoundary fallback={null} pageName="Spark Upload Tracker">
+          <SparkUploadQueueBanner variant="floating" />
+        </ErrorBoundary>
+      )}
       {activeTab !== 'feed' && activeTab !== 'studio' && activeTab !== 'videos' && (
-        <VideoUploadProgressChip
-          variant="floating"
-          onViewPost={() => setActiveTab('feed')}
-        />
+        <ErrorBoundary fallback={null} pageName="Video Upload Tracker">
+          <VideoUploadProgressChip
+            variant="floating"
+            onViewPost={() => setActiveTab('feed')}
+          />
+        </ErrorBoundary>
       )}
 
       {/* Bottom Tab Bar on Mobile & Tablet (< 1024px) with safe-area padding */}
-      <MobileBottomNav
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        unreadChatCount={unreadChatCount}
-        hasUnreadNotifications={unreadNotificationIds.length > 0}
-        hasNewPosts={hasNewPosts}
-      />
+      <ErrorBoundary
+        compact
+        pageName="Bottom Navigation"
+        onReset={() => bumpTabRetryToken('shell_bottom_nav')}
+        resetKey={`bottom_nav_${tabRetryTokens.shell_bottom_nav || 0}`}
+      >
+        <MobileBottomNav
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          unreadChatCount={unreadChatCount}
+          hasUnreadNotifications={unreadNotificationIds.length > 0}
+          hasNewPosts={hasNewPosts}
+        />
+      </ErrorBoundary>
 
       {/* Single Floating Assistant Button + Unseen Admin Updates Badge + Brief Toast (hidden on Reels, Chat, Create & active calls) */}
       {!isWelinkOpen &&
@@ -3043,10 +3039,14 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       )}
 
       {/* Gentle Post-Sign-In Notification Opt-In Prompt (never shown on initial load) */}
-      <PushNotificationPrompt />
+      <ErrorBoundary fallback={null} pageName="Notification Prompt">
+        <PushNotificationPrompt />
+      </ErrorBoundary>
 
       {/* Celebration Toast Banner for Milestones */}
-      <CelebrationBanner />
+      <ErrorBoundary fallback={null} pageName="Celebration Banner">
+        <CelebrationBanner />
+      </ErrorBoundary>
 
       {/* Small One-Time Hint Bubble right after the 3-screen welcome tour */}
       {showHintBubble && !isTourOpen && !isHelpOpen && !incomingCall && !activeCall && (
@@ -3128,8 +3128,12 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         </ErrorBoundary>
       )}
       {/* Global App Toasts & PWA Waiting Update Prompt */}
-      <ToastHost />
-      <PWAUpdateBanner />
+      <ErrorBoundary fallback={null} pageName="Toasts">
+        <ToastHost />
+      </ErrorBoundary>
+      <ErrorBoundary fallback={null} pageName="Update Banner">
+        <PWAUpdateBanner />
+      </ErrorBoundary>
     </div>
   );
 }
@@ -3137,6 +3141,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 function RootAppContent() {
   const envValidation = validateFrontendEnvironment();
   const { currentUser, isLoading } = useAuth();
+  const [authScreenRetryToken, setAuthScreenRetryToken] = useState(0);
 
   // 1. Build & Runtime Environment Check
   if (!envValidation.isValid) {
@@ -3179,7 +3184,11 @@ function RootAppContent() {
   // 3. Unauthenticated Screen
   if (!currentUser) {
     return (
-      <ErrorBoundary pageName="Sign In">
+      <ErrorBoundary
+        pageName="Sign In"
+        resetKey={`signin_${authScreenRetryToken}`}
+        onReset={() => setAuthScreenRetryToken((n) => n + 1)}
+      >
         <Suspense
           fallback={
             <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] text-[#0F172A]">
@@ -3187,7 +3196,7 @@ function RootAppContent() {
             </div>
           }
         >
-          <AuthPage />
+          <AuthPage key={`auth_${authScreenRetryToken}`} />
         </Suspense>
       </ErrorBoundary>
     );
@@ -3198,15 +3207,26 @@ function RootAppContent() {
 }
 
 export default function App() {
+  const [rootResetEpoch, setRootResetEpoch] = useState(0);
+
+  const handleRootBoundaryReset = useCallback(() => {
+    clearTemporaryAppStatePreservingAuth();
+    setRootResetEpoch((prev) => prev + 1);
+  }, []);
+
   return (
-    <ErrorBoundary>
+    <ErrorBoundary
+      pageName="WaveLink"
+      resetKey={`root_${rootResetEpoch}`}
+      onReset={handleRootBoundaryReset}
+    >
       <LanguageProvider>
         <AuthProvider>
           <PresenceProvider>
             <ThemeProvider>
               <SimpleModeProvider>
                 <ProfileSheetProvider>
-                  <RootAppContent />
+                  <RootAppContent key={`root_content_${rootResetEpoch}`} />
                 </ProfileSheetProvider>
               </SimpleModeProvider>
             </ThemeProvider>

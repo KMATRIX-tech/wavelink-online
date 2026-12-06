@@ -291,6 +291,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         role="menuitem"
                         onClick={() => {
                           setIsAvatarMenuOpen(false);
+                          try {
+                            localStorage.removeItem('wavelink_settings_initial_section');
+                          } catch {}
+                          window.dispatchEvent(new CustomEvent('wavelink:open-profile-home'));
                           onNavigateTab?.('settings');
                         }}
                         className="w-full p-2.5 rounded-xl bg-[var(--bg-subtle)] hover:opacity-95 text-left flex items-center gap-3 transition cursor-pointer"
@@ -320,6 +324,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         role="menuitem"
                         onClick={() => {
                           setIsAvatarMenuOpen(false);
+                          try {
+                            localStorage.removeItem('wavelink_settings_initial_section');
+                          } catch {}
+                          window.dispatchEvent(new CustomEvent('wavelink:open-profile-home'));
                           onNavigateTab?.('settings');
                         }}
                         className="w-full min-h-[44px] px-3 py-2 rounded-xl hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 text-left transition cursor-pointer"
@@ -448,6 +456,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         role="menuitem"
                         onClick={() => {
                           setIsAvatarMenuOpen(false);
+                          try {
+                            localStorage.setItem('wavelink_settings_initial_section', 'hub');
+                          } catch {}
+                          window.dispatchEvent(new CustomEvent('wavelink:open-settings-hub'));
                           onNavigateTab?.('settings');
                         }}
                         className="w-full min-h-[44px] px-3 py-2 rounded-xl hover:bg-[var(--bg-subtle)] flex items-center gap-2.5 text-left text-xs font-extrabold text-[var(--text-primary)] transition cursor-pointer"

@@ -3,6 +3,7 @@ import {
   Waves,
   RefreshCw,
   AlertTriangle,
+  ArrowLeft,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -26,6 +27,8 @@ interface ErrorBoundaryProps {
   compact?: boolean;
   resetKey?: string | number;
   onReset?: () => void;
+  onBack?: () => void;
+  backLabel?: string;
 }
 
 interface ErrorBoundaryState {
@@ -323,14 +326,26 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 <span>{this.state.isRetrying ? 'Trying again...' : 'Try again'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={this.handleResetAndReload}
-                className="w-full min-h-[2.75rem] py-2.5 px-4 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold rounded-xl transition-all active:scale-[0.98] cursor-pointer text-xs flex items-center justify-center gap-1.5"
-              >
-                <RefreshCw size={14} />
-                <span>Reset</span>
-              </button>
+              <div className={this.props.onBack ? 'grid grid-cols-2 gap-2' : ''}>
+                {this.props.onBack && (
+                  <button
+                    type="button"
+                    onClick={this.props.onBack}
+                    className="w-full min-h-[2.75rem] py-2.5 px-4 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold rounded-xl transition-all active:scale-[0.98] cursor-pointer text-xs flex items-center justify-center gap-1.5"
+                  >
+                    <ArrowLeft size={14} />
+                    <span>{this.props.backLabel || 'Back'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={this.handleResetAndReload}
+                  className="w-full min-h-[2.75rem] py-2.5 px-4 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold rounded-xl transition-all active:scale-[0.98] cursor-pointer text-xs flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw size={14} />
+                  <span>Reset</span>
+                </button>
+              </div>
             </div>
 
             {/* Subtle error summary + Details toggle */}

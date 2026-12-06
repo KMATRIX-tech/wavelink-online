@@ -148,6 +148,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ];
 
   const handleSelectTab = (tab: ActiveTab) => {
+    if (tab === 'settings') {
+      try {
+        localStorage.removeItem('wavelink_settings_initial_section');
+      } catch {}
+      window.dispatchEvent(new CustomEvent('wavelink:open-profile-home'));
+    }
     setActiveTab(tab);
     onCloseMobile();
   };

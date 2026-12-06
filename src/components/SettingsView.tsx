@@ -24,7 +24,6 @@ import {
   UserProfile,
   CallRecipient
 } from '../types';
-import { MobileMoneyPaymentModal } from './MobileMoneyPaymentModal';
 import { DailyRewardModal } from './DailyRewardModal';
 import {
   ArrowLeft,
@@ -172,6 +171,7 @@ const LazySettingsHubDirectory = lazyWithRetry(
   () => import('./SettingsHubDirectory').then((m) => ({ default: m.SettingsHubDirectory })),
   'profile-settings-hub'
 );
+import { getSettingsGroupsMeta, type SettingsGroupId } from './SettingsHubDirectory';
 const LazyProfileNameStylePanel = lazyWithRetry(
   () => import('./ProfileNameStylePanel').then((m) => ({ default: m.ProfileNameStylePanel })),
   'profile-name-style'
@@ -187,14 +187,6 @@ const LazyCreatorAnalyticsView = lazyWithRetry(
 const LazyNotificationSettingsPanel = lazyWithRetry(
   () => import('./NotificationSettingsPanel').then((m) => ({ default: m.NotificationSettingsPanel })),
   'profile-notifications-panel'
-);
-const LazyTeenParentalSettingsPanel = lazyWithRetry(
-  () => import('./TeenParentalSettingsPanel').then((m) => ({ default: m.TeenParentalSettingsPanel })),
-  'profile-parental-control'
-);
-const LazyParentDashboardView = lazyWithRetry(
-  () => import('./ParentDashboardView').then((m) => ({ default: m.ParentDashboardView })),
-  'profile-parent-dashboard'
 );
 const LazyAdminUpdatesManager = lazyWithRetry(
   () => import('./AdminUpdatesManager').then((m) => ({ default: m.AdminUpdatesManager })),
@@ -233,6 +225,8 @@ interface SettingsViewProps {
   parentVerifyTeenUid?: string | null;
   onClearParentVerify?: () => void;
   onBackFromProfile?: () => void;
+  hasExternalSettingsReturn?: boolean;
+  onExitExternalSettings?: () => void;
 }
 
 type SettingsSubSection =
@@ -243,10 +237,7 @@ type SettingsSubSection =
   | 'notifications'
   | 'privacy'
   | 'security'
-  | 'parental_control'
-  | 'parent_dashboard'
   | 'terms'
-  | 'pro'
   | 'support'
   | 'upgrades'
   | 'admin_updates'
@@ -254,6 +245,18 @@ type SettingsSubSection =
   | 'moderation_queue'
   | 'developer'
   | null;
+
+const SETTINGS_SUB_TO_GROUP: Partial<Record<Exclude<SettingsSubSection, null>, SettingsGroupId>> = {
+  edit_profile: 'account',
+  stats: 'account',
+  privacy: 'privacy',
+  security: 'privacy',
+  notifications: 'notifications',
+  appearance: 'appearance',
+  name_style: 'name_style',
+  support: 'help',
+  terms: 'about'
+};
 
 const DEFAULT_PRIVACY_SETTINGS: UserPrivacySettings = {
   profileVisibility: 'public',
@@ -379,7 +382,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   parentVerifyToken,
   parentVerifyTeenUid,
   onClearParentVerify,
-  onBackFromProfile
+  onBackFromProfile,
+  hasExternalSettingsReturn = false,
+  onExitExternalSettings
 }) => {
   const {
     currentUser,
@@ -535,17 +540,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return () => mq.removeEventListener?.('change', onChange);
   }, []);
 
-  // Section & Sub-Screen Navigation State (never remembered when leaving & returning to Profile)
+  // Section & 3-Level Settings Navigation State (never remembered when leaving & returning to Profile)
   const [activeSection, setActiveSection] = useState<ProfileSectionId | null>(() => {
-    if (
-      initialSettingsSection === 'parent_dashboard' ||
-      initialSettingsSection === 'parental_control'
-    ) {
-      return 'settings';
-    }
     if (typeof window !== 'undefined') {
       const requested = localStorage.getItem('wavelink_settings_initial_section');
       if (
+        requested === 'hub' ||
         requested === 'notifications' ||
         requested === 'stats' ||
         requested === 'appearance'
@@ -559,15 +559,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return null;
   });
 
-  const [activeSettingsSub, setActiveSettingsSub] = useState<SettingsSubSection>(() => {
-    if (
-      initialSettingsSection === 'parent_dashboard' ||
-      initialSettingsSection === 'parental_control'
-    ) {
-      return initialSettingsSection;
-    }
+  const [selectedSettingsGroup, setSelectedSettingsGroup] = useState<SettingsGroupId | null>(() => {
     if (typeof window !== 'undefined') {
       const requested = localStorage.getItem('wavelink_settings_initial_section');
+      if (requested === 'notifications') return 'notifications';
+      if (requested === 'stats') return 'account';
+      if (requested === 'appearance') return 'appearance';
+    }
+    return null;
+  });
+
+  const [activeSettingsSub, setActiveSettingsSub] = useState<SettingsSubSection>(() => {
+    if (typeof window !== 'undefined') {
+      const requested = localStorage.getItem('wavelink_settings_initial_section');
+      if (requested === 'hub') {
+        localStorage.removeItem('wavelink_settings_initial_section');
+        return null;
+      }
       if (
         requested === 'notifications' ||
         requested === 'stats' ||
@@ -597,12 +605,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     () => getProfileCacheEntry(effectiveTargetUid)?.followers || []
   );
   const changePasswordSectionRef = React.useRef<HTMLDivElement | null>(null);
+  const prevEffectiveTargetUidRef = React.useRef<string>(effectiveTargetUid);
 
   // Reset navigation & hydrate cached posts/followers when switching viewed user
   useEffect(() => {
+    if (prevEffectiveTargetUidRef.current === effectiveTargetUid) return;
+    prevEffectiveTargetUidRef.current = effectiveTargetUid;
     const desktopNow =
       typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches;
     setActiveSection(desktopNow ? 'posts' : null);
+    setSelectedSettingsGroup(null);
     setActiveSettingsSub(null);
     setSelectedBadgeSheetId(null);
     setSelectedViewerPostId(null);
@@ -630,6 +642,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         activeSection === 'admin_tools')
     ) {
       setActiveSettingsSub(null);
+      setSelectedSettingsGroup(null);
       setActiveSection(isDesktopWide ? 'posts' : null);
     }
   }, [isOwnProfile, activeSection, isDesktopWide]);
@@ -653,58 +666,160 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     };
   }, [followersModalTab, effectiveTargetUid]);
 
-  // Hardware Android Back / Browser Back / Swipe Back goes 1 level up with zero loops
+  const isSettingsScreenActive = isOwnProfile && activeSection === 'settings';
+  const [suppressSettingsScreenLayer, setSuppressSettingsScreenLayer] = useState(false);
+
+  const selectedSettingsGroupRef = React.useRef<SettingsGroupId | null>(selectedSettingsGroup);
+  selectedSettingsGroupRef.current = selectedSettingsGroup;
+  const activeSettingsSubRef = React.useRef<SettingsSubSection>(activeSettingsSub);
+  activeSettingsSubRef.current = activeSettingsSub;
+  const hasExternalSettingsReturnRef = React.useRef<boolean>(hasExternalSettingsReturn);
+  hasExternalSettingsReturnRef.current = hasExternalSettingsReturn;
+
+  useEffect(() => {
+    if (!isSettingsScreenActive && suppressSettingsScreenLayer) {
+      setSuppressSettingsScreenLayer(false);
+    }
+  }, [isSettingsScreenActive, suppressSettingsScreenLayer]);
+
+  // Hardware Android Back / Browser Back / Swipe Back goes strictly 1 level up with zero loops
   useBackCloseLayer(
     'profile-section',
-    !isDesktopWide && activeSection !== null,
+    !isDesktopWide && activeSection !== null && activeSection !== 'settings',
     () => {
       setActiveSettingsSub(null);
       setActiveSection(null);
     }
   );
-  useBackCloseLayer('profile-settings-sub', activeSettingsSub !== null, () => {
-    setActiveSettingsSub(null);
-  });
+  useBackCloseLayer(
+    'settings-screen',
+    isSettingsScreenActive && !hasExternalSettingsReturn && !suppressSettingsScreenLayer,
+    () => {
+      setActiveSettingsSub(null);
+      setSelectedSettingsGroup(null);
+      setActiveSection(isDesktopWide ? 'posts' : null);
+    }
+  );
+  useBackCloseLayer(
+    'settings-group',
+    isSettingsScreenActive && selectedSettingsGroup !== null,
+    () => {
+      setActiveSettingsSub(null);
+      setSelectedSettingsGroup(null);
+    }
+  );
+  useBackCloseLayer(
+    'settings-sub',
+    activeSettingsSub !== null,
+    () => {
+      setActiveSettingsSub(null);
+    }
+  );
 
   useEffect(() => {
-    if (
-      initialSettingsSection === 'parent_dashboard' ||
-      initialSettingsSection === 'parental_control'
-    ) {
-      setActiveSection('settings');
-      setActiveSettingsSub(initialSettingsSection);
+    if (initialSettingsSection) {
       onClearInitialSettingsSection?.();
     }
   }, [initialSettingsSection, onClearInitialSettingsSection]);
 
   useEffect(() => {
+    const teardownTimers: number[] = [];
+
+    const clearTeardownTimers = () => {
+      while (teardownTimers.length > 0) {
+        const id = teardownTimers.pop();
+        if (typeof id === 'number') window.clearTimeout(id);
+      }
+    };
+
+    const openSettingsHub = () => {
+      clearTeardownTimers();
+      setSuppressSettingsScreenLayer(false);
+      try {
+        localStorage.removeItem('wavelink_settings_initial_section');
+      } catch {
+        // ignore
+      }
+      setActiveSettingsSub(null);
+      setSelectedSettingsGroup(null);
+      setActiveSection('settings');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    };
+
     const openNotificationsSection = () => {
+      clearTeardownTimers();
+      setSuppressSettingsScreenLayer(false);
       try {
         localStorage.removeItem('wavelink_settings_initial_section');
       } catch {
         // ignore
       }
       setActiveSection('settings');
+      setSelectedSettingsGroup('notifications');
       setActiveSettingsSub('notifications');
       if (typeof window !== 'undefined') {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    };
+
+    const openProfileHome = () => {
+      clearTeardownTimers();
+      try {
+        localStorage.removeItem('wavelink_settings_initial_section');
+      } catch {
+        // ignore
+      }
+      if (hasExternalSettingsReturnRef.current) {
+        setSuppressSettingsScreenLayer(true);
+      }
+      const resetProfileHome = () => {
+        setSuppressSettingsScreenLayer(false);
+        setActiveSection(isDesktopWide ? 'posts' : null);
+      };
+      const hadSub = activeSettingsSubRef.current !== null;
+      const hadGroup = selectedSettingsGroupRef.current !== null;
+      if (hadSub && hadGroup) {
+        setActiveSettingsSub(null);
+        teardownTimers.push(
+          window.setTimeout(() => {
+            setSelectedSettingsGroup(null);
+            teardownTimers.push(window.setTimeout(resetProfileHome, 50));
+          }, 50)
+        );
+      } else if (hadSub) {
+        setActiveSettingsSub(null);
+        teardownTimers.push(window.setTimeout(resetProfileHome, 50));
+      } else if (hadGroup) {
+        setSelectedSettingsGroup(null);
+        teardownTimers.push(window.setTimeout(resetProfileHome, 50));
+      } else {
+        resetProfileHome();
       }
     };
 
     try {
       const requested = localStorage.getItem('wavelink_settings_initial_section');
-      if (requested === 'notifications') {
+      if (requested === 'hub') {
+        openSettingsHub();
+      } else if (requested === 'notifications') {
         openNotificationsSection();
       }
     } catch {
       // ignore
     }
 
+    window.addEventListener('wavelink:open-settings-hub', openSettingsHub);
     window.addEventListener('wavelink:open-notification-settings', openNotificationsSection);
+    window.addEventListener('wavelink:open-profile-home', openProfileHome);
     return () => {
+      clearTeardownTimers();
+      window.removeEventListener('wavelink:open-settings-hub', openSettingsHub);
       window.removeEventListener('wavelink:open-notification-settings', openNotificationsSection);
+      window.removeEventListener('wavelink:open-profile-home', openProfileHome);
     };
-  }, []);
+  }, [isDesktopWide]);
   const [selectedLegalDoc, setSelectedLegalDoc] = useState<LegalDocType | null>(null);
   const [isDailyRewardModalOpen, setIsDailyRewardModalOpen] = useState(false);
 
@@ -726,7 +841,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     code?: string;
   } | null>(null);
   const [lastFailedAvatarFile, setLastFailedAvatarFile] = useState<File | null>(null);
-  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [inviteToast, setInviteToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
   // Privacy Settings state
@@ -1531,10 +1645,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSelectMenuSection = (sec: ProfileSectionId) => {
     setActiveSettingsSub(null);
+    setSelectedSettingsGroup(null);
     setActiveSection(sec);
     if (typeof window !== 'undefined' && !isDesktopWide) {
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
+  };
+
+  const handleOpenSettingsSub = (sub: Exclude<SettingsSubSection, null>) => {
+    const parentGroup = SETTINGS_SUB_TO_GROUP[sub] || null;
+    if (parentGroup) {
+      setSelectedSettingsGroup(parentGroup);
+    }
+    setActiveSection('settings');
+    setActiveSettingsSub(sub);
+    if (typeof window !== 'undefined' && !isDesktopWide) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  };
+
+  const handleSelectSettingsGroup = (group: SettingsGroupId | null) => {
+    setActiveSettingsSub(null);
+    setSelectedSettingsGroup(group);
+    if (typeof window !== 'undefined' && !isDesktopWide) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  };
+
+  const handleExitSettingsToPrevious = () => {
+    setActiveSettingsSub(null);
+    setSelectedSettingsGroup(null);
+    if (hasExternalSettingsReturn && onExitExternalSettings) {
+      onExitExternalSettings();
+      return;
+    }
+    setActiveSection(isDesktopWide ? 'posts' : null);
+  };
+
+  const handleSettingsBackOneLevel = () => {
+    if (activeSettingsSub !== null) {
+      setActiveSettingsSub(null);
+      return;
+    }
+    if (selectedSettingsGroup !== null) {
+      setSelectedSettingsGroup(null);
+      return;
+    }
+    handleExitSettingsToPrevious();
   };
 
   const handleHeaderBackStep = () => {
@@ -1558,10 +1715,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         notifications: isSw ? 'Arifa' : 'Notifications',
         privacy: isSw ? 'Faragha na Usalama' : 'Privacy and safety',
         security: isSw ? 'Usalama na Neno la Siri' : 'Security & Password',
-        parental_control: 'Parental Control',
-        parent_dashboard: 'Parent Dashboard',
         terms: isSw ? 'Masharti na Makubaliano' : 'Terms & Agreements',
-        pro: 'WaveLink Pro',
         support: 'Support Desk',
         upgrades: 'Community Upgrade Ideas',
         admin_updates: 'Admin Updates Manager',
@@ -1709,7 +1863,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           isProUser={isProUser}
           language={language === 'sw' ? 'sw' : 'en'}
           onUpdateProfile={updateUserProfile}
-          onOpenPro={() => setActiveSettingsSub('pro')}
+          onOpenPro={() => {}}
         />
       )}
 
@@ -1738,7 +1892,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <LazyThemePickerPanel onOpenUpgradePro={() => setActiveSettingsSub('pro')} />
+          <LazyThemePickerPanel onOpenUpgradePro={() => {}} />
         </div>
       )}
 
@@ -1748,7 +1902,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {activeSettingsSub === 'stats' && (
         <LazyCreatorAnalyticsView
           embeddedInProfile
-          onOpenUpgradeModal={() => setActiveSettingsSub('pro')}
+          onOpenUpgradeModal={() => {}}
         />
       )}
 
@@ -1756,27 +1910,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           SECTION: PUSH NOTIFICATIONS & ALERT SETTINGS
       ===================================================================== */}
       {activeSettingsSub === 'notifications' && <LazyNotificationSettingsPanel />}
-
-      {/* =====================================================================
-          SECTION: PARENTAL CONTROL (Teen Linking & Transparency)
-      ===================================================================== */}
-      {activeSettingsSub === 'parental_control' && (
-        <LazyTeenParentalSettingsPanel
-          onOpenParentDashboard={() => setActiveSettingsSub('parent_dashboard')}
-        />
-      )}
-
-      {/* =====================================================================
-          SECTION: PARENT DASHBOARD (Separate Verified Parent Controls & Alerts)
-      ===================================================================== */}
-      {activeSettingsSub === 'parent_dashboard' && (
-        <LazyParentDashboardView
-          initialVerifyToken={parentVerifyToken}
-          initialVerifyTeenUid={parentVerifyTeenUid}
-          onClearVerifyParams={onClearParentVerify}
-          onBack={() => setActiveSettingsSub(null)}
-        />
-      )}
 
       {/* =====================================================================
           SECTION: ADMIN UPDATES (Strictly Admin & Sub-admins Only)
@@ -2964,69 +3097,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* Simple WaveLink Pro Screen */}
-      {activeSettingsSub === 'pro' && (
-        <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 sm:p-8 shadow-xs space-y-6">
-          <div className="flex items-start justify-between gap-4 flex-wrap">
-            <div>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-500/15 text-[#0D9488] border border-teal-500/30 text-xs font-bold">
-                <Crown size={13} />
-                <span>{isProUser ? 'WaveLink Pro Active' : 'WaveLink Pro Membership'}</span>
-              </span>
-              <h3 className="text-2xl font-extrabold text-[var(--text-primary)] mt-2">
-                Calm, creative upgrades for your community space
-              </h3>
-              <p className="text-sm text-[var(--text-secondary)] mt-1">
-                Everything you need to personalize your profile and create more every day.
-              </p>
-            </div>
-            <div className="text-left sm:text-right">
-              <span className="text-2xl sm:text-3xl font-black text-[var(--text-primary)] block">
-                TZS 18,000
-              </span>
-              <span className="text-xs text-[var(--text-secondary)] font-medium">per month</span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-            {[
-              'All 4 light appearance themes (Classic, Sunrise, Sunset & River)',
-              'More daily AI image creations in WELINK Guide',
-              'Small Pro badge next to your name on your profile and posts',
-              'Pro avatar aura rings and profile post editing',
-              '100MB HD video uploads (Free tier: 0 KB – 4 MB) and HD calling',
-              'Clean, ad-free community feed experience'
-            ].map((benefit, idx) => (
-              <div
-                key={idx}
-                className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs sm:text-sm text-[var(--text-primary)]"
-              >
-                <CheckCircle2 size={16} className="text-[#0D9488] shrink-0 mt-0.5" />
-                <span>{benefit}</span>
-              </div>
-            ))}
-          </div>
-
-          <div className="pt-2">
-            {isAdmin ? (
-              <div className="w-full py-3.5 px-5 rounded-2xl bg-teal-500/15 text-[#0D9488] border border-teal-500/30 text-sm font-bold text-center">
-                Included with your Admin account
-              </div>
-            ) : (
-              /* ONE MAIN BUTTON ON PRO SCREEN */
-              <button
-                type="button"
-                onClick={() => setIsPaymentModalOpen(true)}
-                className="w-full min-h-[52px] py-3.5 px-6 rounded-2xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-sm transition active:scale-98"
-              >
-                <Sparkles size={18} />
-                <span>{isProUser ? 'Renew WaveLink Pro' : 'Pay TZS 18,000 with Mobile Money'}</span>
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
       {activeSettingsSub === 'support' && <LazySupportDeskView />}
 
       {activeSettingsSub === 'appearance' && (
@@ -3704,14 +3774,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       )}
-
-      {/* 3-Step Mobile Money Payment Modal */}
-      {isPaymentModalOpen && (
-        <MobileMoneyPaymentModal
-          onClose={() => setIsPaymentModalOpen(false)}
-          onSuccess={() => setIsPaymentModalOpen(false)}
-        />
-      )}
     </>
   );
 
@@ -3794,8 +3856,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             language={language === 'sw' ? 'sw' : 'en'}
             onSelectPost={(postId) => setSelectedViewerPostId(postId)}
             onOpenFullAnalytics={() => {
-              setActiveSection('settings');
-              setActiveSettingsSub('stats');
+              handleOpenSettingsSub('stats');
             }}
           />
         ) : null;
@@ -3808,40 +3869,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             language={language === 'sw' ? 'sw' : 'en'}
             onSelectPostId={(postId) => setSelectedViewerPostId(postId)}
             onSavedLoaded={(rows) => setSavedPostsList(rows)}
-          />
-        );
-
-      case 'settings':
-        return (
-          <LazySettingsHubDirectory
-            language={language}
-            userProfile={userProfile}
-            currentUserUid={currentUser?.uid}
-            currentUserEmail={currentUser?.email}
-            isAdmin={isAdmin}
-            isTeenActive={isTeenAccountActive(userProfile)}
-            isAccountUnder18={isAccountUnder18}
-            isSimpleMode={isSimpleMode}
-            onToggleSimpleMode={toggleSimpleMode}
-            isLiteMode={isBatterySaver}
-            onToggleLiteMode={setBatterySaver}
-            isDataSaverOn={isDataSaverOn}
-            formattedSaved={formattedSaved}
-            onToggleDataSaver={(next) => {
-              setDataSaverOn(next);
-              updateUserProfile({ dataSaverEnabled: next }).catch(() => {});
-            }}
-            isLoggingOut={isLoggingOut}
-            onConfirmLogOut={handleLogOut}
-            onSelectSection={(sec) => {
-              setActiveSection('settings');
-              setActiveSettingsSub(sec as SettingsSubSection);
-            }}
-            onUpdateUserProfile={updateUserProfile}
-            onSetLanguage={(lang) => {
-              setLanguage(lang);
-              setPanAfricanLang(lang);
-            }}
           />
         );
 
@@ -3871,12 +3898,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             language={language === 'sw' ? 'sw' : 'en'}
             isOwnProfile={isOwnProfile}
             onEditProfile={() => {
-              setActiveSection('settings');
-              setActiveSettingsSub('edit_profile');
+              handleOpenSettingsSub('edit_profile');
             }}
             onOpenPrivacy={() => {
-              setActiveSection('settings');
-              setActiveSettingsSub('privacy');
+              handleOpenSettingsSub('privacy');
             }}
           />
         );
@@ -3885,6 +3910,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return null;
     }
   };
+
+  const settingsGroupsList = useMemo(
+    () => getSettingsGroupsMeta(language === 'sw'),
+    [language]
+  );
+  const activeSettingsGroupMeta = useMemo(
+    () => settingsGroupsList.find((g) => g.id === selectedSettingsGroup) || null,
+    [settingsGroupsList, selectedSettingsGroup]
+  );
+
+  const settingsRightTitle = activeSettingsSub
+    ? getCurrentPaneTitle()
+    : activeSettingsGroupMeta?.title || (language === 'sw' ? 'Mipangilio' : 'Settings');
+
+  const settingsMobileTitle = activeSettingsSub
+    ? getCurrentPaneTitle()
+    : activeSettingsGroupMeta?.title || (language === 'sw' ? 'Mipangilio' : 'Settings');
+
+  const settingsMobileKey = activeSettingsSub
+    ? `sub_${activeSettingsSub}`
+    : selectedSettingsGroup
+    ? `group_${selectedSettingsGroup}`
+    : 'list';
 
   return (
     <div className="wavelink-profile-shell">
@@ -3898,154 +3946,354 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {!activeProfile && isLoadingOtherProfile && !isOwnProfile && <ProfileSkeleton />}
 
-      <div className="wavelink-profile-desktop-split">
-        {/* LEFT COLUMN (Desktop >= 1024px) & SINGLE-SCREEN PROFILE HOME (Mobile when no section open) */}
-        <div
-          className={`wavelink-profile-desktop-rail ${
-            !isDesktopWide && activeSection !== null ? 'hidden' : ''
-          }`}
-        >
-          <ProfileCompactHeader
-            profile={activeProfile}
-            targetUid={effectiveTargetUid}
-            isOwnProfile={isOwnProfile}
-            isProUser={isDisplayedUserPro}
-            isVerifiedUser={isDisplayedUserVerified}
-            isAdmin={isOwnProfile && isAdmin}
-            activeTheme={appearanceTheme}
-            language={language === 'sw' ? 'sw' : 'en'}
-            postsCount={postsCountForHeader}
-            followersCount={followersCountForHeader}
-            followingCount={displayedFollowingIds.length}
-            levelInfo={progression.levelInfo}
-            streak={progression.streak}
-            canShowProgression={canShowProgression}
-            highlightedBadgeIds={progression.displayedHighlightedBadges}
-            hasActiveSpark={hasActiveStoryRing}
-            isFollowing={isFollowingViewedUser}
-            followBusy={followActionBusy}
-            onToggleFollow={handleToggleFollowAction}
-            onEditProfile={() => {
-              setActiveSection('settings');
-              setActiveSettingsSub('edit_profile');
-            }}
-            onMessage={handleOpenMessageUser}
-            onShareProfile={handleShareProfile}
-            onOpenCoverPicker={() => setIsCoverModalOpen(true)}
-            onOpenAchievements={(badgeId) => {
-              setSelectedBadgeSheetId(badgeId || null);
-              handleSelectMenuSection('achievements');
-            }}
-            onOpenPosts={() => handleSelectMenuSection('posts')}
-            onOpenFollowers={() => setFollowersModalTab('followers')}
-            onOpenFollowing={() => setFollowersModalTab('following')}
-            onStartCall={onStartCallWithUser}
-            moreMenuItems={renderVisitorMoreItems()}
-            backLabel={
-              !isOwnProfile
-                ? onBackFromProfile
-                  ? language === 'sw'
-                    ? 'Rudi kwenye Reels'
-                    : 'Back to Reels'
-                  : language === 'sw'
-                  ? 'Wasifu Wangu'
-                  : 'My Profile'
-                : undefined
-            }
-            onBack={
-              !isOwnProfile
-                ? () => {
-                    if (onBackFromProfile) {
-                      onBackFromProfile();
-                      return;
-                    }
-                    setInternalViewedUserId(null);
-                    onSelectUserProfile?.(null);
-                  }
-                : undefined
-            }
-          />
-
-          <ProfileHomeMenu
-            isOwnProfile={isOwnProfile}
-            isAdmin={Boolean(canOpenAdminTools)}
-            canShowProgression={canShowProgression}
-            language={language === 'sw' ? 'sw' : 'en'}
-            postsCount={
-              userPosts.length > 0 || getProfileCacheEntry(effectiveTargetUid)?.postsLoaded
-                ? userPosts.length
-                : (activeProfile as any)?.postsCount ?? null
-            }
-            badgesCount={progression.earnedBadges.length}
-            insightsViewsCount={null}
-            savedCount={userProfile?.savedPostIds?.length || 0}
-            challengeJoinedCount={progression.challengeStats.joined}
-            activeSection={isDesktopWide ? activeSection || 'posts' : activeSection}
-            onSelectSection={handleSelectMenuSection}
-          />
-        </div>
-
-        {/* RIGHT PANE (Desktop) / SLIDE-IN SECTION SCREEN (Mobile) */}
-        {showRightPane && (
-          <div
-            key={currentPaneSectionKey}
-            className={`wavelink-profile-desktop-pane ${
-              !isDesktopWide ? 'wavelink-profile-slide-screen' : ''
-            }`}
-          >
-            {/* Top Bar with Back Arrow + Section Title */}
-            {(canNavigateBackOneLevel || isDesktopWide) && (
+      {isSettingsScreenActive ? (
+        <div className="wavelink-settings-shell">
+          {!isDesktopWide ? (
+            <div key={settingsMobileKey} className="wavelink-profile-slide-screen space-y-3">
               <div className="wavelink-profile-sticky-topbar">
                 <div className="flex items-center gap-2 min-w-0">
-                  {canNavigateBackOneLevel && (
+                  <button
+                    type="button"
+                    onClick={handleSettingsBackOneLevel}
+                    aria-label={language === 'sw' ? 'Rudi nyuma' : 'Back'}
+                    className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)]/40 border border-[var(--border-hairline)] text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer transition active:scale-95"
+                  >
+                    <ArrowLeft size={18} />
+                  </button>
+                  <h2 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] truncate">
+                    {settingsMobileTitle}
+                  </h2>
+                </div>
+              </div>
+
+              <ProfileSectionErrorBoundary
+                sectionKey={settingsMobileKey}
+                language={language === 'sw' ? 'sw' : 'en'}
+                onBack={handleSettingsBackOneLevel}
+              >
+                <Suspense fallback={<ProfileSectionSkeleton />}>
+                  {activeSettingsSub !== null ? (
+                    renderSettingsSubContent()
+                  ) : (
+                    <LazySettingsHubDirectory
+                      mode={selectedSettingsGroup ? 'group' : 'list'}
+                      selectedGroup={selectedSettingsGroup}
+                      onSelectGroup={handleSelectSettingsGroup}
+                      language={language}
+                      userProfile={userProfile}
+                      currentUserUid={currentUser?.uid}
+                      currentUserEmail={currentUser?.email}
+                      isAdmin={isAdmin}
+                      isTeenActive={isTeenAccountActive(userProfile)}
+                      isAccountUnder18={isAccountUnder18}
+                      isSimpleMode={isSimpleMode}
+                      onToggleSimpleMode={toggleSimpleMode}
+                      isLiteMode={isBatterySaver}
+                      onToggleLiteMode={setBatterySaver}
+                      isDataSaverOn={isDataSaverOn}
+                      formattedSaved={formattedSaved}
+                      onToggleDataSaver={(next) => {
+                        setDataSaverOn(next);
+                        updateUserProfile({ dataSaverEnabled: next }).catch(() => {});
+                      }}
+                      isLoggingOut={isLoggingOut}
+                      onConfirmLogOut={handleLogOut}
+                      onSelectSection={(sec) => {
+                        handleOpenSettingsSub(sec as Exclude<SettingsSubSection, null>);
+                      }}
+                      onUpdateUserProfile={updateUserProfile}
+                      onSetLanguage={(lang) => {
+                        setLanguage(lang);
+                        setPanAfricanLang(lang);
+                      }}
+                    />
+                  )}
+                </Suspense>
+              </ProfileSectionErrorBoundary>
+            </div>
+          ) : (
+            <div className="wavelink-settings-desktop-split">
+              {/* LEFT COLUMN (Desktop >= 1024px): Settings List of Groups */}
+              <div className="wavelink-settings-desktop-rail">
+                <div className="wavelink-profile-sticky-topbar">
+                  <div className="flex items-center gap-2 min-w-0">
                     <button
                       type="button"
-                      onClick={handleHeaderBackStep}
+                      onClick={handleExitSettingsToPrevious}
                       aria-label={language === 'sw' ? 'Rudi nyuma' : 'Back'}
                       className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)]/40 border border-[var(--border-hairline)] text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer transition active:scale-95"
                     >
                       <ArrowLeft size={18} />
                     </button>
-                  )}
-                  <h2 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] truncate">
-                    {getCurrentPaneTitle()}
-                  </h2>
+                    <h2 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] truncate">
+                      {language === 'sw' ? 'Mipangilio' : 'Settings'}
+                    </h2>
+                  </div>
                 </div>
 
-                {activeSettingsSub !== null && activeSection === 'settings' && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveSettingsSub(null)}
-                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    <Settings size={14} className="text-[var(--accent-primary)]" />
-                    <span>{language === 'sw' ? 'Mipangilio' : 'Settings'}</span>
-                  </button>
+                <ProfileSectionErrorBoundary
+                  sectionKey="settings-desktop-list"
+                  language={language === 'sw' ? 'sw' : 'en'}
+                >
+                  <Suspense fallback={<ProfileSectionSkeleton />}>
+                    <LazySettingsHubDirectory
+                      mode="list"
+                      selectedGroup={selectedSettingsGroup}
+                      onSelectGroup={handleSelectSettingsGroup}
+                      language={language}
+                      userProfile={userProfile}
+                      currentUserUid={currentUser?.uid}
+                      currentUserEmail={currentUser?.email}
+                      isAdmin={isAdmin}
+                      isTeenActive={isTeenAccountActive(userProfile)}
+                      isAccountUnder18={isAccountUnder18}
+                      isSimpleMode={isSimpleMode}
+                      onToggleSimpleMode={toggleSimpleMode}
+                      isLiteMode={isBatterySaver}
+                      onToggleLiteMode={setBatterySaver}
+                      isDataSaverOn={isDataSaverOn}
+                      formattedSaved={formattedSaved}
+                      onToggleDataSaver={(next) => {
+                        setDataSaverOn(next);
+                        updateUserProfile({ dataSaverEnabled: next }).catch(() => {});
+                      }}
+                      isLoggingOut={isLoggingOut}
+                      onConfirmLogOut={handleLogOut}
+                      onSelectSection={(sec) => {
+                        handleOpenSettingsSub(sec as Exclude<SettingsSubSection, null>);
+                      }}
+                      onUpdateUserProfile={updateUserProfile}
+                      onSetLanguage={(lang) => {
+                        setLanguage(lang);
+                        setPanAfricanLang(lang);
+                      }}
+                    />
+                  </Suspense>
+                </ProfileSectionErrorBoundary>
+              </div>
+
+              {/* RIGHT COLUMN (Desktop >= 1024px): Opened Group OR Opened Setting Sub-Page */}
+              <div className="wavelink-settings-desktop-pane">
+                {activeSettingsSub !== null || selectedSettingsGroup !== null ? (
+                  <>
+                    <div className="wavelink-profile-sticky-topbar">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={handleSettingsBackOneLevel}
+                          aria-label={language === 'sw' ? 'Rudi nyuma' : 'Back'}
+                          className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)]/40 border border-[var(--border-hairline)] text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer transition active:scale-95"
+                        >
+                          <ArrowLeft size={18} />
+                        </button>
+                        <h2 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] truncate">
+                          {settingsRightTitle}
+                        </h2>
+                      </div>
+                    </div>
+
+                    <ProfileSectionErrorBoundary
+                      sectionKey={settingsMobileKey}
+                      language={language === 'sw' ? 'sw' : 'en'}
+                      onBack={handleSettingsBackOneLevel}
+                    >
+                      <Suspense fallback={<ProfileSectionSkeleton />}>
+                        {activeSettingsSub !== null ? (
+                          renderSettingsSubContent()
+                        ) : (
+                          <LazySettingsHubDirectory
+                            mode="group"
+                            selectedGroup={selectedSettingsGroup}
+                            onSelectGroup={handleSelectSettingsGroup}
+                            language={language}
+                            userProfile={userProfile}
+                            currentUserUid={currentUser?.uid}
+                            currentUserEmail={currentUser?.email}
+                            isAdmin={isAdmin}
+                            isTeenActive={isTeenAccountActive(userProfile)}
+                            isAccountUnder18={isAccountUnder18}
+                            isSimpleMode={isSimpleMode}
+                            onToggleSimpleMode={toggleSimpleMode}
+                            isLiteMode={isBatterySaver}
+                            onToggleLiteMode={setBatterySaver}
+                            isDataSaverOn={isDataSaverOn}
+                            formattedSaved={formattedSaved}
+                            onToggleDataSaver={(next) => {
+                              setDataSaverOn(next);
+                              updateUserProfile({ dataSaverEnabled: next }).catch(() => {});
+                            }}
+                            isLoggingOut={isLoggingOut}
+                            onConfirmLogOut={handleLogOut}
+                            onSelectSection={(sec) => {
+                              handleOpenSettingsSub(sec as Exclude<SettingsSubSection, null>);
+                            }}
+                            onUpdateUserProfile={updateUserProfile}
+                            onSetLanguage={(lang) => {
+                              setLanguage(lang);
+                              setPanAfricanLang(lang);
+                            }}
+                          />
+                        )}
+                      </Suspense>
+                    </ProfileSectionErrorBoundary>
+                  </>
+                ) : (
+                  <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-8 text-center space-y-2.5">
+                    <div className="w-12 h-12 rounded-2xl bg-[var(--bg-subtle)] text-[var(--accent-primary)] mx-auto flex items-center justify-center">
+                      <Settings size={22} />
+                    </div>
+                    <h3 className="text-base font-extrabold text-[var(--text-primary)]">
+                      {language === 'sw' ? 'Chagua kundi la mipangilio' : 'Choose a setting group'}
+                    </h3>
+                    <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto">
+                      {language === 'sw'
+                        ? 'Gusa kundi upande wa kushoto kufungua mipangilio yake.'
+                        : 'Select a category from the list on the left to open its settings.'}
+                    </p>
+                  </div>
                 )}
               </div>
-            )}
-
-            <ProfileSectionErrorBoundary
-              sectionKey={currentPaneSectionKey}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="wavelink-profile-desktop-split">
+          {/* LEFT COLUMN (Desktop >= 1024px) & SINGLE-SCREEN PROFILE HOME (Mobile when no section open) */}
+          <div
+            className={`wavelink-profile-desktop-rail ${
+              !isDesktopWide && activeSection !== null ? 'hidden' : ''
+            }`}
+          >
+            <ProfileCompactHeader
+              profile={activeProfile}
+              targetUid={effectiveTargetUid}
+              isOwnProfile={isOwnProfile}
+              isProUser={isDisplayedUserPro}
+              isVerifiedUser={isDisplayedUserVerified}
+              isAdmin={isOwnProfile && isAdmin}
+              activeTheme={appearanceTheme}
               language={language === 'sw' ? 'sw' : 'en'}
-              onBack={canNavigateBackOneLevel ? handleHeaderBackStep : undefined}
-            >
-              <Suspense
-                fallback={
-                  <ProfileSectionSkeleton
-                    grid={
-                      activeSettingsSub === null &&
-                      (activeSection === 'posts' || activeSection === 'saved')
+              postsCount={postsCountForHeader}
+              followersCount={followersCountForHeader}
+              followingCount={displayedFollowingIds.length}
+              levelInfo={progression.levelInfo}
+              streak={progression.streak}
+              canShowProgression={canShowProgression}
+              highlightedBadgeIds={progression.displayedHighlightedBadges}
+              hasActiveSpark={hasActiveStoryRing}
+              isFollowing={isFollowingViewedUser}
+              followBusy={followActionBusy}
+              onToggleFollow={handleToggleFollowAction}
+              onEditProfile={() => {
+                handleOpenSettingsSub('edit_profile');
+              }}
+              onMessage={handleOpenMessageUser}
+              onShareProfile={handleShareProfile}
+              onOpenCoverPicker={() => setIsCoverModalOpen(true)}
+              onOpenAchievements={(badgeId) => {
+                setSelectedBadgeSheetId(badgeId || null);
+                handleSelectMenuSection('achievements');
+              }}
+              onOpenPosts={() => handleSelectMenuSection('posts')}
+              onOpenFollowers={() => setFollowersModalTab('followers')}
+              onOpenFollowing={() => setFollowersModalTab('following')}
+              onStartCall={onStartCallWithUser}
+              moreMenuItems={renderVisitorMoreItems()}
+              backLabel={
+                !isOwnProfile
+                  ? onBackFromProfile
+                    ? language === 'sw'
+                      ? 'Rudi kwenye Reels'
+                      : 'Back to Reels'
+                    : language === 'sw'
+                    ? 'Wasifu Wangu'
+                    : 'My Profile'
+                  : undefined
+              }
+              onBack={
+                !isOwnProfile
+                  ? () => {
+                      if (onBackFromProfile) {
+                        onBackFromProfile();
+                        return;
+                      }
+                      setInternalViewedUserId(null);
+                      onSelectUserProfile?.(null);
                     }
-                  />
-                }
-              >
-                {renderSectionContent()}
-              </Suspense>
-            </ProfileSectionErrorBoundary>
+                  : undefined
+              }
+            />
+
+            <ProfileHomeMenu
+              isOwnProfile={isOwnProfile}
+              isAdmin={Boolean(canOpenAdminTools)}
+              canShowProgression={canShowProgression}
+              language={language === 'sw' ? 'sw' : 'en'}
+              postsCount={
+                userPosts.length > 0 || getProfileCacheEntry(effectiveTargetUid)?.postsLoaded
+                  ? userPosts.length
+                  : (activeProfile as any)?.postsCount ?? null
+              }
+              badgesCount={progression.earnedBadges.length}
+              insightsViewsCount={null}
+              savedCount={userProfile?.savedPostIds?.length || 0}
+              challengeJoinedCount={progression.challengeStats.joined}
+              activeSection={isDesktopWide ? activeSection || 'posts' : activeSection}
+              onSelectSection={handleSelectMenuSection}
+            />
           </div>
-        )}
-      </div>
+
+          {/* RIGHT PANE (Desktop) / SLIDE-IN SECTION SCREEN (Mobile) */}
+          {showRightPane && (
+            <div
+              key={currentPaneSectionKey}
+              className={`wavelink-profile-desktop-pane ${
+                !isDesktopWide ? 'wavelink-profile-slide-screen' : ''
+              }`}
+            >
+              {/* Top Bar with Back Arrow + Section Title */}
+              {(canNavigateBackOneLevel || isDesktopWide) && (
+                <div className="wavelink-profile-sticky-topbar">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {canNavigateBackOneLevel && (
+                      <button
+                        type="button"
+                        onClick={handleHeaderBackStep}
+                        aria-label={language === 'sw' ? 'Rudi nyuma' : 'Back'}
+                        className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)]/40 border border-[var(--border-hairline)] text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer transition active:scale-95"
+                      >
+                        <ArrowLeft size={18} />
+                      </button>
+                    )}
+                    <h2 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] truncate">
+                      {getCurrentPaneTitle()}
+                    </h2>
+                  </div>
+                </div>
+              )}
+
+              <ProfileSectionErrorBoundary
+                sectionKey={currentPaneSectionKey}
+                language={language === 'sw' ? 'sw' : 'en'}
+                onBack={canNavigateBackOneLevel ? handleHeaderBackStep : undefined}
+              >
+                <Suspense
+                  fallback={
+                    <ProfileSectionSkeleton
+                      grid={
+                        activeSettingsSub === null &&
+                        (activeSection === 'posts' || activeSection === 'saved')
+                      }
+                    />
+                  }
+                >
+                  {renderSectionContent()}
+                </Suspense>
+              </ProfileSectionErrorBoundary>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Shared Modals & Overlays */}
       <DailyRewardModal
@@ -4063,10 +4311,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         currentCoverImageUrl={userProfile?.coverImageUrl}
         language={language === 'sw' ? 'sw' : 'en'}
         onSaveCover={handleSaveCustomCover}
-        onOpenUpgradePro={() => {
-          setActiveSection('settings');
-          setActiveSettingsSub('pro');
-        }}
+        onOpenUpgradePro={() => {}}
       />
 
       <FollowersListModal

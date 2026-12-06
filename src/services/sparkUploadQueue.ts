@@ -49,6 +49,9 @@ export interface SparkUploadJobInput {
   commentsOn?: boolean;
   attachedSong?: OnlineSong | null;
   slides: SparkUploadQueueSlide[];
+  moderationChecked?: boolean;
+  moderationCheckedAt?: string;
+  onProgress?: (progress: number, statusText: string) => void;
   onComplete?: (createdSparks?: Spark[]) => void;
   onError?: (errorMessage: string, jobId: string) => void;
 }
@@ -162,7 +165,8 @@ class SparkUploadQueueManager {
       authorId: input.authorId,
       authorName: input.authorName,
       authorPhotoURL: safeAuthorAvatar,
-      previewThumbUrl: firstSlide?.mediaDataUrl || safeAuthorAvatar,
+      previewThumbUrl:
+        firstSlide?.mediaType === 'text' ? '' : firstSlide?.mediaDataUrl || safeAuthorAvatar,
       totalCount,
       completedCount: 0,
       progress: 6,
@@ -192,7 +196,10 @@ class SparkUploadQueueManager {
    * Slides whose media already uploaded or text slides will NOT re-upload their media;
    * only the remaining uploads or Firestore saves are retried.
    */
-  public retryJob(jobId: string): void {
+  public retryJob(
+    jobId: string,
+    callbackOverrides?: Partial<Pick<SparkUploadJobInput, 'onProgress' | 'onComplete' | 'onError'>>
+  ): void {
     const target = this.jobs.find((j) => j.id === jobId);
     if (!target || target.status !== 'failed') return;
 
@@ -203,6 +210,8 @@ class SparkUploadQueueManager {
         Boolean(tryExtractExistingStorableMediaUrl(s.mediaDataUrl))
     );
 
+    const nextInput = callbackOverrides ? { ...target.input, ...callbackOverrides } : target.input;
+
     this.updateJob(
       jobId,
       {
@@ -212,6 +221,7 @@ class SparkUploadQueueManager {
         statusText: alreadyUploadedAllMedia
           ? 'Saving your Spark (media already uploaded)...'
           : 'Retrying Spark upload...',
+        input: nextInput,
       },
       true
     );
@@ -295,15 +305,23 @@ class SparkUploadQueueManager {
         ? `Uploading slide ${Math.min(completedSlides + 1, total)} of ${total}...`
         : 'Uploading Spark...';
 
+      const nextProgress = Math.max(12, Math.min(99, avg));
       this.updateJob(
         jobId,
         {
-          progress: Math.max(12, Math.min(99, avg)),
+          progress: nextProgress,
           completedCount: completedSlides,
           statusText: nextStatusText,
         },
         force
       );
+      if (input.onProgress) {
+        try {
+          input.onProgress(nextProgress, nextStatusText);
+        } catch {
+          // ignore progress callback error
+        }
+      }
     };
 
     const processSlide = async (slide: SparkUploadQueueSlide, i: number) => {
@@ -446,8 +464,8 @@ class SparkUploadQueueManager {
         audience: input.audience || 'public',
         commentsOn: input.commentsOn !== undefined ? input.commentsOn : true,
         mediaSafety: slide.uploadedMediaSafety || 'safe',
-        moderationChecked: true,
-        moderationCheckedAt: createdAtIso,
+        moderationChecked: Boolean(input.moderationChecked || !resolvedText),
+        moderationCheckedAt: input.moderationCheckedAt || createdAtIso,
         hasVideoChunks: false,
         sourcePostId: slide.sourcePostId || undefined,
         songTitle: input.attachedSong?.trackName,
@@ -538,8 +556,11 @@ export function enqueueSparkUploadJob(input: SparkUploadJobInput): string {
   return sparkUploadQueue.enqueue(input);
 }
 
-export function retrySparkUploadJob(jobId: string): void {
-  sparkUploadQueue.retryJob(jobId);
+export function retrySparkUploadJob(
+  jobId: string,
+  callbackOverrides?: Partial<Pick<SparkUploadJobInput, 'onProgress' | 'onComplete' | 'onError'>>
+): void {
+  sparkUploadQueue.retryJob(jobId, callbackOverrides);
 }
 
 export function dismissSparkUploadJob(jobId: string): void {

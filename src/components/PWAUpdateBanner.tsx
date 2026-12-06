@@ -6,22 +6,62 @@ export const PWAUpdateBanner: React.FC = () => {
   const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
+  const isUpdatingRef = useRef(false);
   const didReloadRef = useRef(false);
 
   useEffect(() => {
+    let active = true;
+
+    const applyWaitingWorker = (worker: ServiceWorker | null | undefined) => {
+      if (!active || !worker) return;
+      setWaitingWorker(worker);
+      setDismissed(false);
+      isUpdatingRef.current = false;
+      setIsUpdating(false);
+    };
+
+    try {
+      const preDetectedWorker = (window as any).__wavelinkWaitingSW as ServiceWorker | undefined;
+      if (preDetectedWorker && preDetectedWorker.state !== 'redundant') {
+        applyWaitingWorker(preDetectedWorker);
+      }
+    } catch {
+      // ignore
+    }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .getRegistration('/')
+        .then((reg) => {
+          if (!active || !reg) return;
+          if (reg.waiting && navigator.serviceWorker.controller) {
+            applyWaitingWorker(reg.waiting);
+          } else if (reg.installing && navigator.serviceWorker.controller) {
+            const installingWorker = reg.installing;
+            installingWorker.addEventListener('statechange', () => {
+              if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                applyWaitingWorker(reg.waiting || installingWorker);
+              }
+            });
+          }
+        })
+        .catch(() => {});
+    }
+
     const onUpdateAvailable = (e: Event) => {
       const worker = (e as CustomEvent<ServiceWorker>).detail;
-      if (worker) {
-        setWaitingWorker(worker);
-        setDismissed(false);
-        setIsUpdating(false);
-      }
+      applyWaitingWorker(worker);
     };
 
     const onControllerChange = () => {
-      // Only auto-reload on controllerchange if user requested refresh OR we had an update pending
+      try {
+        (window as any).__wavelinkWaitingSW = null;
+      } catch {
+        // ignore
+      }
+      // Only auto-reload on controllerchange if user requested refresh
       if (didReloadRef.current) return;
-      if (isUpdating) {
+      if (isUpdatingRef.current) {
         didReloadRef.current = true;
         performCacheBustedReload();
       }
@@ -33,18 +73,26 @@ export const PWAUpdateBanner: React.FC = () => {
     }
 
     return () => {
+      active = false;
       window.removeEventListener('wavelink:sw-update-available', onUpdateAvailable);
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
       }
     };
-  }, [isUpdating]);
+  }, []);
 
   if (!waitingWorker || dismissed) return null;
 
   const handleRefresh = () => {
-    if (isUpdating) return;
+    if (isUpdatingRef.current) return;
+    isUpdatingRef.current = true;
     setIsUpdating(true);
+
+    try {
+      (window as any).__wavelinkWaitingSW = null;
+    } catch {
+      // ignore
+    }
 
     const finishReload = () => {
       if (didReloadRef.current) return;

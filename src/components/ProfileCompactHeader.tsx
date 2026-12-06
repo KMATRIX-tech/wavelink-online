@@ -1,6 +1,6 @@
-import React, { Component, ErrorInfo, ReactNode, useState } from 'react';
+import React, { ReactNode, useState } from 'react';
+import { ErrorBoundary } from './ErrorBoundary';
 import {
-  AlertTriangle,
   ArrowLeft,
   Award,
   BarChart3,
@@ -15,7 +15,6 @@ import {
   MessageCircle,
   MoreVertical,
   PhoneCall,
-  RefreshCw,
   Settings,
   Share2,
   ShieldCheck,
@@ -45,8 +44,9 @@ export type ProfileSectionId =
   | 'about';
 
 /* ============================================================================
-   SCOPED ERROR BOUNDARY FOR PROFILE SECTIONS
-   Ensures any error in a single section cannot crash the whole app.
+   SCOPED ERROR BOUNDARY FOR PROFILE & SETTINGS SECTIONS
+   Delegates to WaveLink's ErrorBoundary so any crash stays isolated and
+   provides Details, Copy details, Try again (remount), Back, and Reset.
 ============================================================================ */
 interface ProfileErrorBoundaryProps {
   children: ReactNode;
@@ -55,80 +55,24 @@ interface ProfileErrorBoundaryProps {
   onBack?: () => void;
 }
 
-interface ProfileErrorBoundaryState {
-  hasError: boolean;
-  message: string;
-}
-
-export class ProfileSectionErrorBoundary extends Component<
-  ProfileErrorBoundaryProps,
-  ProfileErrorBoundaryState
-> {
-  public state: ProfileErrorBoundaryState = {
-    hasError: false,
-    message: ''
-  };
-
-  public static getDerivedStateFromError(error: Error): ProfileErrorBoundaryState {
-    return {
-      hasError: true,
-      message: error?.message || 'Could not load this section right now.'
-    };
-  }
-
-  public componentDidUpdate(prevProps: ProfileErrorBoundaryProps): void {
-    if (this.state.hasError && prevProps.sectionKey !== this.props.sectionKey) {
-      this.setState({ hasError: false, message: '' });
-    }
-  }
-
-  public componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
-    console.error('[WaveLink ProfileSectionErrorBoundary]', error, errorInfo);
-  }
-
-  public render(): ReactNode {
-    if (this.state.hasError) {
-      const isSw = this.props.language === 'sw';
-      return (
-        <div className="rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-6 text-center space-y-3">
-          <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-600 mx-auto flex items-center justify-center">
-            <AlertTriangle size={20} />
-          </div>
-          <div className="space-y-1">
-            <h3 className="text-sm font-extrabold text-[var(--text-primary)]">
-              {isSw ? 'Sehemu hii imeshindwa kufunguka' : "Couldn't load this section"}
-            </h3>
-            <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto">
-              {this.state.message}
-            </p>
-          </div>
-          <div className="flex items-center justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => this.setState({ hasError: false, message: '' })}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw size={14} />
-              <span>{isSw ? 'Jaribu tena' : 'Try again'}</span>
-            </button>
-            {this.props.onBack && (
-              <button
-                type="button"
-                onClick={this.props.onBack}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <ArrowLeft size={14} />
-                <span>{isSw ? 'Rudi' : 'Back'}</span>
-              </button>
-            )}
-          </div>
-        </div>
-      );
-    }
-
-    return this.props.children;
-  }
-}
+export const ProfileSectionErrorBoundary: React.FC<ProfileErrorBoundaryProps> = ({
+  children,
+  sectionKey,
+  language,
+  onBack
+}) => {
+  return (
+    <ErrorBoundary
+      compact
+      pageName={sectionKey ? `Profile / ${sectionKey}` : 'Profile Section'}
+      resetKey={sectionKey ?? undefined}
+      onBack={onBack}
+      backLabel={language === 'sw' ? 'Rudi' : 'Back'}
+    >
+      {children}
+    </ErrorBoundary>
+  );
+};
 
 /* ============================================================================
    1. COMPACT PROFILE HEADER

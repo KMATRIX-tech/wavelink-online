@@ -65,7 +65,11 @@ export async function detectNewDeploymentFromIndexHtml(): Promise<boolean> {
     const activeScripts = Array.from(document.querySelectorAll('script[src]'))
       .map((el) => el.getAttribute('src') || '')
       .filter((src) => src.includes('/assets/'));
-    if (activeScripts.length === 0) return false;
+    const activeStyles = Array.from(document.querySelectorAll('link[rel="stylesheet"][href]'))
+      .map((el) => el.getAttribute('href') || '')
+      .filter((href) => href.includes('/assets/'));
+    const activeAssets = [...activeScripts, ...activeStyles];
+    if (activeAssets.length === 0) return false;
 
     const resp = await fetch(`/index.html?_wl_chk=${Date.now()}`, {
       cache: 'no-store',
@@ -75,8 +79,8 @@ export async function detectNewDeploymentFromIndexHtml(): Promise<boolean> {
     const html = await resp.text();
     if (!html || !html.includes('<script')) return false;
 
-    // If any active hashed bundle script is missing from fresh index.html, a new deploy is live
-    return activeScripts.some((src) => !html.includes(src));
+    // If any active hashed bundle script or stylesheet is missing from fresh index.html, a new deploy is live
+    return activeAssets.some((src) => !html.includes(src));
   } catch {
     return false;
   }
@@ -238,10 +242,6 @@ export function tryTriggerOneTimeChunkReload(chunkName = 'module', forceAllow = 
       if (rawFlag) {
         const prevTs = Number(rawFlag) || 0;
         if (prevTs > 0 && Date.now() - prevTs < CHUNK_RELOAD_COOLDOWN_MS) {
-          return false;
-        }
-        // Only allow 1 automatic reload within the same navigation window if prevTs exists and hasn't settled
-        if (prevTs > 0) {
           return false;
         }
       }

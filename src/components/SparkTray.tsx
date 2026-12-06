@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -13,12 +14,15 @@ import {
 import { deleteSparkAndStorageFile } from '../utils/mediaStorage';
 import { normalizeSparkDocument } from '../services/postService';
 import { useSparkUploadQueue } from '../services/sparkUploadQueue';
+import { useBottomSheetLock } from '../utils/sheetLock';
+import { useBackCloseLayer } from '../utils/scrollAndBack';
 import { SparkUploadQueueBanner } from './SparkUploadQueueBanner';
 import {
   Plus,
   Play,
   Loader2,
-  X
+  X,
+  Flame
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 
@@ -119,6 +123,9 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
   const [viewingGroup, setViewingGroup] = useState<UserSparkGroup | null>(null);
   const [isMultiPosterOpen, setIsMultiPosterOpen] = useState(false);
   const [isSeeAllOpen, setIsSeeAllOpen] = useState(false);
+
+  useBottomSheetLock(isSeeAllOpen, 'spark-see-all');
+  useBackCloseLayer('spark_see_all', isSeeAllOpen, () => setIsSeeAllOpen(false));
 
   const seenStorageKey = `wavelink_seen_sparks_${currentUser?.uid || 'guest'}`;
   const [seenAuthorMap, setSeenAuthorMap] = useState<Record<string, string>>(() => {
@@ -260,6 +267,16 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
     if (onClearExternalPosts) onClearExternalPosts();
   };
 
+  const handleSparksCreated = useCallback((createdSparks?: Spark[]) => {
+    if (!createdSparks || createdSparks.length === 0) return;
+    setActiveSparks((prev) => {
+      const existingIds = new Set(prev.map((s) => s.id));
+      const fresh = createdSparks.filter((s) => s && s.id && !existingIds.has(s.id));
+      if (fresh.length === 0) return prev;
+      return [...fresh, ...prev];
+    });
+  }, []);
+
   const handleOpenGroup = (group: UserSparkGroup) => {
     markGroupSeen(group);
     setViewingGroup(group);
@@ -277,24 +294,30 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
         aria-label={language === 'sw' ? 'Hadithi mpya' : 'Fresh stories'}
         className="wavelink-fresh-stories-section w-full max-w-full overflow-hidden rounded-[26px] p-3.5 sm:p-4 space-y-3"
       >
-        {/* Section Title + "See all" Link */}
-        <div className="flex items-center justify-between px-0.5">
-          <h2 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight">
+        {/* Section Title + Clear Top "Post Spark" Button + "See all" Link */}
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <h2 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight truncate">
             {language === 'sw' ? 'Hadithi mpya' : 'Fresh stories'}
           </h2>
-          <button
-            type="button"
-            onClick={() => {
-              if (userSparkGroups.length > 0) {
-                setIsSeeAllOpen(true);
-              } else {
-                setIsMultiPosterOpen(true);
-              }
-            }}
-            className="min-h-[36px] px-2.5 py-1 rounded-xl text-xs font-extrabold text-[var(--accent-primary)] hover:underline transition cursor-pointer"
-          >
-            {language === 'sw' ? 'Ona zote' : 'See all'}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsMultiPosterOpen(true)}
+              className="min-h-[36px] px-3 py-1 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0D9488] text-white text-xs font-extrabold flex items-center gap-1 shadow-2xs active:scale-95 transition cursor-pointer"
+            >
+              <Flame size={13} />
+              <span>{language === 'sw' ? 'Tuma Spark' : 'Post Spark'}</span>
+            </button>
+            {userSparkGroups.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsSeeAllOpen(true)}
+                className="min-h-[36px] px-2.5 py-1 rounded-xl text-xs font-extrabold text-[var(--accent-primary)] hover:underline transition cursor-pointer"
+              >
+                {language === 'sw' ? 'Ona zote' : 'See all'}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Inline Background Spark Upload Queue Progress */}
@@ -385,96 +408,117 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
         </div>
       </section>
 
-      {/* "See all" Stories Modal */}
-      {isSeeAllOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="All fresh stories"
-          onClick={() => setIsSeeAllOpen(false)}
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 animate-in fade-in"
-        >
+      {/* "See all" Stories Modal (Portaled to body so page animations never trap fixed positioning) */}
+      {isSeeAllOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-5 shadow-2xl space-y-4 max-h-[82dvh] flex flex-col"
+            role="dialog"
+            aria-modal="true"
+            aria-label="All fresh stories"
+            onClick={() => setIsSeeAllOpen(false)}
+            className="fixed inset-0 z-[65] bg-black/60 flex items-center justify-center p-4 animate-in fade-in"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-[var(--text-primary)]">
-                {language === 'sw' ? 'Hadithi Zote Mpya' : 'All Fresh Stories'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setIsSeeAllOpen(false)}
-                className="min-w-[44px] min-h-[44px] rounded-full bg-[var(--bg-subtle)] text-[var(--text-primary)] flex items-center justify-center cursor-pointer"
-                aria-label="Close"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 sm:grid-cols-4 gap-3 overflow-y-auto py-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsSeeAllOpen(false);
-                  setIsMultiPosterOpen(true);
-                }}
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-[var(--bg-subtle)] transition cursor-pointer"
-              >
-                <div className="w-14 h-14 rounded-full bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316] p-[2px]">
-                  <div className="w-full h-full rounded-full bg-[var(--bg-surface)] flex items-center justify-center text-[var(--accent-primary)]">
-                    <Plus size={22} />
-                  </div>
-                </div>
-                <span className="text-xs font-bold text-[var(--text-primary)] truncate max-w-full">
-                  {language === 'sw' ? '+ Ongeza' : '+ Add story'}
-                </span>
-              </button>
-
-              {userSparkGroups.map((group) => {
-                const seen = isGroupSeen(group);
-                return (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-5 shadow-2xl space-y-4 max-h-[82dvh] flex flex-col"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-base font-extrabold text-[var(--text-primary)]">
+                  {language === 'sw' ? 'Hadithi Zote Mpya' : 'All Fresh Stories'}
+                </h3>
+                <div className="flex items-center gap-2 shrink-0">
                   <button
-                    key={group.authorId}
                     type="button"
-                    onClick={() => handleOpenGroup(group)}
-                    className="flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-[var(--bg-subtle)] transition cursor-pointer"
+                    onClick={() => {
+                      setIsSeeAllOpen(false);
+                      setIsMultiPosterOpen(true);
+                    }}
+                    className="min-h-[36px] px-3 py-1 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0D9488] text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer"
                   >
-                    <div
-                      className={`w-14 h-14 rounded-full p-[2.5px] ${
-                        seen
-                          ? 'bg-slate-300 dark:bg-slate-600'
-                          : 'bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316]'
-                      }`}
-                    >
-                      <div className="w-full h-full rounded-full bg-[var(--bg-surface)] flex items-center justify-center">
-                        <Avatar
-                          uid={group.authorId}
-                          src={
-                            group.authorPhotoURL ||
-                            `https://api.dicebear.com/7.x/shapes/svg?seed=${group.authorId}`
-                          }
-                          alt={group.authorName}
-                          fallbackName={group.authorName}
-                          size={48}
-                          showStatus={true}
-                        />
-                      </div>
-                    </div>
-                    <span className="text-xs font-bold text-[var(--text-primary)] truncate max-w-full">
-                      {group.authorName.split(' ')[0]}
-                    </span>
+                    <Flame size={13} />
+                    <span>{language === 'sw' ? 'Tuma Spark' : 'Post Spark'}</span>
                   </button>
-                );
-              })}
+                  <button
+                    type="button"
+                    onClick={() => setIsSeeAllOpen(false)}
+                    className="min-w-[40px] min-h-[40px] rounded-full bg-[var(--bg-subtle)] text-[var(--text-primary)] flex items-center justify-center cursor-pointer"
+                    aria-label="Close"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-3 overflow-y-auto py-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSeeAllOpen(false);
+                    setIsMultiPosterOpen(true);
+                  }}
+                  className="flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-[var(--bg-subtle)] transition cursor-pointer"
+                >
+                  <div className="w-14 h-14 rounded-full bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316] p-[2px]">
+                    <div className="w-full h-full rounded-full bg-[var(--bg-surface)] flex items-center justify-center text-[var(--accent-primary)]">
+                      <Plus size={22} />
+                    </div>
+                  </div>
+                  <span className="text-xs font-bold text-[var(--text-primary)] truncate max-w-full">
+                    {language === 'sw' ? '+ Ongeza' : '+ Post Spark'}
+                  </span>
+                </button>
+
+                {userSparkGroups.map((group) => {
+                  const seen = isGroupSeen(group);
+                  return (
+                    <button
+                      key={group.authorId}
+                      type="button"
+                      onClick={() => handleOpenGroup(group)}
+                      className="flex flex-col items-center gap-1.5 p-2 rounded-2xl hover:bg-[var(--bg-subtle)] transition cursor-pointer"
+                    >
+                      <div
+                        className={`w-14 h-14 rounded-full p-[2.5px] ${
+                          seen
+                            ? 'bg-slate-300 dark:bg-slate-600'
+                            : 'bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316]'
+                        }`}
+                      >
+                        <div className="w-full h-full rounded-full bg-[var(--bg-surface)] flex items-center justify-center">
+                          <Avatar
+                            uid={group.authorId}
+                            src={
+                              group.authorPhotoURL ||
+                              `https://api.dicebear.com/7.x/shapes/svg?seed=${group.authorId}`
+                            }
+                            alt={group.authorName}
+                            fallbackName={group.authorName}
+                            size={48}
+                            showStatus={true}
+                          />
+                        </div>
+                      </div>
+                      <span className="text-xs font-bold text-[var(--text-primary)] truncate max-w-full">
+                        {group.authorId === currentUser?.uid
+                          ? language === 'sw'
+                            ? 'Wewe'
+                            : 'You'
+                          : group.authorName.split(' ')[0]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       <MultiSparkPosterModal
         isOpen={isMultiPosterOpen}
         onClose={handleCloseModal}
+        onSparkCreated={handleSparksCreated}
         initialPostsToShare={externalPostsToShare || undefined}
       />
 

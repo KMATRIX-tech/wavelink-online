@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
@@ -24,6 +25,8 @@ import {
   deleteSparkAndStorageFile
 } from '../utils/mediaStorage';
 import { validateAndModerateText } from '../services/moderationService';
+import { useBottomSheetLock } from '../utils/sheetLock';
+import { useBackCloseLayer } from '../utils/scrollAndBack';
 
 interface SparkViewerModalProps {
   sparks: Spark[];
@@ -168,6 +171,24 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
 
   const isOverlayOpen =
     isMenuOpen || isViewersSheetOpen || isRepliesSheetOpen || isReplyFocused || showEmojiTray;
+
+  useBottomSheetLock(Boolean(currentSpark), 'spark-viewer');
+  useBackCloseLayer('spark_viewer', Boolean(currentSpark), () => {
+    if (isViewersSheetOpen) {
+      setIsViewersSheetOpen(false);
+      setIsPaused(false);
+      return;
+    }
+    if (isRepliesSheetOpen) {
+      setIsRepliesSheetOpen(false);
+      return;
+    }
+    if (isMenuOpen) {
+      setIsMenuOpen(false);
+      return;
+    }
+    onClose();
+  });
 
   // Listen to current user's follows for the viewers bottom sheet
   useEffect(() => {
@@ -780,10 +801,11 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
     pointerStartRef.current = null;
   };
 
-  if (!currentSpark) return null;
+  if (!currentSpark || typeof document === 'undefined') return null;
 
   const isAuthor = currentSpark.authorId === currentUser?.uid;
   const canDelete = isAuthor || isAdmin;
+  const isTextSpark = currentSpark.type === 'text' || currentSpark.mediaType === 'text';
   const viewCount =
     currentSpark.viewersCount ||
     currentSpark.viewerUsers?.length ||
@@ -794,12 +816,14 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
       ? currentSpark.thumbnailUrl ||
         currentSpark.authorPhotoURL ||
         `https://api.dicebear.com/7.x/shapes/svg?seed=${currentSpark.authorId}`
+      : isTextSpark
+      ? ''
       : currentSpark.mediaUrl;
   const currentReplies = localRepliesBySpark[currentSpark.id] || [];
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 w-screen h-[100dvh] flex items-center justify-center bg-[#040D1A] overflow-hidden select-none"
+      className="fixed left-0 right-0 top-[var(--vv-offset-top,0px)] h-[var(--vv-height,100dvh)] md:inset-0 md:h-[100dvh] z-[70] w-screen flex items-center justify-center bg-[#040D1A] overflow-hidden select-none"
       role="dialog"
       aria-modal="true"
       aria-label="WaveLink Spark Story Viewer"
@@ -815,6 +839,15 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
             loop
             autoPlay
             className="w-full h-full object-cover scale-125 blur-3xl opacity-45"
+          />
+        ) : isTextSpark || !bgBlurMediaUrl ? (
+          <div
+            className="w-full h-full scale-110 blur-3xl opacity-55"
+            style={{
+              background:
+                currentSpark.textBgColor ||
+                'linear-gradient(135deg, #2563EB 0%, #7C3AED 100%)'
+            }}
           />
         ) : (
           <img
@@ -861,6 +894,15 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
               loop
               autoPlay
               className="w-full h-full object-cover scale-110 blur-2xl opacity-55 brightness-50"
+            />
+          ) : isTextSpark || !bgBlurMediaUrl ? (
+            <div
+              className="w-full h-full scale-110 blur-2xl opacity-55 brightness-75"
+              style={{
+                background:
+                  currentSpark.textBgColor ||
+                  'linear-gradient(135deg, #2563EB 0%, #7C3AED 100%)'
+              }}
             />
           ) : (
             <img
@@ -1534,6 +1576,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

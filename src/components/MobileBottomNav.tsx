@@ -259,6 +259,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
   const handleNavClick = (id: ActiveTab, isCenter?: boolean) => {
     triggerHaptic(isCenter ? 'medium' : 'tab');
+    if (id === 'settings') {
+      try {
+        localStorage.removeItem('wavelink_settings_initial_section');
+      } catch {}
+      window.dispatchEvent(new CustomEvent('wavelink:open-profile-home'));
+    }
     setActiveTab(id);
   };
 

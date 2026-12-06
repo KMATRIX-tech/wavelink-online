@@ -130,7 +130,10 @@ export async function getMessagingServiceWorkerRegistration(): Promise<ServiceWo
     (await navigator.serviceWorker.getRegistration('/firebase-messaging-sw.js')) ||
     (await navigator.serviceWorker.getRegistration('/'));
   if (!swReg) {
-    swReg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' });
+    swReg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
+      scope: '/',
+      updateViaCache: 'none'
+    });
   }
   const readyReg = await navigator.serviceWorker.ready;
   const finalReg = swReg || readyReg;

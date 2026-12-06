@@ -1,5 +1,6 @@
 import { auth } from '../firebase';
 import { cleanCaption } from '../utils/cleanCaption';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 
 export { cleanCaption };
 

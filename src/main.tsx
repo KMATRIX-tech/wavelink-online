@@ -2,6 +2,7 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import {
+  clearTemporaryAppStatePreservingAuth,
   isChunkLoadError,
   tryTriggerOneTimeChunkReload
 } from './utils/lazyWithRetry.ts';
@@ -56,8 +57,16 @@ if (typeof window !== 'undefined') {
 
 // Register a SINGLE PWA service worker at root scope '/' (keeping OneSignalSDKWorker isolated under '/push/onesignal/')
 if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    try {
+      (window as any).__wavelinkWaitingSW = null;
+    } catch {
+      // ignore
+    }
+  });
+
   window.addEventListener('load', () => {
-    // Clean up any legacy duplicate /sw.js registrations on root scope so only /firebase-messaging-sw.js controls '/'
+    // Clean up any legacy duplicate /sw.js or misplaced root-scope OneSignal registrations so ONLY /firebase-messaging-sw.js controls '/'
     navigator.serviceWorker
       .getRegistrations()
       .then((registrations) =>
@@ -68,7 +77,12 @@ if ('serviceWorker' in navigator) {
               reg.waiting?.scriptURL ||
               reg.installing?.scriptURL ||
               '';
-            if (scriptUrl.endsWith('/sw.js')) {
+            const scopeUrl = reg.scope || '';
+            const isLegacySw = scriptUrl.endsWith('/sw.js');
+            const isMisplacedOneSignalRootSw =
+              scriptUrl.toLowerCase().includes('onesignalsdk') &&
+              !scopeUrl.includes('/push/onesignal/');
+            if (isLegacySw || isMisplacedOneSignalRootSw) {
               return reg.unregister().catch(() => false);
             }
             return Promise.resolve(false);
@@ -84,6 +98,11 @@ if ('serviceWorker' in navigator) {
 
             const notifyWaiting = (worker: ServiceWorker | null) => {
               if (worker && navigator.serviceWorker.controller) {
+                try {
+                  (window as any).__wavelinkWaitingSW = worker;
+                } catch {
+                  // ignore
+                }
                 window.dispatchEvent(
                   new CustomEvent('wavelink:sw-update-available', { detail: worker })
                 );
@@ -92,6 +111,15 @@ if ('serviceWorker' in navigator) {
 
             if (registration.waiting) {
               notifyWaiting(registration.waiting);
+            }
+
+            if (registration.installing) {
+              const initialInstalling = registration.installing;
+              initialInstalling.addEventListener('statechange', () => {
+                if (initialInstalling.state === 'installed') {
+                  notifyWaiting(registration.waiting || initialInstalling);
+                }
+              });
             }
 
             registration.addEventListener('updatefound', () => {
@@ -121,7 +149,12 @@ if ('serviceWorker' in navigator) {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary pageName="WaveLink App">
+  <ErrorBoundary
+    pageName="WaveLink App"
+    onReset={() => {
+      clearTemporaryAppStatePreservingAuth();
+    }}
+  >
     <App />
   </ErrorBoundary>
 );

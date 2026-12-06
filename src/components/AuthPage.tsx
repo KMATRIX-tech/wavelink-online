@@ -12,12 +12,7 @@ import {
   linkWithCredential,
   updatePassword,
   updateProfile as fbUpdateProfile,
-  signOut as fbSignOut,
-  getMultiFactorResolver,
-  TotpMultiFactorGenerator,
-  type MultiFactorError,
-  type MultiFactorResolver,
-  type MultiFactorInfo
+  signOut as fbSignOut
 } from 'firebase/auth';
 import {
   collection,
@@ -156,18 +151,6 @@ export const AuthPage: React.FC = () => {
   const [ownerLockedOut, setOwnerLockedOut] = useState(false);
   const [isOwnerSubmitting, setIsOwnerSubmitting] = useState(false);
 
-  // Firebase Built-In TOTP Multi-Factor Sign-In Challenge state
-  const [mfaResolver, setMfaResolver] = useState<MultiFactorResolver | null>(null);
-  const [mfaHints, setMfaHints] = useState<MultiFactorInfo[]>([]);
-  const [mfaDigits, setMfaDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const [isVerifyingMfa, setIsVerifyingMfa] = useState(false);
-  const [mfaError, setMfaError] = useState<string | null>(null);
-  const [showLostAuthHelp, setShowLostAuthHelp] = useState(false);
-  const [mfaFlowContext, setMfaFlowContext] = useState<{
-    type: 'signin' | 'google' | 'existing' | 'owner';
-    ownerAccessCode?: string;
-  } | null>(null);
-  const mfaOtpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   // System domains are recorded by signed-in admins inside App.tsx
 
@@ -734,13 +717,9 @@ export const AuthPage: React.FC = () => {
         existingUser.displayName
       );
       setStatusMessage(
-        'Google account verified! Choose your username and password below to keep all your posts, followers, points, and Pro status.'
+        'Google account verified! Choose your username and password below to keep all your posts, followers, and points.'
       );
     } catch (err) {
-      if ((err as { code?: string })?.code === 'auth/multi-factor-auth-required') {
-        handleMultiFactorRequiredError(err, { type: 'existing' });
-        return;
-      }
       const friendly = getFriendlyAuthErrorMessage(err, 'google');
       if (friendly) {
         await logFailureOnServerOnly('existing_account_google_verify', err);
@@ -1264,23 +1243,9 @@ export const AuthPage: React.FC = () => {
         try {
           signInRes = await signInWithEmailAndPassword(auth, resolvedEmail, password);
         } catch (initialErr: any) {
-          if (initialErr?.code === 'auth/multi-factor-auth-required') {
-            handleMultiFactorRequiredError(initialErr, { type: 'signin' });
-            setIsLoading(false);
-            return;
-          }
           if (isAuthNetworkError(initialErr)) {
             await new Promise((r) => setTimeout(r, 600));
-            try {
-              signInRes = await signInWithEmailAndPassword(auth, resolvedEmail, password);
-            } catch (retryErr: any) {
-              if (retryErr?.code === 'auth/multi-factor-auth-required') {
-                handleMultiFactorRequiredError(retryErr, { type: 'signin' });
-                setIsLoading(false);
-                return;
-              }
-              throw retryErr;
-            }
+            signInRes = await signInWithEmailAndPassword(auth, resolvedEmail, password);
           } else {
             // Record failed login attempt on server (never triggered for MFA challenge)
             try {
@@ -1553,10 +1518,6 @@ export const AuthPage: React.FC = () => {
         await refreshAdminVerification().catch(() => {});
       }
     } catch (err) {
-      if ((err as { code?: string })?.code === 'auth/multi-factor-auth-required') {
-        handleMultiFactorRequiredError(err, { type: 'google' });
-        return;
-      }
       const friendly = getFriendlyAuthErrorMessage(err, 'google');
       if (friendly) {
         await logFailureOnServerOnly('google_direct_signin', err);
@@ -1567,190 +1528,6 @@ export const AuthPage: React.FC = () => {
     }
   };
 
-  // =========================================================================
-  // FIREBASE TOTP MULTI-FACTOR CHALLENGE HANDLERS
-  // =========================================================================
-  function handleMultiFactorRequiredError(
-    err: unknown,
-    context: { type: 'signin' | 'google' | 'existing' | 'owner'; ownerAccessCode?: string }
-  ) {
-    try {
-      const resolver = getMultiFactorResolver(auth, err as MultiFactorError);
-      setMfaResolver(resolver);
-      setMfaHints(resolver.hints || []);
-      setMfaDigits(['', '', '', '', '', '']);
-      setMfaError(null);
-      setShowLostAuthHelp(false);
-      setMfaFlowContext(context);
-      setError(null);
-      setStatusMessage(null);
-      setOwnerError(null);
-      setTimeout(() => mfaOtpRefs.current[0]?.focus(), 80);
-    } catch (resolverErr) {
-      setError(formatFirebaseMfaError(resolverErr));
-    }
-  }
-
-  const handleMfaDigitChange = (index: number, rawValue: string) => {
-    const cleaned = rawValue.replace(/\D/g, '');
-    if (cleaned.length > 1) {
-      const next = ['', '', '', '', '', ''];
-      for (let i = 0; i < Math.min(6, cleaned.length); i++) {
-        next[i] = cleaned[i];
-      }
-      setMfaDigits(next);
-      mfaOtpRefs.current[Math.min(5, cleaned.length - 1)]?.focus();
-      return;
-    }
-    const next = [...mfaDigits];
-    next[index] = cleaned;
-    setMfaDigits(next);
-    if (cleaned && index < 5) {
-      mfaOtpRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handleMfaDigitKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !mfaDigits[index] && index > 0) {
-      mfaOtpRefs.current[index - 1]?.focus();
-    } else if (e.key === 'ArrowLeft' && index > 0) {
-      mfaOtpRefs.current[index - 1]?.focus();
-    } else if (e.key === 'ArrowRight' && index < 5) {
-      mfaOtpRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handleMfaDigitPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
-    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
-    if (!pasted) return;
-    e.preventDefault();
-    const next = ['', '', '', '', '', ''];
-    for (let i = 0; i < pasted.length; i++) {
-      next[i] = pasted[i];
-    }
-    setMfaDigits(next);
-    mfaOtpRefs.current[Math.min(5, Math.max(0, pasted.length - 1))]?.focus();
-  };
-
-  const handleCancelMfaChallenge = () => {
-    try {
-      sessionStorage.removeItem('wavelink_owner_flow_pending');
-    } catch {
-      // ignore
-    }
-    setMfaResolver(null);
-    setMfaHints([]);
-    setMfaDigits(['', '', '', '', '', '']);
-    setMfaError(null);
-    setShowLostAuthHelp(false);
-    setMfaFlowContext(null);
-  };
-
-  const handleVerifyMfaSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!mfaResolver || isVerifyingMfa) return;
-    const code = mfaDigits.join('').trim();
-    if (!/^\d{6}$/.test(code)) {
-      setMfaError('Please enter all six digits from your authenticator app.');
-      return;
-    }
-
-    const totpHint =
-      mfaHints.find((h) => h.factorId === TotpMultiFactorGenerator.FACTOR_ID) || mfaHints[0];
-    if (!totpHint) {
-      setMfaError('We could not find an authenticator app on this sign-in session. Please go back and sign in again.');
-      return;
-    }
-
-    setMfaError(null);
-    setIsVerifyingMfa(true);
-    try {
-      const assertion = TotpMultiFactorGenerator.assertionForSignIn(totpHint.uid, code);
-      const userCredential = await mfaResolver.resolveSignIn(assertion);
-      const fbUser = userCredential.user;
-      const flow = mfaFlowContext;
-
-      if (flow?.type === 'existing') {
-        await loadExistingAccountProfileIntoForm(
-          fbUser.uid,
-          fbUser.email || '',
-          fbUser.displayName
-        );
-        setMfaResolver(null);
-        setMfaFlowContext(null);
-        setAuthMode('existing');
-        setStatusMessage(
-          '2-step verification complete! Choose your username and password below to keep all your existing data.'
-        );
-        return;
-      }
-
-      if (flow?.type === 'owner' && flow.ownerAccessCode) {
-        const freshToken = await fbUser.getIdToken(true);
-        const resp = await apiFetch('/api/auth/owner-signin', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-WaveLink-Device-Id': getClientDeviceId(),
-            Authorization: `Bearer ${freshToken}`
-          },
-          body: JSON.stringify({
-            accessCode: flow.ownerAccessCode,
-            idToken: freshToken,
-            deviceId: getClientDeviceId()
-          })
-        });
-        const data = await safeReadApiJson(resp);
-        if (!resp.ok || !data?.success || !data?.authorized) {
-          try {
-            sessionStorage.removeItem('wavelink_owner_flow_pending');
-            sessionStorage.removeItem(OWNER_SESSION_STORAGE_KEY);
-            localStorage.removeItem(OWNER_SESSION_STORAGE_KEY);
-          } catch {
-            // ignore
-          }
-          await fbSignOut(auth).catch(() => {});
-          setMfaResolver(null);
-          setMfaFlowContext(null);
-          setError(data?.error || GENERIC_OWNER_ERROR);
-          return;
-        }
-        try {
-          if (data.ownerSessionToken) {
-            sessionStorage.setItem(OWNER_SESSION_STORAGE_KEY, data.ownerSessionToken);
-            localStorage.removeItem(OWNER_SESSION_STORAGE_KEY);
-          }
-          sessionStorage.removeItem('wavelink_owner_flow_pending');
-        } catch {
-          // ignore
-        }
-        await fbUser.getIdToken(true).catch(() => {});
-        await fbUser.getIdTokenResult(true).catch(() => {});
-        await completeVerifiedAuthSession('Keylan', '@keylan');
-        await refreshAdminVerification();
-        setMfaResolver(null);
-        setMfaFlowContext(null);
-        return;
-      }
-
-      // Google or Email/Password sign-in completion
-      const cleanEmail = (fbUser.email || '').trim().toLowerCase();
-      const isOwnerAccount =
-        cleanEmail === 'keylanmbilinyi5@gmail.com' && Boolean(fbUser.emailVerified);
-      await completeVerifiedAuthSession(fbUser.displayName || undefined, undefined);
-      if (isOwnerAccount) {
-        await refreshAdminVerification().catch(() => {});
-      }
-
-      setMfaResolver(null);
-      setMfaFlowContext(null);
-      setStatusMessage('Welcome back! Logging you in...');
-    } catch (err) {
-      setMfaError(formatFirebaseMfaError(err));
-    } finally {
-      setIsVerifyingMfa(false);
-    }
-  };
 
   /**
    * Step 2 -> Step 3 handler: Validates email (or username/email) before fading to the password step
@@ -1821,17 +1598,7 @@ export const AuthPage: React.FC = () => {
       const popupRes = await signInWithPopup(auth, googleProvider);
       idToken = await popupRes.user.getIdToken(true);
     } catch (popupErr: any) {
-      if (popupErr?.code === 'auth/multi-factor-auth-required') {
-        setShowOwnerModal(false);
-        setIsOwnerSubmitting(false);
-        handleMultiFactorRequiredError(popupErr, {
-          type: 'owner',
-          ownerAccessCode: trimmedCode
-        });
-        return;
-      }
       await logFailureOnServerOnly('owner_signin_google_popup', popupErr);
-      // Still report attempt to server so device rate limit and server logging are enforced
       idToken = '';
     }
 
@@ -1925,9 +1692,7 @@ export const AuthPage: React.FC = () => {
             <Waves className="w-6 h-6 text-white" />
           </button>
           <h1 className="text-2xl sm:text-[1.625rem] font-semibold tracking-tight text-[#0F172A]">
-            {mfaResolver
-              ? 'Enter your 6-digit code'
-              : authMode === 'existing'
+            {authMode === 'existing'
               ? 'Link your account'
               : authStep === 'landing'
               ? 'Welcome to WaveLink'
@@ -1940,12 +1705,7 @@ export const AuthPage: React.FC = () => {
               : 'Enter your password'}
           </h1>
           <p className="mt-1.5 text-sm text-slate-500 font-normal leading-relaxed">
-            {mfaResolver
-              ? `Open your authenticator app (${
-                  (mfaHints.find((h) => h.factorId === TotpMultiFactorGenerator.FACTOR_ID) || mfaHints[0])
-                    ?.displayName || 'Authenticator app'
-                }) and enter the current 6-digit code`
-              : authMode === 'existing'
+            {authMode === 'existing'
               ? 'Verify once to attach a username and password to your account'
               : authStep === 'landing'
               ? 'Sign in or create an account to continue'
@@ -2042,114 +1802,7 @@ export const AuthPage: React.FC = () => {
               : 'opacity-100 translate-y-0'
           }`}
         >
-          {mfaResolver ? (
-            /* =====================================================================
-               FIREBASE BUILT-IN TOTP 2-STEP VERIFICATION CHALLENGE
-               ===================================================================== */
-            <form onSubmit={handleVerifyMfaSignIn} className="w-full space-y-4" noValidate>
-              {mfaError && (
-                <div className="w-full px-4 py-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2.5 flex-wrap">
-                  <div className="flex items-start gap-2 flex-1 min-w-0">
-                    <AlertCircle size={15} className="text-rose-600 shrink-0 mt-0.5" />
-                    <span className="font-medium leading-relaxed break-words">{mfaError}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMfaError(null);
-                      setMfaDigits(['', '', '', '', '', '']);
-                      mfaOtpRefs.current[0]?.focus();
-                    }}
-                    className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    <RotateCcw size={12} />
-                    <span>Try again</span>
-                  </button>
-                </div>
-              )}
-
-              <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-3">
-                <div className="flex items-center justify-center gap-2 text-xs font-medium text-slate-600">
-                  <Smartphone size={14} className="text-[#0F172A] shrink-0" />
-                  <span>Enter the 6-digit verification code</span>
-                </div>
-
-                <div className="grid grid-cols-6 gap-1.5 sm:gap-2">
-                  {mfaDigits.map((digit, idx) => (
-                    <input
-                      key={idx}
-                      ref={(el) => {
-                        mfaOtpRefs.current[idx] = el;
-                      }}
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete={idx === 0 ? 'one-time-code' : 'off'}
-                      maxLength={6}
-                      value={digit}
-                      onChange={(e) => handleMfaDigitChange(idx, e.target.value)}
-                      onKeyDown={(e) => handleMfaDigitKeyDown(idx, e)}
-                      onPaste={handleMfaDigitPaste}
-                      aria-label={`Authenticator digit ${idx + 1} of 6`}
-                      className="w-full min-h-[48px] h-12 text-center rounded-xl bg-white border border-slate-200 focus:border-[#0F172A] focus:outline-none font-mono text-lg font-semibold text-[#0F172A] transition-colors"
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isVerifyingMfa || mfaDigits.join('').length !== 6}
-                className="w-full min-h-[48px] h-12 px-6 rounded-full bg-[#0F172A] hover:bg-slate-800 active:scale-[0.99] text-white text-sm font-medium tracking-tight flex items-center justify-center gap-2 shadow-2xs transition-all duration-200 cursor-pointer disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed"
-              >
-                {isVerifyingMfa ? (
-                  <div className="flex items-center gap-2">
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>Verifying...</span>
-                  </div>
-                ) : (
-                  <span>Verify &amp; sign in</span>
-                )}
-              </button>
-
-              <div className="pt-1 flex flex-col items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowLostAuthHelp((prev) => !prev)}
-                  className="min-h-[44px] px-3 text-xs font-medium text-slate-600 hover:text-[#0F172A] underline underline-offset-2 transition-colors cursor-pointer"
-                >
-                  Lost my phone
-                </button>
-
-                {showLostAuthHelp && (
-                  <div className="w-full p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-left space-y-2 text-xs text-slate-600 leading-relaxed">
-                    <p className="font-semibold text-[#0F172A]">
-                      How to get help if you lost your phone
-                    </p>
-                    <p>
-                      Because WaveLink uses Firebase Authenticator App 2-step verification, an admin must verify your identity to turn off your old authenticator app.
-                    </p>
-                    <p>
-                      Send an email from your registered account address to WaveLink Support at{' '}
-                      <span className="font-mono font-semibold text-[#0F172A] break-all">
-                        keylanmbilinyi5@gmail.com
-                      </span>{' '}
-                      asking to reset your 2-step verification so you can sign in and set up a new phone.
-                    </p>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleCancelMfaChallenge}
-                  disabled={isVerifyingMfa}
-                  className="min-h-[44px] px-4 text-xs font-medium text-slate-500 hover:text-[#0F172A] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <ArrowLeft size={14} />
-                  <span>Back to sign in</span>
-                </button>
-              </div>
-            </form>
-          ) : authMode === 'existing' ? (
+          {authMode === 'existing' ? (
             /* =====================================================================
                "I ALREADY HAVE AN ACCOUNT" FLOW (Existing Google-Linked Users)
                ===================================================================== */

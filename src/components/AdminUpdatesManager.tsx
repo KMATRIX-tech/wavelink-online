@@ -93,11 +93,6 @@ export const AdminUpdatesManager: React.FC = () => {
     recordAdminAuditLog,
   } = useAuth();
 
-  // Only admin and sub-admins can ever see or use this component
-  if (!currentUser || !isAdmin) {
-    return null;
-  }
-
   const [activeSectionTab, setActiveSectionTab] = useState<'write' | 'subadmins'>('write');
 
   // Editor state
@@ -122,6 +117,7 @@ export const AdminUpdatesManager: React.FC = () => {
 
   // Drafts state
   const [drafts, setDrafts] = useState<AdminUpdateDraft[]>(() => {
+    if (!currentUser?.uid) return [];
     try {
       const raw = localStorage.getItem(`${DRAFTS_STORAGE_KEY_PREFIX}${currentUser.uid}`);
       return raw ? JSON.parse(raw) : [];
@@ -152,6 +148,7 @@ export const AdminUpdatesManager: React.FC = () => {
 
   const saveDraftsToStorage = (nextDrafts: AdminUpdateDraft[]) => {
     setDrafts(nextDrafts);
+    if (!currentUser?.uid) return;
     try {
       localStorage.setItem(
         `${DRAFTS_STORAGE_KEY_PREFIX}${currentUser.uid}`,
@@ -207,8 +204,9 @@ export const AdminUpdatesManager: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!currentUser || !isAdmin) return;
     loadPastUpdates();
-  }, []);
+  }, [Boolean(currentUser), isAdmin]);
 
   // Load current sub-admins when main admin opens the Sub-admins tab
   const loadSubAdminsList = async () => {
@@ -243,14 +241,15 @@ export const AdminUpdatesManager: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!currentUser || !isAdmin) return;
     if (activeSectionTab === 'subadmins' && isSuperAdmin) {
       loadSubAdminsList();
     }
-  }, [activeSectionTab, isSuperAdmin]);
+  }, [Boolean(currentUser), isAdmin, activeSectionTab, isSuperAdmin]);
 
   // Debounced username search for Sub-admins (queries ONLY after 2+ characters, max 10 results)
   useEffect(() => {
-    if (!isSuperAdmin || activeSectionTab !== 'subadmins') return;
+    if (!currentUser || !isAdmin || !isSuperAdmin || activeSectionTab !== 'subadmins') return;
     if (searchDebounceRef.current) {
       clearTimeout(searchDebounceRef.current);
     }
@@ -313,7 +312,12 @@ export const AdminUpdatesManager: React.FC = () => {
         clearTimeout(searchDebounceRef.current);
       }
     };
-  }, [userSearchQuery, isSuperAdmin, activeSectionTab, currentUser.uid]);
+  }, [userSearchQuery, isSuperAdmin, activeSectionTab, currentUser?.uid, isAdmin]);
+
+  // Only admin and sub-admins can ever see or use this component
+  if (!currentUser || !isAdmin) {
+    return null;
+  }
 
   // AI Formal Announcement Generator (Server Function with ID Token & Role Check)
   const handleGenerateWithAi = async () => {
