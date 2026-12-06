@@ -8,6 +8,8 @@
  *   Cloudflare clearance cookies (`cf_clearance`, `__cf_bm`) are preserved across requests.
  * - Deduplicates concurrent in-flight requests and caches read responses with configurable TTL
  *   to prevent redundant bursts during React tab switches or re-renders.
+ * - Enforces a strict rate limit (max API requests per minute) and session reload guard
+ *   to prevent Cloudflare bot-detection challenge loops.
  */
 
 export interface ApiCacheEntry<T = unknown> {
@@ -17,6 +19,54 @@ export interface ApiCacheEntry<T = unknown> {
 
 const responseCache = new Map<string, ApiCacheEntry>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
+
+// Request Rate Limiting: max 90 API requests per 60 seconds per session
+const API_RATE_LIMIT_WINDOW_MS = 60_000;
+const API_MAX_REQUESTS_PER_WINDOW = 90;
+const apiRequestTimestamps: number[] = [];
+
+export function checkAndRecordApiRateLimit(): boolean {
+  if (typeof window === 'undefined') return true;
+  const now = Date.now();
+  while (apiRequestTimestamps.length > 0 && now - apiRequestTimestamps[0] > API_RATE_LIMIT_WINDOW_MS) {
+    apiRequestTimestamps.shift();
+  }
+  if (apiRequestTimestamps.length >= API_MAX_REQUESTS_PER_WINDOW) {
+    console.warn('[WaveLink RateLimiter] Max API request rate reached (90/min). Throttling non-essential request.');
+    return false;
+  }
+  apiRequestTimestamps.push(now);
+  return true;
+}
+
+const SESSION_RELOAD_COUNTER_KEY = 'wavelink_session_reload_count_v1';
+const MAX_SESSION_AUTO_RELOADS = 1;
+
+/**
+ * Checks whether the browser is permitted to perform an automatic reload/refresh in this session.
+ * Enforces at most 1 automatic reload per session to prevent Cloudflare bot-detection loops.
+ */
+export function canPerformAutomaticReload(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const rawCount = sessionStorage.getItem(SESSION_RELOAD_COUNTER_KEY);
+    const count = rawCount ? Number(rawCount) || 0 : 0;
+    return count < MAX_SESSION_AUTO_RELOADS;
+  } catch {
+    return false;
+  }
+}
+
+export function recordAutomaticReloadPerformed(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const rawCount = sessionStorage.getItem(SESSION_RELOAD_COUNTER_KEY);
+    const count = rawCount ? Number(rawCount) || 0 : 0;
+    sessionStorage.setItem(SESSION_RELOAD_COUNTER_KEY, String(count + 1));
+  } catch {
+    // ignore
+  }
+}
 
 export function getBrowserUserAgent(): string {
   if (typeof navigator !== 'undefined' && navigator.userAgent) {
@@ -144,23 +194,61 @@ export async function safeReadApiJson<T = Record<string, any>>(resp: Response): 
 
 export interface ApiFetchOptions extends RequestInit {
   accept?: string;
+  skipRateLimit?: boolean;
 }
 
 /**
  * Standard `fetch()` wrapper for WaveLink / Render backend APIs.
- * Automatically attaches standard browser headers and `credentials: 'include'` on backend URLs.
+ * Automatically attaches standard browser headers, `credentials: 'include'`,
+ * and rate-limiting / exponential backoff on transient errors.
  */
 export async function apiFetch(input: string, init: ApiFetchOptions = {}): Promise<Response> {
-  const { accept, headers: rawHeaders, credentials, ...rest } = init;
+  const { accept, headers: rawHeaders, credentials, skipRateLimit, ...rest } = init;
+
+  if (!skipRateLimit && !checkAndRecordApiRateLimit()) {
+    // If rate-limited, return a synthetic 429 response rather than spamming Render/Cloudflare
+    return new Response(JSON.stringify({ ok: false, error: 'Rate limit reached. Please wait a moment.' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
   const headers = buildStandardBrowserHeaders(rawHeaders, { accept });
   const resolvedCredentials: RequestCredentials =
     credentials || (isWaveLinkBackendUrl(input) ? 'include' : 'same-origin');
 
-  return fetch(input, {
-    ...rest,
-    headers,
-    credentials: resolvedCredentials
-  });
+  let attempt = 0;
+  const maxRetries = 2;
+  let lastResp: Response | null = null;
+
+  while (attempt <= maxRetries) {
+    attempt += 1;
+    try {
+      const resp = await fetch(input, {
+        ...rest,
+        headers,
+        credentials: resolvedCredentials
+      });
+      lastResp = resp;
+
+      // If transient server error (502, 503, 504) or Cloudflare challenge, retry with exponential backoff
+      if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && attempt <= maxRetries) {
+        const backoffMs = Math.min(1000 * Math.pow(2, attempt - 1), 6000);
+        await new Promise((r) => setTimeout(r, backoffMs));
+        continue;
+      }
+      return resp;
+    } catch (err) {
+      if (attempt <= maxRetries) {
+        const backoffMs = Math.min(1000 * Math.pow(2, attempt - 1), 6000);
+        await new Promise((r) => setTimeout(r, backoffMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  return lastResp || new Response(null, { status: 504, statusText: 'Gateway Timeout' });
 }
 
 export interface CachedApiJsonOptions extends ApiFetchOptions {

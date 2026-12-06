@@ -40,12 +40,20 @@ export function formatErrorBoundaryCode(error: Error | null | undefined): string
   return `Err: ${rawName} (${rawMsg})`;
 }
 
+import { canPerformAutomaticReload, recordAutomaticReloadPerformed } from './apiClient';
+
 /**
  * Performs a cache-busted navigation to the current path (or `/`) so an installed PWA
  * bypasses stale HTTP/browser memory caches for `index.html`.
+ * Guarded by canPerformAutomaticReload() so at most 1 automatic reload happens per session.
  */
 export function performCacheBustedReload(targetPath?: string): void {
   if (typeof window === 'undefined') return;
+  if (!canPerformAutomaticReload()) {
+    console.warn('[WaveLink ReloadGuard] Maximum automatic reloads per session reached (1). Suppressing reload loop.');
+    return;
+  }
+  recordAutomaticReloadPerformed();
   try {
     const url = new URL(targetPath || window.location.href, window.location.origin);
     url.searchParams.set('_wl_r', String(Date.now()));
