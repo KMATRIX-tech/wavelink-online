@@ -3,6 +3,7 @@ import { Bell, X, Share, PlusSquare, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   getBrowserPermission,
+  getOneSignalAppId,
   isIOSDevice,
   isStandalonePWA,
   requestOneSignalPushPermission
@@ -23,6 +24,7 @@ export const PushNotificationPrompt: React.FC = () => {
 
   useEffect(() => {
     if (!currentUser?.uid || !userProfile) return;
+    if (!getOneSignalAppId()) return;
 
     const permission = getBrowserPermission();
     // Only prompt gently if permission has not been decided yet, or if iOS needs Add to Home Screen

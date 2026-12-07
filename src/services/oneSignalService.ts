@@ -91,6 +91,24 @@ let linkedUidState: string | null = null;
 let pendingLoginUid: string | null = null;
 let listenersAttached = false;
 
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export function getOneSignalAppId(): string {
   try {
     const raw = (import.meta as any)?.env?.VITE_ONESIGNAL_APP_ID;
@@ -254,33 +272,69 @@ function attachOneSignalListeners(os: OneSignalV16Instance) {
   });
 }
 
-function ensureOneSignalScriptTag(): Promise<void> {
+function ensureOneSignalScriptTag(): Promise<boolean> {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return Promise.resolve();
+    return Promise.resolve(false);
   }
   if (window.OneSignal && typeof window.OneSignal.init === 'function') {
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
   const existing = document.querySelector<HTMLScriptElement>(
     'script[src*="cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js"]'
   );
-  if (existing) {
-    return Promise.resolve();
+  if (existing && existing.dataset.osFailed !== 'true') {
+    return Promise.resolve(true);
+  }
+  if (existing && existing.dataset.osFailed === 'true') {
+    existing.remove();
   }
   return new Promise((resolve) => {
     const script = document.createElement('script');
     script.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
     script.defer = true;
     script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => resolve();
+    script.onload = () => resolve(true);
+    script.onerror = () => {
+      script.dataset.osFailed = 'true';
+      resolve(false);
+    };
     document.head.appendChild(script);
   });
 }
 
+async function cleanupMisplacedOneSignalWorkers(): Promise<void> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const regs = await withTimeout(
+      navigator.serviceWorker.getRegistrations(),
+      1500,
+      'SW registration check timed out'
+    );
+    await Promise.all(
+      regs.map((reg) => {
+        const scriptUrl =
+          reg.active?.scriptURL ||
+          reg.waiting?.scriptURL ||
+          reg.installing?.scriptURL ||
+          '';
+        const scopeUrl = reg.scope || '';
+        if (
+          scriptUrl.toLowerCase().includes('onesignalsdk') &&
+          !scopeUrl.includes('/push/onesignal/')
+        ) {
+          return reg.unregister().catch(() => false);
+        }
+        return Promise.resolve(false);
+      })
+    );
+  } catch {
+    // non-fatal
+  }
+}
+
 /**
  * Initializes OneSignal Web SDK v16 once with VITE_ONESIGNAL_APP_ID.
- * Uses OneSignal's site-root /OneSignalSDKWorker.js under isolated scope /push/onesignal/
+ * Uses OneSignal's site-root OneSignalSDKWorker.js under isolated scope /push/onesignal/
  * so WaveLink's PWA offline service worker at scope '/' never conflicts with it.
  * Never prompts for permission automatically.
  */
@@ -316,22 +370,34 @@ export function initOneSignal(): Promise<boolean> {
         false,
         'OneSignal SDK script timed out while loading (check ad-blockers, network, or OneSignal App ID).'
       );
-    }, 12000);
+    }, 10000);
 
-    ensureOneSignalScriptTag().catch(() => {});
+    ensureOneSignalScriptTag()
+      .then((loaded) => {
+        if (!loaded && !window.OneSignal) {
+          window.clearTimeout(timeoutId);
+          finish(false, 'Could not load OneSignal SDK script (blocked by browser or network).');
+        }
+      })
+      .catch(() => {});
 
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     window.OneSignalDeferred.push(async (OneSignal: OneSignalV16Instance) => {
       try {
         oneSignalInstance = OneSignal;
-        await OneSignal.init({
-          appId,
-          allowLocalhostAsSecureOrigin: true,
-          serviceWorkerPath: '/OneSignalSDKWorker.js',
-          serviceWorkerParam: { scope: '/push/onesignal/' },
-          notifyButton: { enable: false },
-          welcomeNotification: { disable: true }
-        });
+        await cleanupMisplacedOneSignalWorkers();
+        await withTimeout(
+          OneSignal.init({
+            appId,
+            allowLocalhostAsSecureOrigin: true,
+            serviceWorkerPath: 'OneSignalSDKWorker.js',
+            serviceWorkerParam: { scope: '/push/onesignal/' },
+            notifyButton: { enable: false },
+            welcomeNotification: { disable: true }
+          }),
+          8000,
+          'OneSignal.init timed out while registering OneSignalSDKWorker.js.'
+        );
 
         attachOneSignalListeners(OneSignal);
         window.clearTimeout(timeoutId);
@@ -370,7 +436,11 @@ export async function loginOneSignalUser(uid: string): Promise<boolean> {
   if (!ready || !oneSignalInstance) return false;
   try {
     if (oneSignalInstance.User?.externalId !== uid || linkedUidState !== uid) {
-      await oneSignalInstance.login(uid);
+      await withTimeout(
+        oneSignalInstance.login(uid),
+        6000,
+        'OneSignal.login timed out.'
+      );
     }
     linkedUidState = uid;
     emitStateChange();
@@ -393,7 +463,7 @@ export async function logoutOneSignalUser(): Promise<void> {
     return;
   }
   try {
-    await oneSignalInstance.logout();
+    await withTimeout(oneSignalInstance.logout(), 5000, 'OneSignal.logout timed out.');
   } catch (err: any) {
     console.warn('[WaveLink OneSignal] logout() notice:', err?.message || err);
   } finally {
@@ -446,10 +516,33 @@ export async function requestOneSignalPushPermission(uid?: string): Promise<{
   }
 
   try {
-    if (oneSignalInstance.Notifications?.requestPermission) {
-      await oneSignalInstance.Notifications.requestPermission();
-    } else if (Notification.permission !== 'granted') {
-      await Notification.requestPermission();
+    if (Notification.permission !== 'granted') {
+      if (oneSignalInstance.Notifications?.requestPermission) {
+        try {
+          await withTimeout(
+            oneSignalInstance.Notifications.requestPermission(),
+            10000,
+            'Notification permission request timed out.'
+          );
+        } catch (permErr) {
+          // Fallback to native Notification.requestPermission if OneSignal wrapper stalled
+          if (getBrowserPermission() === 'default' && typeof Notification.requestPermission === 'function') {
+            await withTimeout(
+              Notification.requestPermission(),
+              8000,
+              'Browser notification prompt timed out.'
+            ).catch(() => {});
+          } else {
+            throw permErr;
+          }
+        }
+      } else {
+        await withTimeout(
+          Notification.requestPermission(),
+          8000,
+          'Browser notification prompt timed out.'
+        );
+      }
     }
 
     const perm = getBrowserPermission();
@@ -463,36 +556,55 @@ export async function requestOneSignalPushPermission(uid?: string): Promise<{
         error:
           perm === 'denied'
             ? 'Notifications are blocked in your browser settings. Unblock them and tap Re-check.'
-            : 'Notification permission prompt was dismissed.'
+            : 'Notification permission prompt was dismissed or ignored. Tap Enable notifications again to allow.'
       };
     }
 
-    // Ensure subscription is opted in
-    try {
-      await oneSignalInstance.User?.PushSubscription?.optIn?.();
-    } catch {
-      // ignore if already opted in
+    // Ensure subscription is opted in (bounded timeout so UI button never hangs)
+    if (oneSignalInstance.User?.PushSubscription?.optIn) {
+      try {
+        await withTimeout(
+          oneSignalInstance.User.PushSubscription.optIn(),
+          8000,
+          'OneSignal push subscription timed out.'
+        );
+      } catch (optInErr: any) {
+        console.warn('[WaveLink OneSignal] optIn notice:', optInErr?.message || optInErr);
+      }
     }
 
     // Link current user UID so server can reach this device by external_id
     if (uid) {
-      await loginOneSignalUser(uid);
+      await loginOneSignalUser(uid).catch(() => false);
     }
 
-    // Give OneSignal a brief moment to populate PushSubscription.id
+    // Give OneSignal a brief moment to populate PushSubscription.id (up to 1.5s)
     let subId = oneSignalInstance.User?.PushSubscription?.id || null;
-    if (!subId) {
-      await new Promise((r) => setTimeout(r, 700));
+    for (let i = 0; i < 5 && !subId; i++) {
+      await new Promise((r) => setTimeout(r, 300));
       subId = oneSignalInstance.User?.PushSubscription?.id || null;
+      if (oneSignalInstance.User?.PushSubscription?.optedIn && subId) break;
     }
 
     const optedIn = Boolean(oneSignalInstance.User?.PushSubscription?.optedIn);
+    const subscribed = optedIn || Boolean(subId);
     emitStateChange();
 
+    if (!subscribed) {
+      return {
+        success: false,
+        permission: perm,
+        subscribed: false,
+        subscriptionId: null,
+        error:
+          'Permission was granted, but the OneSignal push service worker could not subscribe yet. Tap Re-check or reload the page and try again.'
+      };
+    }
+
     return {
-      success: perm === 'granted',
+      success: true,
       permission: perm,
-      subscribed: optedIn || Boolean(subId),
+      subscribed,
       subscriptionId: subId
     };
   } catch (err: any) {
@@ -513,7 +625,13 @@ export async function requestOneSignalPushPermission(uid?: string): Promise<{
 export async function optOutOneSignalPush(): Promise<void> {
   if (!oneSignalInstance || !sdkReadyState) return;
   try {
-    await oneSignalInstance.User?.PushSubscription?.optOut?.();
+    if (oneSignalInstance.User?.PushSubscription?.optOut) {
+      await withTimeout(
+        oneSignalInstance.User.PushSubscription.optOut(),
+        6000,
+        'OneSignal optOut timed out.'
+      );
+    }
   } catch {
     // ignore
   } finally {

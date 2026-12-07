@@ -24,8 +24,6 @@ export default defineConfig(() => {
           'favicon-32x32.png',
           'apple-touch-icon.png',
           'icon.svg',
-          'OneSignalSDKWorker.js',
-          'OneSignalSDKUpdaterWorker.js',
         ],
         manifest: {
           id: '/',

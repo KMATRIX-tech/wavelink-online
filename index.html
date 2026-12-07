@@ -72,7 +72,11 @@
     </script>
 
     <!-- OneSignal Web Push SDK v16 -->
-    <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+    <script
+      src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js"
+      defer
+      onerror="this.dataset.osFailed='true'"
+    ></script>
   </head>
   <body class="bg-[#F8FAFC] text-[#0F172A] antialiased selection:bg-blue-500 selection:text-white min-h-screen">
     <div id="root"></div>
