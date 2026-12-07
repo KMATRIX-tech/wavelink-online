@@ -1,3 +1,6 @@
+process.on('uncaughtException', (err) => console.error('Caught:', err));
+process.on('unhandledRejection', (err) => console.error('Rejected:', err));
+
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -196,9 +199,9 @@ async function checkUsernameTakenOnServer(
     // Will also verify in Firestore
   }
 
-  // Check Firestore via Admin SDK
+  // Check Firestore via Admin SDK (only when valid service-account credentials are configured)
   try {
-    if (getAdminApps().length) {
+    if (ensureFirebaseAdminInitialized()) {
       const { firestoreDatabaseId } = getServerFirebaseConfig();
       const adminDb =
         firestoreDatabaseId && firestoreDatabaseId !== '(default)'
@@ -278,9 +281,9 @@ async function checkEmailTakenOnServer(
   const cleanEmail = email.toLowerCase().trim();
   if (!cleanEmail) return { taken: false };
 
-  // Check Firestore via Admin SDK
+  // Check Firestore via Admin SDK (only when valid service-account credentials are configured)
   try {
-    if (getAdminApps().length) {
+    if (ensureFirebaseAdminInitialized()) {
       const { firestoreDatabaseId } = getServerFirebaseConfig();
       const adminDb =
         firestoreDatabaseId && firestoreDatabaseId !== '(default)'
@@ -575,25 +578,54 @@ function getServerFirebaseConfig(): { projectId: string; firestoreDatabaseId: st
   };
 }
 
+let hasValidFirebaseAdminCredentials = false;
+let hasLoggedMissingFirebaseServiceAccount = false;
+
 function ensureFirebaseAdminInitialized(): boolean {
   try {
-    if (getAdminApps().length > 0) return true;
-    const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    if (hasValidFirebaseAdminCredentials && getAdminApps().length > 0) {
+      return true;
+    }
+    const rawSa = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+    if (!rawSa) {
+      if (!hasLoggedMissingFirebaseServiceAccount) {
+        hasLoggedMissingFirebaseServiceAccount = true;
+        console.warn(
+          '[WaveLink Server Auth Notice] FIREBASE_SERVICE_ACCOUNT_JSON is not set; skipping Firebase Admin SDK initialization and using Google public cert / REST verification.'
+        );
+      }
+      return false;
+    }
+
+    const parsed = JSON.parse(rawSa);
+    if (!parsed || typeof parsed !== 'object' || !parsed.client_email || !parsed.private_key) {
+      if (!hasLoggedMissingFirebaseServiceAccount) {
+        hasLoggedMissingFirebaseServiceAccount = true;
+        console.warn(
+          '[WaveLink Server Auth Notice] FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key; skipping Firebase Admin SDK initialization.'
+        );
+      }
+      return false;
+    }
+
     const { projectId } = getServerFirebaseConfig();
-    if (rawSa) {
-      const parsed = JSON.parse(rawSa);
+    if (getAdminApps().length === 0) {
       initializeAdminApp({
         credential: cert(parsed),
         projectId: parsed.project_id || projectId || undefined
       });
-    } else {
-      initializeAdminApp({
-        projectId: projectId || process.env.GOOGLE_CLOUD_PROJECT || undefined
-      });
     }
-    return getAdminApps().length > 0;
-  } catch {
-    return getAdminApps().length > 0;
+    hasValidFirebaseAdminCredentials = getAdminApps().length > 0;
+    return hasValidFirebaseAdminCredentials;
+  } catch (err) {
+    if (!hasLoggedMissingFirebaseServiceAccount) {
+      hasLoggedMissingFirebaseServiceAccount = true;
+      console.warn(
+        '[WaveLink Server Auth Notice] Firebase Admin SDK initialization skipped due to invalid FIREBASE_SERVICE_ACCOUNT_JSON:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+    return false;
   }
 }
 
@@ -4265,7 +4297,7 @@ Escalation Required: ${
     const isEmailVerifiedAuthoritatively =
       (tokenEmailVerified && authDirectEmailVerified && isDirectMatch) ||
       (authDirectEmailVerified && isDirectMatch) ||
-      (tokenEmailVerified && (!getAdminApps().length || isDirectMatch));
+      (tokenEmailVerified && (!ensureFirebaseAdminInitialized() || isDirectMatch));
 
     if (!isEmailVerifiedAuthoritatively) {
       return {
@@ -4289,7 +4321,7 @@ Escalation Required: ${
       } else {
         // Also check if decodedUid already has a complete profile document in Firestore
         try {
-          if (getAdminApps().length) {
+          if (ensureFirebaseAdminInitialized()) {
             const { firestoreDatabaseId } = getServerFirebaseConfig();
             const adminDb =
               firestoreDatabaseId && firestoreDatabaseId !== '(default)'
@@ -5630,7 +5662,7 @@ Strict rules:
 
     // Use Admin Firestore SDK if available
     try {
-      if (getAdminApps().length) {
+      if (ensureFirebaseAdminInitialized()) {
         const adminDb =
           firestoreDatabaseId && firestoreDatabaseId !== '(default)'
             ? getAdminFirestore(getAdminApp(), firestoreDatabaseId)
@@ -7480,28 +7512,12 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     // fallback to defaults
   }
 
-  try {
-    if (!getAdminApps().length) {
-      const rawServiceAccount = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
-      if (rawServiceAccount) {
-        const certObj = JSON.parse(rawServiceAccount);
-        initializeAdminApp({
-          credential: cert(certObj),
-          projectId: certObj.project_id || firebaseProjectId,
-        });
-      } else {
-        initializeAdminApp({
-          projectId: firebaseProjectId,
-        });
-      }
-    }
-  } catch (initErr: any) {
-    console.warn('[WaveLink FCM Admin Init Notice]:', initErr?.message || initErr);
-  }
+  // Only initialize Firebase Admin SDK when FIREBASE_SERVICE_ACCOUNT_JSON is explicitly configured.
+  ensureFirebaseAdminInitialized();
 
   const getServerFirestore = () => {
     try {
-      if (!getAdminApps().length) return null;
+      if (!ensureFirebaseAdminInitialized()) return null;
       return firestoreDatabaseId
         ? getAdminFirestore(getAdminApp(), firestoreDatabaseId)
         : getAdminFirestore(getAdminApp());
@@ -8304,7 +8320,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       if (tokens.length === 0) {
         return res.json({ sent: false, reason: 'no_tokens', totalTokens: 0, successCount: 0 });
       }
-      if (!getAdminApps().length) {
+      if (!ensureFirebaseAdminInitialized()) {
         return res.status(503).json({
           sent: false,
           error: 'Firebase Admin SDK credentials are not initialized on this server.'
@@ -8533,7 +8549,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       const invalidTokenIds: string[] = [];
       let successCount = 0;
 
-      if (realTokenList.length > 0 && getAdminApps().length > 0) {
+      if (realTokenList.length > 0 && ensureFirebaseAdminInitialized()) {
         try {
           const isIncomingCall = type === 'incoming_call' || type === 'call';
           const multicastResult = await getAdminMessaging(getAdminApp()).sendEachForMulticast({
@@ -9520,7 +9536,7 @@ Return JSON matching the schema:
     let createdMs = 0;
 
     try {
-      if (getAdminApps().length > 0) {
+      if (ensureFirebaseAdminInitialized()) {
         const userRecord = await getAdminAuth(getAdminApp()).getUser(uid);
         if (userRecord?.metadata?.creationTime) {
           const parsed = new Date(userRecord.metadata.creationTime).getTime();
@@ -15007,5 +15023,4 @@ Return JSON matching the schema:
 
 startServer().catch((err) => {
   console.error('[WaveLink Server Startup Error]:', err);
-  process.exit(1);
 });
