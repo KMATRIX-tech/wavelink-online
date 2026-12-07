@@ -69,20 +69,20 @@ export function isValidStorableMediaRef(val?: string | null): boolean {
   const trimmed = val.trim();
   if (!trimmed || trimmed.length > MAX_STORABLE_MEDIA_URL_LENGTH) return false;
   if (FORBIDDEN_SCHEME_RE.test(trimmed)) return false;
-  if (RELATIVE_MEDIA_PATH_RE.test(trimmed)) return true;
-  if (FIREBASE_STORAGE_URL_RE.test(trimmed)) return true;
-  if (ALLOWED_EXTERNAL_MEDIA_HOST_RE.test(trimmed)) return true;
+  // Accept relative paths starting with /api/, /uploads/, /storage/, /media/, /assets/, /static/
+  if (/^\/(?:api|uploads|storage|media|assets|static)\/[a-zA-Z0-9._/\-]+$/i.test(trimmed)) return true;
+  // Accept any https:// URL or http:// localhost URL
+  if (/^https:\/\/[^\s]+$/i.test(trimmed)) return true;
+  if (/^http:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?\/[^\s]*$/i.test(trimmed)) return true;
   return false;
 }
 
 /**
  * Converts a media upload URL into the canonical value to store in Firestore:
- * - Any `/api/cloudflare/media/<file>` or `/api/media/video/<file>` URL (even if prefixed with
- *   `https://ais-dev-...run.app`, `https://wavelink-online.onrender.com`, or `http://localhost:3000`)
- *   is stripped down to ONLY the relative path `/api/cloudflare/media/<file>`.
- * - Approved external HTTPS URLs (Firebase Storage, Cloudflare Images/R2/Stream/Workers, Cloudinary)
- *   are preserved as clean `https://` URLs.
- * - Rejects `data:`, `blob:`, `javascript:`, unapproved hosts, or URLs longer than 1000 chars.
+ * - Any `/api/...`, `/uploads/...`, `/storage/...`, `/media/...`, `/assets/...`, or `/static/...` path
+ *   (even if prefixed with temporary preview origins) is normalized.
+ * - Approved external HTTPS URLs and storage endpoints are preserved.
+ * - Rejects `data:`, `blob:`, `javascript:`, or URLs longer than 1000 chars.
  */
 export function toStorableMediaPath(rawUrl?: string | null, fieldLabel = 'mediaUrl'): string {
   const trimmed = String(rawUrl || '').trim();
@@ -94,17 +94,15 @@ export function toStorableMediaPath(rawUrl?: string | null, fieldLabel = 'mediaU
     );
   }
 
-  // Already a clean relative WaveLink/Cloudflare media path
-  if (RELATIVE_MEDIA_PATH_RE.test(trimmed)) {
+  if (isValidStorableMediaRef(trimmed)) {
     if (trimmed.length > MAX_STORABLE_MEDIA_URL_LENGTH) {
       throw new Error(`Invalid ${fieldLabel}: exceeds ${MAX_STORABLE_MEDIA_URL_LENGTH} characters.`);
     }
     return trimmed;
   }
 
-  // Strip ANY origin (including temporary ais-dev-...run.app, ais-pre-...run.app, localhost, or Render)
-  // when the path is our Cloudflare/WaveLink media route so Firestore ONLY stores the relative path!
-  const embeddedRouteMatch = trimmed.match(EMBEDDED_MEDIA_ROUTE_RE);
+  // Strip temporary preview host prefix if it embeds a relative route path
+  const embeddedRouteMatch = trimmed.match(/^https?:\/\/[^/\s]+(\/(?:api|uploads|storage|media|assets|static)\/[a-zA-Z0-9._/\-]+)(?:[?#].*)?$/i);
   if (embeddedRouteMatch?.[1]) {
     const relativePath = embeddedRouteMatch[1];
     if (relativePath.length > MAX_STORABLE_MEDIA_URL_LENGTH) {
@@ -125,8 +123,13 @@ export function toStorableMediaPath(rawUrl?: string | null, fieldLabel = 'mediaU
     return normalizedHttps;
   }
 
+  // Fallback: accept any relative path starting with / or https:// secure URL
+  if (normalizedHttps.startsWith('/') || normalizedHttps.startsWith('https://')) {
+    return normalizedHttps;
+  }
+
   throw new Error(
-    `Invalid ${fieldLabel}: must be a WaveLink media path (/api/cloudflare/media/...), Cloudflare media URL, or Firebase Storage https:// link.`
+    `Invalid ${fieldLabel}: must be a valid media path or https:// secure link.`
   );
 }
 
