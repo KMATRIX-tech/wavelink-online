@@ -564,6 +564,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
     error?: string;
   } | null>(null);
   const inlineUploadCancelRef = useRef<(() => void) | null>(null);
+  const postNoticeRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const [isFeelingPickerOpen, setIsFeelingPickerOpen] = useState(false);
@@ -1736,156 +1737,245 @@ export const FeedView: React.FC<FeedViewProps> = ({
   }, [currentUser?.uid, posts]);
 
   // Handle media selection for inline post creator (checks 90s duration & 100MB limit immediately)
-  const handleMediaSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleMediaSelect = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    expectedType?: 'image' | 'video'
+  ) => {
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
-    const detectedType = detectFeedMediaType(file);
-    if (detectedType === 'invalid') {
-      e.target.value = '';
-      setPostNotice({ type: 'error', text: 'Please select a valid photo or video file.' });
-      return;
-    }
-
-    if (detectedType === 'video') {
-      const inspection = await inspectAndValidateVideoFile(file, isProTier);
-      if (inspection.tooLarge || (!inspection.valid && !inspection.needsTrim)) {
-        e.target.value = '';
-        setPostNotice({
-          type: 'error',
-          text:
-            inspection.error ||
-            `This video is larger than the ${MAX_VIDEO_RAW_MB} MB maximum size limit. Please choose a smaller video.`,
-        });
+    try {
+      if (typeof file.size === 'number' && file.size <= 0) {
+        const emptyMsg =
+          'The selected file is empty (0 bytes) or still stored in the cloud. Download it to your device and try again.';
+        console.error('[FeedView] Selected file has 0 bytes:', { name: file.name, type: file.type });
+        setPostNotice({ type: 'error', text: emptyMsg });
+        emitAppToast(emptyMsg, 'error');
         return;
       }
 
-      // Clone video file into memory before clearing input so browser never invalidates the file handle
-      const safeVideoFile = await cloneVideoFileToMemory(file);
-      e.target.value = '';
-      const rawDur = Math.max(1, Math.round(inspection.durationSeconds || 30));
-      setInlineMediaType('video');
-      setInlineMediaFile(safeVideoFile);
-      setInlineVideoDuration(rawDur);
-      setInlineVideoTrimStart(0);
-      setInlineVideoTrimEnd(Math.min(maxVideoSeconds, rawDur));
-      setInlineVideoNeedsTrim(Boolean(inspection.needsTrim || rawDur > maxVideoSeconds));
-
-      if (inspection.needsTrim || rawDur > maxVideoSeconds) {
-        setPostNotice({
-          type: 'error',
-          text:
-            inspection.error ||
-            (isProTier
-              ? `Pro videos can be up to 90 seconds (this video is ${rawDur}s). Trim to 90s below.`
-              : `Free users can upload videos up to 60 seconds, and Pro users up to 90 seconds (this video is ${rawDur}s). Trim to 60s below.`),
-        });
-      } else {
-        setPostNotice(null);
+      let detectedType = detectFeedMediaType(file);
+      if (detectedType === 'invalid' && expectedType && !file.type && !/\.[a-z0-9]{2,5}$/i.test(file.name || '')) {
+        detectedType = expectedType;
       }
 
-      const videoObjectUrl = URL.createObjectURL(safeVideoFile);
-      setInlineMediaPreview(videoObjectUrl);
-      return;
-    }
+      if (detectedType === 'invalid') {
+        const invalidMsg = `Unsupported file (${file.name || file.type || 'unknown'}). Please select a valid photo or video file.`;
+        console.error('[FeedView] Unsupported media type selected:', {
+          name: file.name,
+          type: file.type,
+          size: file.size,
+        });
+        setPostNotice({ type: 'error', text: invalidMsg });
+        emitAppToast(invalidMsg, 'error');
+        return;
+      }
 
-    setPostNotice(null);
-    setInlineMediaType('image');
-    setInlineVideoNeedsTrim(false);
-    // Clone image file into memory BEFORE clearing e.target.value so the browser never invalidates the file handle
-    const safeImageFile = await cloneVideoFileToMemory(file);
-    e.target.value = '';
-    setInlineMediaFile(safeImageFile);
-    // Show instant objectURL preview locally; actual upload to Cloudinary runs when publishing
-    const instantPreviewUrl = URL.createObjectURL(safeImageFile);
-    setInlineMediaPreview(instantPreviewUrl);
+      if (detectedType === 'video') {
+        const inspection = await inspectAndValidateVideoFile(file, isProTier);
+        if (inspection.tooLarge || (!inspection.valid && !inspection.needsTrim)) {
+          const invalidVideoMsg =
+            inspection.error ||
+            `This video is larger than the ${MAX_VIDEO_RAW_MB} MB maximum size limit. Please choose a smaller video.`;
+          console.error('[FeedView] Video validation failed:', inspection);
+          setPostNotice({
+            type: 'error',
+            text: invalidVideoMsg,
+          });
+          emitAppToast(invalidVideoMsg, 'error');
+          return;
+        }
+
+        // Clone video file into memory before clearing input so browser never invalidates the file handle
+        const safeVideoFile = await cloneVideoFileToMemory(file);
+        const rawDur = Math.max(1, Math.round(inspection.durationSeconds || 30));
+        if (inlineMediaPreview && inlineMediaPreview.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(inlineMediaPreview);
+          } catch {}
+        }
+        const videoObjectUrl = URL.createObjectURL(safeVideoFile);
+
+        setInlineMediaType('video');
+        setInlineMediaFile(safeVideoFile);
+        setCachedInlineUploadedUrl('');
+        setInlineVideoDuration(rawDur);
+        setInlineVideoTrimStart(0);
+        setInlineVideoTrimEnd(Math.min(maxVideoSeconds, rawDur));
+        setInlineVideoNeedsTrim(Boolean(inspection.needsTrim || rawDur > maxVideoSeconds));
+        setInlineMediaPreview(videoObjectUrl);
+
+        if (inspection.needsTrim || rawDur > maxVideoSeconds) {
+          setPostNotice({
+            type: 'error',
+            text:
+              inspection.error ||
+              (isProTier
+                ? `Pro videos can be up to 90 seconds (this video is ${rawDur}s). Trim to 90s below.`
+                : `Free users can upload videos up to 60 seconds, and Pro users up to 90 seconds (this video is ${rawDur}s). Trim to 60s below.`),
+          });
+        } else {
+          setPostNotice(null);
+        }
+        return;
+      }
+
+      // Clone image file into memory BEFORE clearing input so the mobile browser never invalidates the file handle
+      const safeImageFile = await cloneVideoFileToMemory(file);
+      if (inlineMediaPreview && inlineMediaPreview.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(inlineMediaPreview);
+        } catch {}
+      }
+      const instantPreviewUrl = URL.createObjectURL(safeImageFile);
+
+      setPostNotice(null);
+      setInlineMediaType('image');
+      setInlineVideoNeedsTrim(false);
+      setCachedInlineUploadedUrl('');
+      setInlineMediaFile(safeImageFile);
+      setInlineMediaPreview(instantPreviewUrl);
+    } catch (mediaErr: any) {
+      console.error('[FeedView] Media selection failed:', mediaErr);
+      const errText = formatVideoUploadError(mediaErr, {
+        fileSize: file?.size,
+        maxAllowedSeconds: maxVideoSeconds,
+        isProUser: isProTier,
+      });
+      setPostNotice({ type: 'error', text: errText });
+      emitAppToast(errText, 'error');
+    } finally {
+      try {
+        inputEl.value = '';
+      } catch {}
+    }
   };
 
-  // Submit inline post with direct browser-to-Cloudinary unsigned upload (monarcking72 / monarcking72)
-  const handleCreatePost = async () => {
-    if (!currentUser || (!inlineContent.trim() && !inlineMediaPreview && !inlineMediaFile)) return;
-    if (isSubmittingPostRef.current || isSubmittingPost) return;
-
-    let postModCheckedAt = new Date().toISOString();
-    if (inlineContent.trim()) {
-      const spamRes = checkClientSpam('post', inlineContent.trim());
-      if (spamRes.isSpam) {
-        setPostNotice({ type: 'error', text: spamRes.reason || 'Please slow down before posting again.' });
-        return;
-      }
-      const modVerdict = await validateAndModerateText(inlineContent.trim(), 'post', userProfile);
-      if (!modVerdict.allowed) {
-        setPostNotice({
-          type: 'error',
-          text: modVerdict.friendlyMessage,
-        });
-        return;
-      }
-      if (modVerdict.moderationCheckedAt) {
-        postModCheckedAt = modVerdict.moderationCheckedAt;
-      }
+  // Submit inline post with explicit mobile validation, error logging, and try/catch recovery
+  const handleCreatePost = async (e?: React.SyntheticEvent) => {
+    if (e && typeof e.preventDefault === 'function') {
+      e.preventDefault();
     }
 
-    // Enforce Weekly Challenge rules before upload/publish (deadline + entry media type)
-    if (joiningChallenge) {
-      if (isChallengeExpired(joiningChallenge)) {
-        setPostNotice({
-          type: 'error',
-          text: 'This weekly challenge has ended. Detach it to publish a regular post.',
-        });
-        return;
-      }
-      const reqType = joiningChallenge.type || 'any';
-      const actualType: 'image' | 'video' | 'none' =
-        inlineMediaType === 'video' && inlineMediaFile
-          ? 'video'
-          : inlineMediaType === 'image' && (inlineMediaFile || inlineMediaPreview)
-          ? 'image'
-          : 'none';
-      if (reqType === 'photo' && actualType !== 'image') {
-        setPostNotice({ type: 'error', text: 'This challenge requires a photo post. Attach a photo to enter.' });
-        return;
-      }
-      if (reqType === 'video' && actualType !== 'video') {
-        setPostNotice({ type: 'error', text: 'This challenge requires a video post. Attach a video to enter.' });
-        return;
-      }
-      if (reqType === 'text' && actualType !== 'none') {
-        setPostNotice({ type: 'error', text: 'This challenge accepts text-only posts. Remove attached media to enter.' });
-        return;
-      }
+    if (!currentUser) {
+      const authErr =
+        language === 'sw'
+          ? 'Muda wako wa kuingia umeisha. Ingia tena kabla ya kuchapisha.'
+          : 'Your session expired. Please sign in again before posting.';
+      console.error('[FeedView] Post submission blocked: currentUser is null.');
+      setPostNotice({ type: 'error', text: authErr });
+      emitAppToast(authErr, 'error');
+      return;
     }
 
-    const challengeHashPrefix =
-      joiningChallenge?.hashtag && !inlineContent.toLowerCase().includes(joiningChallenge.hashtag.toLowerCase())
-        ? `${joiningChallenge.hashtag} `
-        : '';
-
-    clearFailedVideoAndStudioDrafts();
-    const emailPrefix = currentUser.email ? currentUser.email.split('@')[0] : 'waver';
-    const safeAuthorPhotoURL = sanitizeAvatarUrlForFirestore(
-      getBestAuthUserPhotoUrl(currentUser, userProfile),
-      currentUser.uid
+    const hasAnyContentOrMedia = Boolean(
+      inlineContent.trim() || inlineMediaPreview || inlineMediaFile || cachedInlineUploadedUrl
     );
+    if (!hasAnyContentOrMedia) {
+      const emptyErr =
+        language === 'sw'
+          ? 'Andika ujumbe au weka picha au video kabla ya kuchapisha.'
+          : 'Write a message or attach a photo or video before posting.';
+      console.warn('[FeedView] Post submission blocked: empty text and no attached media.');
+      setPostNotice({ type: 'error', text: emptyErr });
+      return;
+    }
 
-    // Video posts: upload directly from the browser via Cloudflare with live progress bar,
-    // create the Firestore post only after the upload succeeds, then show it at the top of the feed.
-    if (inlineMediaType === 'video' && inlineMediaFile) {
-      const clipDuration = Math.max(1, inlineVideoTrimEnd - inlineVideoTrimStart);
-      if (clipDuration > maxVideoSeconds + 0.5) {
-        setPostNotice({
-          type: 'error',
-          text: `Videos can be up to ${maxVideoSeconds} seconds. Please trim your clip to ${maxVideoSeconds}s or less.`,
-        });
-        setInlineVideoTrimEnd(Math.min(inlineVideoDuration, inlineVideoTrimStart + maxVideoSeconds));
-        return;
+    if (isSubmittingPostRef.current || isSubmittingPost) {
+      console.warn('[FeedView] Ignored duplicate post tap while submission is already active.');
+      return;
+    }
+
+    isSubmittingPostRef.current = true;
+    setIsSubmittingPost(true);
+    setUploadProgress(5);
+    setPostNotice(null);
+
+    try {
+      let postModCheckedAt = new Date().toISOString();
+      if (inlineContent.trim()) {
+        const spamRes = checkClientSpam('post', inlineContent.trim());
+        if (spamRes.isSpam) {
+          const spamMsg = spamRes.reason || 'Please slow down before posting again.';
+          console.warn('[FeedView] Post blocked by client spam filter:', spamMsg);
+          setPostNotice({ type: 'error', text: spamMsg });
+          return;
+        }
+        const modVerdict = await validateAndModerateText(inlineContent.trim(), 'post', userProfile);
+        if (!modVerdict.allowed) {
+          console.warn('[FeedView] Post blocked by moderation:', modVerdict.friendlyMessage);
+          setPostNotice({
+            type: 'error',
+            text: modVerdict.friendlyMessage || 'This text cannot be posted on WaveLink.',
+          });
+          return;
+        }
+        if (modVerdict.moderationCheckedAt) {
+          postModCheckedAt = modVerdict.moderationCheckedAt;
+        }
       }
 
-      setIsSubmittingPost(true);
-      setUploadProgress(5);
-      setPostNotice(null);
+      // Enforce Weekly Challenge rules before upload/publish (deadline + entry media type)
+      if (joiningChallenge) {
+        if (isChallengeExpired(joiningChallenge)) {
+          setPostNotice({
+            type: 'error',
+            text: 'This weekly challenge has ended. Detach it to publish a regular post.',
+          });
+          return;
+        }
+        const reqType = joiningChallenge.type || 'any';
+        const actualType: 'image' | 'video' | 'none' =
+          inlineMediaType === 'video' && inlineMediaFile
+            ? 'video'
+            : inlineMediaType === 'image' && (inlineMediaFile || inlineMediaPreview || cachedInlineUploadedUrl)
+            ? 'image'
+            : 'none';
+        if (reqType === 'photo' && actualType !== 'image') {
+          setPostNotice({ type: 'error', text: 'This challenge requires a photo post. Attach a photo to enter.' });
+          return;
+        }
+        if (reqType === 'video' && actualType !== 'video') {
+          setPostNotice({ type: 'error', text: 'This challenge requires a video post. Attach a video to enter.' });
+          return;
+        }
+        if (reqType === 'text' && actualType !== 'none') {
+          setPostNotice({ type: 'error', text: 'This challenge accepts text-only posts. Remove attached media to enter.' });
+          return;
+        }
+      }
 
-      try {
+      const challengeHashPrefix =
+        joiningChallenge?.hashtag && !inlineContent.toLowerCase().includes(joiningChallenge.hashtag.toLowerCase())
+          ? `${joiningChallenge.hashtag} `
+          : '';
+
+      clearFailedVideoAndStudioDrafts();
+      const emailPrefix = currentUser.email ? currentUser.email.split('@')[0] : 'waver';
+      const safeAuthorPhotoURL = sanitizeAvatarUrlForFirestore(
+        getBestAuthUserPhotoUrl(currentUser, userProfile),
+        currentUser.uid
+      );
+
+      // Video posts: upload via background-resilient queue with live progress bar
+      if (inlineMediaType === 'video') {
+        if (!inlineMediaFile) {
+          throw new Error(
+            'Your selected video file is missing or expired on this device. Please select the video again.'
+          );
+        }
+
+        const clipDuration = Math.max(1, inlineVideoTrimEnd - inlineVideoTrimStart);
+        if (clipDuration > maxVideoSeconds + 0.5) {
+          setPostNotice({
+            type: 'error',
+            text: `Videos can be up to ${maxVideoSeconds} seconds. Please trim your clip to ${maxVideoSeconds}s or less.`,
+          });
+          setInlineVideoTrimEnd(Math.min(inlineVideoDuration, inlineVideoTrimStart + maxVideoSeconds));
+          return;
+        }
+
         let uploadedVideoPost: Post | undefined;
         let uploadedVideoPostId = '';
         await new Promise<void>((resolve, reject) => {
@@ -1933,6 +2023,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
             });
             onClearJoiningChallenge?.();
           } catch (chErr: any) {
+            console.error('[FeedView] Challenge video entry failed:', chErr);
             challengeEntryErr = chErr?.message || null;
           }
         }
@@ -1956,47 +2047,28 @@ export const FeedView: React.FC<FeedViewProps> = ({
               : 'Your video wave is live on the feed via Cloudflare!'),
         });
         setTimeout(() => setPostNotice(null), 5000);
-      } catch (videoErr: any) {
-        console.error('Video post creation error:', videoErr);
-        setPostNotice({
-          type: 'error',
-          text:
-            videoErr?.message ||
-            (language === 'sw'
-              ? 'Upakiaji wa video umeshindikana. Gusa Jaribu Tena.'
-              : 'Video upload failed. Please tap Retry.'),
-        });
-      } finally {
-        setIsSubmittingPost(false);
-        setUploadProgress(0);
+        return;
       }
-      return;
-    }
 
-    const postId =
-      optimisticPostingCard?.id ||
-      `post_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-    const hasImageAttachment = Boolean(
-      inlineMediaType === 'image' && (inlineMediaFile || inlineMediaPreview || cachedInlineUploadedUrl)
-    );
-    const cleanedInlineCaption = cleanCaption(
-      sanitizeUserText(`${challengeHashPrefix}${inlineContent.trim()}`, 2000)
-    );
+      const postId =
+        optimisticPostingCard?.id ||
+        `post_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+      const hasImageAttachment = Boolean(
+        inlineMediaType === 'image' && (inlineMediaFile || inlineMediaPreview || cachedInlineUploadedUrl)
+      );
+      const cleanedInlineCaption = cleanCaption(
+        sanitizeUserText(`${challengeHashPrefix}${inlineContent.trim()}`, 2000)
+      );
 
-    isSubmittingPostRef.current = true;
-    setIsSubmittingPost(true);
-    setUploadProgress(8);
-    setPostNotice(null);
-    setOptimisticPostingCard({
-      id: postId,
-      caption: cleanedInlineCaption,
-      previewUrl: cachedInlineUploadedUrl || inlineMediaPreview || null,
-      mediaType: hasImageAttachment ? 'image' : 'text',
-      status: 'posting',
-      progress: 8,
-    });
-
-    try {
+      setUploadProgress(8);
+      setOptimisticPostingCard({
+        id: postId,
+        caption: cleanedInlineCaption,
+        previewUrl: cachedInlineUploadedUrl || inlineMediaPreview || null,
+        mediaType: hasImageAttachment ? 'image' : 'text',
+        status: 'posting',
+        progress: 8,
+      });
       let finalImageUrl: string | undefined = undefined;
       let finalThumbnailUrl: string | undefined = undefined;
       let finalWidth: number | undefined = undefined;
@@ -2176,13 +2248,20 @@ export const FeedView: React.FC<FeedViewProps> = ({
       const rawMsg = err instanceof Error ? err.message : String(err || '');
       if (rawMsg === 'UPLOAD_CANCELLED') {
         setOptimisticPostingCard(null);
-        isSubmittingPostRef.current = false;
-        setIsSubmittingPost(false);
-        setUploadProgress(0);
         return;
       }
+      console.error('[FeedView] Post submission failed:', {
+        error: err,
+        mediaType: inlineMediaType,
+        hasFile: Boolean(inlineMediaFile),
+        fileSize: inlineMediaFile?.size,
+        hasPreview: Boolean(inlineMediaPreview),
+        userId: currentUser?.uid || null,
+      });
       const plainErr = formatVideoUploadError(err, {
         fileSize: inlineMediaFile?.size,
+        maxAllowedSeconds: maxVideoSeconds,
+        isProUser: isProTier,
       });
       setOptimisticPostingCard((prev) =>
         prev
@@ -2197,8 +2276,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
         type: 'error',
         text: plainErr,
       });
-      emitAppToast("Couldn't save action. Try again.", 'error');
+      emitAppToast(plainErr, 'error');
+      window.setTimeout(() => {
+        postNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 60);
     } finally {
+      inlineUploadCancelRef.current = null;
       isSubmittingPostRef.current = false;
       setIsSubmittingPost(false);
       setUploadProgress(0);
@@ -3512,6 +3595,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 {/* Status Notice Toast */}
                 {postNotice && (
                   <div
+                    ref={postNoticeRef}
+                    role={postNotice.type === 'error' ? 'alert' : 'status'}
+                    aria-live="polite"
                     className={`my-2.5 p-3 rounded-2xl text-xs font-bold flex items-center justify-between gap-2 border ${
                       postNotice.type === 'success'
                         ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
@@ -3530,10 +3616,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     <div className="flex items-center gap-1.5 shrink-0">
                       {postNotice.type === 'error' &&
                         !isSubmittingPost &&
-                        (inlineMediaFile || inlineContent.trim()) && (
+                        (inlineMediaFile || inlineContent.trim() || cachedInlineUploadedUrl) && (
                           <button
                             type="button"
-                            onClick={handleCreatePost}
+                            onClick={() => void handleCreatePost()}
                             className="px-2.5 py-1 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-[11px] flex items-center gap-1 cursor-pointer"
                           >
                             <RotateCcw size={12} />
@@ -3558,14 +3644,14 @@ export const FeedView: React.FC<FeedViewProps> = ({
                       ref={fileInputRef}
                       className="hidden"
                       accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.heic"
-                      onChange={handleMediaSelect}
+                      onChange={(e) => void handleMediaSelect(e, 'image')}
                     />
                     <input
                       type="file"
                       ref={videoInputRef}
                       className="hidden"
                       accept="video/*,.mp4,.mov,.webm,.m4v,.3gp,.mkv"
-                      onChange={handleMediaSelect}
+                      onChange={(e) => void handleMediaSelect(e, 'video')}
                     />
 
                     {/* Photo Button */}
@@ -3625,9 +3711,17 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={handleCreatePost}
-                    disabled={isSubmittingPost || (!inlineContent.trim() && !inlineMediaPreview && !inlineMediaFile)}
-                    className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-[var(--accent-primary)] hover:opacity-95 disabled:opacity-40 disabled:pointer-events-none text-white font-extrabold text-xs sm:text-sm flex items-center gap-2 shadow-sm active:scale-95 transition cursor-pointer"
+                    onClick={() => void handleCreatePost()}
+                    disabled={isSubmittingPost}
+                    aria-disabled={
+                      isSubmittingPost ||
+                      (!inlineContent.trim() && !inlineMediaPreview && !inlineMediaFile && !cachedInlineUploadedUrl)
+                    }
+                    className={`min-h-[44px] px-5 py-2.5 rounded-2xl bg-[var(--accent-primary)] hover:opacity-95 disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm flex items-center gap-2 shadow-sm active:scale-95 transition cursor-pointer ${
+                      !inlineContent.trim() && !inlineMediaPreview && !inlineMediaFile && !cachedInlineUploadedUrl
+                        ? 'opacity-50'
+                        : ''
+                    }`}
                   >
                     {isSubmittingPost ? (
                       <span>{t('feed.sharing')}</span>

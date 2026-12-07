@@ -20,6 +20,8 @@ import {
   inspectAndValidateVideoFile,
   validateSparkMediaBeforeUpload,
   startDirectVideoUploadToCloudinary,
+  cloneVideoFileToMemory,
+  detectFeedMediaType,
   type DirectVideoUploadTaskHandle,
 } from '../utils/mediaStorage';
 import {
@@ -39,6 +41,7 @@ import { validateAndModerateText } from '../services/moderationService';
 import { cleanCaption } from '../utils/cleanCaption';
 import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 import { SongSelectorModal } from './SongSelectorModal';
+import { emitAppToast } from './ui';
 import { useBottomSheetLock } from '../utils/sheetLock';
 import { OnlineSong, Post } from '../types';
 import {
@@ -241,6 +244,8 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
   const uploadAbortRef = useRef<(() => void) | null>(null);
   const videoUploadHandleRef = useRef<DirectVideoUploadTaskHandle | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const isPublishingRef = useRef<boolean>(false);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
 
   const maxAllowedSeconds = kind === 'spark' ? 30 : 90;
 
@@ -372,39 +377,74 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
     setCachedUploadedMediaUrl('');
     setCachedUploadedThumbUrl('');
 
-    const isVideo =
-      file.type.startsWith('video/') ||
-      /\.(mp4|mov|webm|m4v|3gp|3g2|mkv|avi|ogv|mpeg|mpg|ts)$/i.test(file.name);
-    const isImage =
-      file.type.startsWith('image/') ||
-      /\.(jpg|jpeg|png|webp|gif|heic|heif|avif|bmp)$/i.test(file.name);
+    try {
+      if (!file) {
+        const missingErr = 'No file was selected from your device. Please choose a photo or video.';
+        console.warn('[StudioEditorView] handleFileChosen called with empty file.');
+        setErrorMsg(missingErr);
+        return;
+      }
 
-    if (!isVideo && !isImage) {
-      setErrorMsg('Only photos (JPEG, PNG, WebP, GIF) and videos (MP4, MOV, WebM, M4V, 3GP, MKV) are allowed.');
-      return;
-    }
+      if (typeof file.size === 'number' && file.size <= 0) {
+        const emptyErr =
+          'The selected file is empty (0 bytes) or still stored in the cloud. Download it to your device and try again.';
+        console.error('[StudioEditorView] Selected file has 0 bytes:', {
+          name: file.name,
+          type: file.type,
+        });
+        setErrorMsg(emptyErr);
+        emitAppToast(emptyErr, 'error');
+        return;
+      }
 
-    if (kind === 'reel' && !isVideo) {
-      setErrorMsg('Reels require a video file up to 90 seconds.');
-      return;
-    }
+      const detected = detectFeedMediaType(file);
+      const isVideo = detected === 'video';
+      const isImage = detected === 'image';
 
-    // 100 MB size check
-    if (file.size > 100 * 1024 * 1024) {
-      setErrorMsg('This video is too big, the limit is 100 MB.');
-      return;
-    }
+      if (!isVideo && !isImage) {
+        const typeErr = `Unsupported file (${file.name || file.type || 'unknown'}). Only photos (JPEG, PNG, WebP, GIF) and videos (MP4, MOV, WebM, M4V, 3GP, MKV) are allowed.`;
+        console.error('[StudioEditorView] Unsupported file selected:', {
+          name: file.name,
+          type: file.type,
+          size: file.size,
+        });
+        setErrorMsg(typeErr);
+        emitAppToast(typeErr, 'error');
+        return;
+      }
 
-    if (isVideo) {
-      try {
+      if (kind === 'reel' && !isVideo) {
+        const reelErr = 'Reels require a video file up to 90 seconds.';
+        setErrorMsg(reelErr);
+        return;
+      }
+
+      // 100 MB size check
+      if (file.size > 100 * 1024 * 1024) {
+        const bigErr = 'This video is too big, the limit is 100 MB.';
+        setErrorMsg(bigErr);
+        emitAppToast(bigErr, 'error');
+        return;
+      }
+
+      if (isVideo) {
         if (kind === 'spark') {
           const sparkMeta = await validateSparkMediaBeforeUpload(file, true);
-          const url = URL.createObjectURL(file);
-          if (appendAsSparkSlide || (kind === 'spark' && sparkSlides.length > 0)) {
+          if (!sparkMeta.valid) {
+            const sparkErr =
+              sparkMeta.error || 'This video cannot be used for a Spark (max 30s / 100 MB).';
+            console.warn('[StudioEditorView] Spark video validation rejected:', sparkMeta);
+            setErrorMsg(sparkErr);
+            emitAppToast(sparkErr, 'error');
+            return;
+          }
+          const safeVideo = await cloneVideoFileToMemory(file);
+          const url = URL.createObjectURL(safeVideo);
+          if (appendAsSparkSlide || sparkSlides.length > 0) {
             const newSlide: SparkSlideDraft = {
               id: `slide_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               type: 'video',
-              file,
+              file: safeVideo,
               previewUrl: url,
               text: '',
               textBgColor,
@@ -413,11 +453,11 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
             const updated = [...sparkSlides, newSlide];
             setSparkSlides(updated);
             setActiveSparkSlideIdx(updated.length - 1);
-          } else if (kind === 'spark') {
+          } else {
             const firstSlide: SparkSlideDraft = {
               id: `slide_${Date.now()}`,
               type: 'video',
-              file,
+              file: safeVideo,
               previewUrl: url,
               text: '',
               textBgColor,
@@ -426,7 +466,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
             setSparkSlides([firstSlide]);
             setActiveSparkSlideIdx(0);
           }
-          setSelectedFile(file);
+          setSelectedFile(safeVideo);
           setMediaType('video');
           setPreviewUrl(url);
           const dur = Math.min(30, Math.max(1, Math.round(sparkMeta.durationSeconds || 15)));
@@ -436,8 +476,18 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
           setStep(2);
         } else {
           const meta = await inspectAndValidateVideoFile(file, true, 90);
-          const url = URL.createObjectURL(file);
-          setSelectedFile(file);
+          if (meta.tooLarge || (!meta.valid && !meta.needsTrim)) {
+            const vidErr =
+              meta.error ||
+              'This video could not be validated. Please choose a valid MP4, MOV, or WebM video under 100 MB.';
+            console.error('[StudioEditorView] Video inspection failed:', meta);
+            setErrorMsg(vidErr);
+            emitAppToast(vidErr, 'error');
+            return;
+          }
+          const safeVideo = await cloneVideoFileToMemory(file);
+          const url = URL.createObjectURL(safeVideo);
+          setSelectedFile(safeVideo);
           setMediaType('video');
           setPreviewUrl(url);
           const dur = Math.min(90, Math.max(1, Math.round(meta.durationSeconds || 15)));
@@ -445,84 +495,107 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
           setTrimStart(0);
           setTrimEnd(dur);
           setStep(2);
+          if (meta.needsTrim) {
+            setErrorMsg(meta.error || 'Video exceeds 90s — use the Trim tool to keep up to 90s.');
+          }
         }
-      } catch (err: any) {
-        const plain = formatVideoUploadError(err, {
-          fileSize: file.size,
-          maxAllowedSeconds,
-        });
-        setErrorMsg(plain);
+        return;
       }
-      return;
-    }
 
-    // Photo chosen
-    const url = URL.createObjectURL(file);
-    if (kind === 'spark') {
-      const newSlide: SparkSlideDraft = {
-        id: `slide_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        type: 'image',
-        file,
-        previewUrl: url,
-        text: '',
-        textBgColor,
-      };
-      const updated = appendAsSparkSlide ? [...sparkSlides, newSlide] : [newSlide];
-      setSparkSlides(updated);
-      setActiveSparkSlideIdx(updated.length - 1);
+      // Photo chosen — clone into memory before picker handle invalidation on mobile
+      const safeImage = await cloneVideoFileToMemory(file);
+      const url = URL.createObjectURL(safeImage);
+      if (kind === 'spark') {
+        const newSlide: SparkSlideDraft = {
+          id: `slide_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          type: 'image',
+          file: safeImage,
+          previewUrl: url,
+          text: '',
+          textBgColor,
+        };
+        const updated = appendAsSparkSlide ? [...sparkSlides, newSlide] : [newSlide];
+        setSparkSlides(updated);
+        setActiveSparkSlideIdx(updated.length - 1);
+      }
+      setSelectedFile(safeImage);
+      setMediaType('image');
+      setPreviewUrl(url);
+      setStep(2);
+    } catch (err: any) {
+      console.error('[StudioEditorView] handleFileChosen error:', err);
+      const plain = formatVideoUploadError(err, {
+        fileSize: file?.size,
+        maxAllowedSeconds,
+      });
+      setErrorMsg(plain);
+      emitAppToast(plain, 'error');
     }
-    setSelectedFile(file);
-    setMediaType('image');
-    setPreviewUrl(url);
-    setStep(2);
   };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
+    const inputEl = e.currentTarget;
+    const files = inputEl.files;
     if (!files || files.length === 0) return;
     const arr = Array.from(files);
-    e.target.value = '';
+    try {
+      inputEl.value = '';
+    } catch {}
 
     if (kind === 'spark' && arr.length > 1) {
       // Multiple slides picked at once for one Spark
       void (async () => {
-        const addedSlides: SparkSlideDraft[] = [];
-        for (const f of arr.slice(0, 10)) {
-          try {
-            const isVid = f.type.startsWith('video/');
-            if (isVid) {
+        try {
+          const addedSlides: SparkSlideDraft[] = [];
+          for (const f of arr.slice(0, 10)) {
+            if (!f || f.size <= 0) {
+              throw new Error(
+                'One of the selected files is empty (0 bytes) or stored in the cloud. Download it first and try again.'
+              );
+            }
+            const detected = detectFeedMediaType(f);
+            if (detected === 'video') {
               const meta = await validateSparkMediaBeforeUpload(f, true);
+              if (!meta.valid) {
+                throw new Error(meta.error || 'A selected Spark video exceeds the 30s / 100 MB limit.');
+              }
+              const safeVid = await cloneVideoFileToMemory(f);
               addedSlides.push({
                 id: `slide_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                 type: 'video',
-                file: f,
-                previewUrl: URL.createObjectURL(f),
+                file: safeVid,
+                previewUrl: URL.createObjectURL(safeVid),
                 text: '',
                 textBgColor,
                 durationSeconds: meta.durationSeconds || 15,
               });
-            } else if (f.type.startsWith('image/')) {
+            } else if (detected === 'image') {
+              const safeImg = await cloneVideoFileToMemory(f);
               addedSlides.push({
                 id: `slide_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                 type: 'image',
-                file: f,
-                previewUrl: URL.createObjectURL(f),
+                file: safeImg,
+                previewUrl: URL.createObjectURL(safeImg),
                 text: '',
                 textBgColor,
               });
+            } else {
+              throw new Error(`Unsupported file "${f.name || 'media'}". Please select photos or videos.`);
             }
-          } catch (err: any) {
-            setErrorMsg(formatVideoUploadError(err, { fileSize: f.size, maxAllowedSeconds: 30 }));
-            return;
           }
-        }
-        if (addedSlides.length > 0) {
-          setSparkSlides(addedSlides);
-          setActiveSparkSlideIdx(0);
-          setSelectedFile(addedSlides[0].file || null);
-          setMediaType(addedSlides[0].type);
-          setPreviewUrl(addedSlides[0].previewUrl);
-          setStep(2);
+          if (addedSlides.length > 0) {
+            setSparkSlides(addedSlides);
+            setActiveSparkSlideIdx(0);
+            setSelectedFile(addedSlides[0].file || null);
+            setMediaType(addedSlides[0].type);
+            setPreviewUrl(addedSlides[0].previewUrl);
+            setStep(2);
+          }
+        } catch (err: any) {
+          console.error('[StudioEditorView] Multi-slide Spark selection failed:', err);
+          const msg = formatVideoUploadError(err, { maxAllowedSeconds: 30 });
+          setErrorMsg(msg);
+          emitAppToast(msg, 'error');
         }
       })();
       return;
@@ -734,78 +807,113 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
   // Bake filters, brightness, contrast, text overlays, and stickers onto photo canvas before upload
   const renderEditedPhotoDataUrl = async (): Promise<string> => {
     if (!previewUrl) return '';
+    // If no edits were applied and we already have a File object, skip unnecessary canvas re-encoding on mobile
+    const hasCanvasEdits =
+      filterPreset !== 'none' ||
+      brightness !== 100 ||
+      contrast !== 100 ||
+      overlays.length > 0 ||
+      stickers.length > 0;
+    if (!hasCanvasEdits && selectedFile) {
+      return '';
+    }
+
     return new Promise<string>((resolve) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        const maxDim = 1440;
-        let w = img.naturalWidth || 1080;
-        let h = img.naturalHeight || 1350;
-        if (w > maxDim || h > maxDim) {
-          if (w > h) {
-            h = Math.round((h * maxDim) / w);
-            w = maxDim;
-          } else {
-            w = Math.round((w * maxDim) / h);
-            h = maxDim;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(previewUrl);
-          return;
-        }
-        const presetCss = FILTER_PRESETS.find((f) => f.id === filterPreset)?.filter || 'none';
-        const filterParts: string[] = [];
-        if (presetCss !== 'none') filterParts.push(presetCss);
-        if (brightness !== 100) filterParts.push(`brightness(${brightness}%)`);
-        if (contrast !== 100) filterParts.push(`contrast(${contrast}%)`);
-        ctx.filter = filterParts.length > 0 ? filterParts.join(' ') : 'none';
-        ctx.drawImage(img, 0, 0, w, h);
-        ctx.filter = 'none';
-
-        // Draw text overlays
-        overlays.forEach((ov) => {
-          const px = (ov.x / 100) * w;
-          const py = (ov.y / 100) * h;
-          const fontSize = Math.round(w * 0.048);
-          ctx.font = `800 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = 'rgba(0,0,0,0.65)';
-          const metrics = ctx.measureText(ov.text);
-          const padX = fontSize * 0.6;
-          const padY = fontSize * 0.45;
-          ctx.beginPath();
-          ctx.roundRect(
-            px - metrics.width / 2 - padX,
-            py - fontSize / 2 - padY,
-            metrics.width + padX * 2,
-            fontSize + padY * 2,
-            14
-          );
-          ctx.fill();
-          ctx.fillStyle = ov.color || '#FFFFFF';
-          ctx.fillText(ov.text, px, py);
-        });
-
-        // Draw emoji stickers
-        stickers.forEach((st) => {
-          const px = (st.x / 100) * w;
-          const py = (st.y / 100) * h;
-          const fontSize = Math.round(w * 0.085);
-          ctx.font = `${fontSize}px sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(st.emoji, px, py);
-        });
-
-        resolve(canvas.toDataURL('image/jpeg', 0.88));
+      let settled = false;
+      const done = (result: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        resolve(result);
       };
-      img.onerror = () => resolve(previewUrl);
+      const timeoutId = window.setTimeout(() => {
+        console.warn('[StudioEditorView] Photo canvas render timed out on mobile; falling back to original file.');
+        done(previewUrl.startsWith('http') ? previewUrl : '');
+      }, 8000);
+
+      const img = new Image();
+      if (previewUrl.startsWith('http://') || previewUrl.startsWith('https://')) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        try {
+          const maxDim = 1440;
+          let w = img.naturalWidth || 1080;
+          let h = img.naturalHeight || 1350;
+          if (w > maxDim || h > maxDim) {
+            if (w > h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            done(previewUrl.startsWith('http') ? previewUrl : '');
+            return;
+          }
+          const presetCss = FILTER_PRESETS.find((f) => f.id === filterPreset)?.filter || 'none';
+          const filterParts: string[] = [];
+          if (presetCss !== 'none') filterParts.push(presetCss);
+          if (brightness !== 100) filterParts.push(`brightness(${brightness}%)`);
+          if (contrast !== 100) filterParts.push(`contrast(${contrast}%)`);
+          ctx.filter = filterParts.length > 0 ? filterParts.join(' ') : 'none';
+          ctx.drawImage(img, 0, 0, w, h);
+          ctx.filter = 'none';
+
+          // Draw text overlays
+          overlays.forEach((ov) => {
+            const px = (ov.x / 100) * w;
+            const py = (ov.y / 100) * h;
+            const fontSize = Math.round(w * 0.048);
+            ctx.font = `800 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = 'rgba(0,0,0,0.65)';
+            const metrics = ctx.measureText(ov.text);
+            const padX = fontSize * 0.6;
+            const padY = fontSize * 0.45;
+            const rx = px - metrics.width / 2 - padX;
+            const ry = py - fontSize / 2 - padY;
+            const rw = metrics.width + padX * 2;
+            const rh = fontSize + padY * 2;
+            if (typeof ctx.roundRect === 'function') {
+              ctx.beginPath();
+              ctx.roundRect(rx, ry, rw, rh, 14);
+              ctx.fill();
+            } else {
+              ctx.fillRect(rx, ry, rw, rh);
+            }
+            ctx.fillStyle = ov.color || '#FFFFFF';
+            ctx.fillText(ov.text, px, py);
+          });
+
+          // Draw emoji stickers
+          stickers.forEach((st) => {
+            const px = (st.x / 100) * w;
+            const py = (st.y / 100) * h;
+            const fontSize = Math.round(w * 0.085);
+            ctx.font = `${fontSize}px sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(st.emoji, px, py);
+          });
+
+          done(canvas.toDataURL('image/jpeg', 0.88));
+        } catch (canvasErr) {
+          console.warn('[StudioEditorView] Canvas photo export failed, using original file:', canvasErr);
+          done(previewUrl.startsWith('http') ? previewUrl : '');
+        }
+      };
+      img.onerror = () => {
+        console.warn('[StudioEditorView] Could not decode preview image onto canvas; using original file.');
+        done(previewUrl.startsWith('http') ? previewUrl : '');
+      };
       img.src = previewUrl;
     });
   };
@@ -905,68 +1013,84 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
   };
 
   // Main Publish handler (Step 3 -> Post):
-  // Validates text/media, enqueues the job in the persistent IndexedDB background queue,
-  // and immediately closes Studio so the user can keep using WaveLink while it uploads in the background.
+  // Validates text/media inside a unified try/catch, enqueues the job in IndexedDB queue,
+  // and returns to Feed only once validation & queue initialization succeed.
   const handlePublish = async () => {
-    if (isUploading) return;
+    if (isPublishingRef.current || isUploading) {
+      console.warn('[StudioEditorView] Ignored duplicate publish tap while already posting.');
+      return;
+    }
+
+    isPublishingRef.current = true;
     setErrorMsg(null);
     setSuccessMsg(null);
-
-    const currentUser = auth.currentUser;
-    if (!currentUser) {
-      setErrorMsg('Your session expired. Sign in again and tap Try again.');
-      return;
-    }
-
-    // Sync active Spark slide edits before publishing
-    const finalTextBody = (mediaType === 'text' ? textCardBody || caption : caption).trim();
-    const cleanedText = cleanCaption(finalTextBody);
-
-    if (mediaType === 'text' && !cleanedText) {
-      setErrorMsg('Please write some text before posting.');
-      return;
-    }
-
-    if ((mediaType === 'image' || mediaType === 'video') && !selectedFile && !previewUrl && !cachedUploadedMediaUrl) {
-      setErrorMsg(`Please choose a ${mediaType === 'video' ? 'video' : 'photo'} file first.`);
-      return;
-    }
-
-    // Layer 1 + Layer 2 Moderation check on caption/text before queueing
-    if (cleanedText) {
-      const modCheck = await validateAndModerateText(cleanedText, 'post');
-      if (!modCheck.allowed) {
-        setErrorMsg(modCheck.friendlyMessage || 'This text cannot be posted on WaveLink.');
-        return;
-      }
-    }
-
-    const cachedProfile = getCachedUserProfile(currentUser.uid);
-    const authorName =
-      cachedProfile?.displayName || currentUser.displayName || 'WaveLink Creator';
-    const authorUsername =
-      cachedProfile?.username ||
-      `@${(currentUser.email || 'creator').split('@')[0].replace(/[^a-zA-Z0-9_]/g, '')}`;
-    const authorPhoto = ensureHttpsMediaUrl(
-      sanitizeAvatarUrlForFirestore(
-        cachedProfile?.photoURL || currentUser.photoURL || '',
-        currentUser.uid
-      )
-    );
-
-    const extractedHashtags = Array.from(
-      new Set((cleanedText.match(/#[a-zA-Z0-9_]+/g) || []).map((t) => t.replace(/^#/, '')))
-    );
-    const extractedMentions = Array.from(
-      new Set((cleanedText.match(/@[a-zA-Z0-9_]+/g) || []).map((m) => m.replace(/^@/, '')))
-    );
-
     setIsUploading(true);
+    setUploadStatusText('Validating post...');
 
     try {
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        const authErr = 'Your session expired. Sign in again and tap Try again.';
+        console.error('[StudioEditorView] Publish blocked: auth.currentUser is null.');
+        setErrorMsg(authErr);
+        emitAppToast(authErr, 'error');
+        return;
+      }
+
+      // Sync active Spark slide edits before publishing
+      const finalTextBody = (mediaType === 'text' ? textCardBody || caption : caption).trim();
+      const cleanedText = cleanCaption(finalTextBody);
+
+      if (mediaType === 'text' && !cleanedText) {
+        const emptyTextErr = 'Please write some text before posting.';
+        console.warn('[StudioEditorView] Publish blocked: empty text card body.');
+        setErrorMsg(emptyTextErr);
+        return;
+      }
+
+      if ((mediaType === 'image' || mediaType === 'video') && !selectedFile && !previewUrl && !cachedUploadedMediaUrl) {
+        const missingMediaErr = `Please choose a ${mediaType === 'video' ? 'video' : 'photo'} file first.`;
+        console.warn('[StudioEditorView] Publish blocked: missing media file/preview.');
+        setErrorMsg(missingMediaErr);
+        return;
+      }
+
+      // Layer 1 + Layer 2 Moderation check on caption/text before queueing (strictly inside try/catch!)
+      if (cleanedText) {
+        const modCheck = await validateAndModerateText(cleanedText, 'post');
+        if (!modCheck.allowed) {
+          const modErr = modCheck.friendlyMessage || 'This text cannot be posted on WaveLink.';
+          console.warn('[StudioEditorView] Publish blocked by moderation:', modErr);
+          setErrorMsg(modErr);
+          return;
+        }
+      }
+
+      const cachedProfile = getCachedUserProfile(currentUser.uid);
+      const authorName =
+        cachedProfile?.displayName || currentUser.displayName || 'WaveLink Creator';
+      const authorUsername =
+        cachedProfile?.username ||
+        `@${(currentUser.email || 'creator').split('@')[0].replace(/[^a-zA-Z0-9_]/g, '')}`;
+      const authorPhoto = ensureHttpsMediaUrl(
+        sanitizeAvatarUrlForFirestore(
+          cachedProfile?.photoURL || currentUser.photoURL || '',
+          currentUser.uid
+        )
+      );
+
+      const extractedHashtags = Array.from(
+        new Set((cleanedText.match(/#[a-zA-Z0-9_]+/g) || []).map((t) => t.replace(/^#/, '')))
+      );
+      const extractedMentions = Array.from(
+        new Set((cleanedText.match(/@[a-zA-Z0-9_]+/g) || []).map((m) => m.replace(/^@/, '')))
+      );
+
+      setUploadStatusText('Preparing upload...');
       let editedPhotoDataUrl: string | undefined;
       if (mediaType === 'image') {
-        editedPhotoDataUrl = await renderEditedPhotoDataUrl();
+        const rendered = await renderEditedPhotoDataUrl();
+        editedPhotoDataUrl = rendered || undefined;
       }
 
       if (kind === 'spark') {
@@ -1028,6 +1152,10 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
           preUploadedMediaUrl: cachedUploadedMediaUrl || undefined,
           preUploadedThumbUrl: cachedUploadedThumbUrl || undefined,
           sparkSlides: slidesToPublish && slidesToPublish.length > 1 ? slidesToPublish : undefined,
+          onError: (errMsg, jobId) => {
+            console.error('[StudioEditorView] Background Spark upload failed:', { jobId, errMsg });
+            emitAppToast(errMsg || 'Spark upload failed. Tap Retry in Feed.', 'error');
+          },
         });
       } else {
         enqueueVideoUploadJob({
@@ -1058,24 +1186,43 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
           songPreviewUrl: selectedSong?.previewUrl,
           preUploadedMediaUrl: cachedUploadedMediaUrl || undefined,
           preUploadedThumbUrl: cachedUploadedThumbUrl || undefined,
+          onError: (errMsg, jobId) => {
+            console.error('[StudioEditorView] Background post upload failed:', { jobId, errMsg });
+            emitAppToast(errMsg || 'Post upload failed. Tap Retry in Feed.', 'error');
+          },
         });
       }
 
       // Clear draft & cached state and immediately close Studio to return to Feed
-      localStorage.removeItem(STUDIO_DRAFT_KEY);
+      try {
+        localStorage.removeItem(STUDIO_DRAFT_KEY);
+      } catch {}
       setCachedUploadedMediaUrl('');
       setCachedUploadedThumbUrl('');
-      setIsUploading(false);
       if (onNavigateToFeed) {
         onNavigateToFeed();
       }
     } catch (err: any) {
+      console.error('[StudioEditorView] handlePublish error:', {
+        error: err,
+        kind,
+        mediaType,
+        hasFile: Boolean(selectedFile),
+        fileSize: selectedFile?.size,
+      });
       const plainError = formatVideoUploadError(err, {
         fileSize: selectedFile?.size,
         maxAllowedSeconds,
       });
       setErrorMsg(plainError);
+      emitAppToast(plainError, 'error');
+      window.setTimeout(() => {
+        errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 60);
+    } finally {
+      isPublishingRef.current = false;
       setIsUploading(false);
+      setUploadStatusText('');
     }
   };
 
@@ -1558,8 +1705,11 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
         type="file"
         accept="image/*,video/*,.mp4,.mov,.m4v,.webm,.3gp,.mkv,.jpg,.jpeg,.png,.webp,.gif,.heic"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = '';
+          const inputEl = e.currentTarget;
+          const f = inputEl.files?.[0];
+          try {
+            inputEl.value = '';
+          } catch {}
           if (f) void handleFileChosen(f, true);
         }}
         className="hidden"
@@ -1614,7 +1764,10 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
                 type="button"
                 onClick={() => {
                   if (s.num === 1 || previewUrl || mediaType === 'text') {
+                    setErrorMsg(null);
                     setStep(s.num);
+                  } else {
+                    setErrorMsg('Choose a photo, video, or text first before moving to the next step.');
                   }
                 }}
                 className={`py-1.5 px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 border transition cursor-pointer ${
@@ -1637,7 +1790,12 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
 
       {/* Plain-Language Error Banner with Try Again Button */}
       {errorMsg && (
-        <div className="mx-4 mt-3 p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-600 dark:text-rose-200 flex items-center justify-between gap-3 shrink-0">
+        <div
+          ref={errorBannerRef}
+          role="alert"
+          aria-live="assertive"
+          className="mx-4 mt-3 p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-600 dark:text-rose-200 flex items-center justify-between gap-3 shrink-0"
+        >
           <div className="flex items-center gap-2.5 text-xs font-bold leading-snug">
             <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
             <span>{errorMsg}</span>
@@ -1646,7 +1804,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
             {step === 3 && (
               <button
                 type="button"
-                onClick={handlePublish}
+                onClick={() => void handlePublish()}
                 className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -2254,7 +2412,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
         ) : (
           <button
             type="button"
-            onClick={handlePublish}
+            onClick={() => void handlePublish()}
             disabled={isUploading}
             className="flex-1 max-w-xs py-3 px-6 rounded-2xl wl-studio-accent-btn text-sm font-extrabold flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-60"
           >

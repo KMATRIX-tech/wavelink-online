@@ -551,12 +551,29 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
     const processed = await Promise.all(
       files.map(async (file, i): Promise<MultiSparkSlideItem | null> => {
         try {
+          if (!file || file.size <= 0) {
+            const msg = 'That file looks empty or is stored only in cloud backup (0 bytes). Download it locally first.';
+            console.error('[MultiSparkPoster] Rejected 0-byte Spark slide file:', {
+              name: file?.name,
+              type: file?.type,
+              size: file?.size
+            });
+            errors.push(msg);
+            return null;
+          }
+
           const validation = await validateSparkMediaBeforeUpload(file, false);
           if (!validation.valid) {
-            errors.push(
+            const msg =
               validation.error ||
-                `Spark videos can be up to ${FREE_SPARK_MAX_SECONDS} seconds and under ${SPARK_MAX_FILE_MB} MB.`
-            );
+              `Spark videos can be up to ${FREE_SPARK_MAX_SECONDS} seconds and under ${SPARK_MAX_FILE_MB} MB.`;
+            console.error('[MultiSparkPoster] Rejected Spark slide media:', {
+              name: file.name,
+              type: file.type,
+              size: file.size,
+              validation
+            });
+            errors.push(msg);
             return null;
           }
 
@@ -592,6 +609,12 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
             };
           }
         } catch (err: any) {
+          console.error('[MultiSparkPoster] Failed loading Spark slide file:', {
+            err,
+            fileName: file?.name,
+            fileType: file?.type,
+            fileSize: file?.size
+          });
           errors.push(err?.message || 'Could not load that file. Please try another photo or video.');
           return null;
         }
@@ -1003,6 +1026,11 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
           finalizeSuccess(createdSparks);
         },
         onError: (errMsg, errJobId) => {
+          console.error('[MultiSparkPoster] Spark queue upload failed:', {
+            errJobId,
+            errMsg,
+            slideCount: slidesSnapshot.length
+          });
           setFailedJobId(errJobId);
           setIsPublishing(false);
           setPublishProgress(0);
@@ -1018,6 +1046,10 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
       setFailedJobId(null);
       void jobId;
     } catch (err: any) {
+      console.error('[MultiSparkPoster] Spark publish threw unexpected error:', {
+        err,
+        slidesCount: targetSlides.length
+      });
       setIsPublishing(false);
       setPublishProgress(0);
       setPublishStatusText('');
@@ -1875,8 +1907,10 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
           <button
             type="button"
             onClick={() => handlePublishAllSparks(undefined, Boolean(failedJobId))}
-            disabled={isPublishing || publishSuccess || !hasPublishableContent}
-            className="min-h-[44px] px-5 py-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#0D9488] hover:opacity-95 text-white font-extrabold text-xs sm:text-sm flex items-center gap-2 shadow-sm active:scale-95 transition disabled:opacity-45 cursor-pointer"
+            disabled={isPublishing || publishSuccess}
+            className={`min-h-[44px] px-5 py-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#0D9488] hover:opacity-95 text-white font-extrabold text-xs sm:text-sm flex items-center gap-2 shadow-sm active:scale-95 transition disabled:opacity-45 cursor-pointer ${
+              !hasPublishableContent && !isPublishing && !publishSuccess ? 'opacity-45' : ''
+            }`}
           >
             {isPublishing ? (
               <>

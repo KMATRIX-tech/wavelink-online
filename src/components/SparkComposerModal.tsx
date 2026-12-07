@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { formatVideoUploadError } from '../firebase';
 import { OnlineSong } from '../types';
 import {
   cloneVideoFileToMemory,
@@ -11,6 +12,9 @@ import {
   SparkVideoMetadata
 } from '../utils/mediaStorage';
 import { enqueueSparkUploadJob } from '../services/sparkUploadQueue';
+import { getUserRestrictionStatus } from '../utils/contentModeration';
+import { validateAndModerateText } from '../services/moderationService';
+import { emitAppToast } from './ui';
 import { SongSelectorModal } from './SongSelectorModal';
 import { useBottomSheetLock } from '../utils/sheetLock';
 import {
@@ -22,7 +26,8 @@ import {
   X,
   Upload,
   Clock,
-  Trophy
+  Trophy,
+  AlertCircle
 } from 'lucide-react';
 
 interface SparkComposerModalProps {
@@ -74,6 +79,8 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const isSubmittingRef = useRef(false);
+  const feedbackNoticeRef = useRef<HTMLDivElement | null>(null);
 
   useBottomSheetLock(isOpen, 'spark-composer');
 
@@ -81,43 +88,81 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
 
   const handleFileSelect = async (file: File) => {
     setFeedbackNotice(null);
-    const validation = await validateSparkMediaBeforeUpload(file, isProTier);
-
-    if (!validation.valid) {
-      setFeedbackNotice({
-        text:
-          validation.error ||
-          `Spark videos can be up to ${FREE_SPARK_MAX_SECONDS} seconds and under ${SPARK_MAX_FILE_MB} MB.`,
-        showTryProNote: Boolean(validation.showTryProNote)
-      });
-      return;
-    }
-
-    if (mediaDataUrl.startsWith('blob:')) {
-      try {
-        URL.revokeObjectURL(mediaDataUrl);
-      } catch {
-        // ignore
+    try {
+      if (!file || file.size <= 0) {
+        const msg =
+          'This file looks empty or is stored only in cloud backup (0 bytes). Download it to your device and try again.';
+        console.error('[SparkComposerModal] Rejected 0-byte file:', {
+          name: file?.name,
+          type: file?.type,
+          size: file?.size
+        });
+        setFeedbackNotice({ text: msg });
+        emitAppToast(msg, 'error');
+        feedbackNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
       }
-    }
 
-    if (validation.mediaType === 'image') {
-      const safeImage = await cloneVideoFileToMemory(file);
-      setSelectedFile(safeImage);
-      setMediaType('image');
-      setVideoMeta(null);
-      setMediaDataUrl(URL.createObjectURL(safeImage));
-    } else {
-      const safeVideo = await cloneVideoFileToMemory(file);
-      setSelectedFile(safeVideo);
-      setMediaType('video');
-      setVideoMeta({
-        durationSeconds: validation.durationSeconds || 3,
-        width: validation.width || 720,
-        height: validation.height || 1280
+      const validation = await validateSparkMediaBeforeUpload(file, isProTier);
+
+      if (!validation.valid) {
+        const msg =
+          validation.error ||
+          `Spark videos can be up to ${FREE_SPARK_MAX_SECONDS} seconds and under ${SPARK_MAX_FILE_MB} MB.`;
+        console.error('[SparkComposerModal] Spark media validation rejected file:', {
+          name: file.name,
+          type: file.type,
+          size: file.size,
+          validation
+        });
+        setFeedbackNotice({
+          text: msg,
+          showTryProNote: Boolean(validation.showTryProNote)
+        });
+        emitAppToast(msg, 'error');
+        feedbackNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
+
+      const safeFile = await cloneVideoFileToMemory(file);
+      const previewUrl = URL.createObjectURL(safeFile);
+
+      if (mediaDataUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(mediaDataUrl);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (validation.mediaType === 'image') {
+        setSelectedFile(safeFile);
+        setMediaType('image');
+        setVideoMeta(null);
+        setMediaDataUrl(previewUrl);
+      } else {
+        setSelectedFile(safeFile);
+        setMediaType('video');
+        setVideoMeta({
+          durationSeconds: validation.durationSeconds || 3,
+          width: validation.width || 720,
+          height: validation.height || 1280
+        });
+        setMediaDataUrl(previewUrl);
+      }
+    } catch (err: any) {
+      const msg =
+        err?.message ||
+        'Could not load that photo or video from your device. Please try another file.';
+      console.error('[SparkComposerModal] Failed to process selected Spark file:', {
+        err,
+        fileName: file?.name,
+        fileType: file?.type,
+        fileSize: file?.size
       });
-      const previewUrl = URL.createObjectURL(safeVideo);
-      setMediaDataUrl(previewUrl);
+      setFeedbackNotice({ text: msg });
+      emitAppToast(msg, 'error');
+      feedbackNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   };
 
@@ -138,17 +183,69 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
 
   const handleCreateSpark = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser || !mediaDataUrl || mediaType === 'none' || isUploading) {
+    if (isSubmittingRef.current || isUploading) {
+      console.warn('[SparkComposerModal] Ignored duplicate Spark publish tap.');
       return;
     }
 
+    if (!currentUser) {
+      const msg = 'Your session expired. Please sign in again before posting a Spark.';
+      console.error('[SparkComposerModal] Cannot publish Spark: missing currentUser.');
+      setFeedbackNotice({ text: msg });
+      emitAppToast(msg, 'error');
+      feedbackNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    if (!mediaDataUrl || mediaType === 'none') {
+      const msg = 'Please choose a photo or video before publishing your Spark.';
+      console.warn('[SparkComposerModal] Spark publish blocked: no media selected.');
+      setFeedbackNotice({ text: msg });
+      emitAppToast(msg, 'error');
+      feedbackNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    const restriction = getUserRestrictionStatus(userProfile);
+    if (restriction.isRestricted) {
+      const msg = restriction.isPermanentlyBanned
+        ? 'Your account is permanently restricted from posting.'
+        : restriction.isSuspended
+        ? `Your account is temporarily suspended (${restriction.remainingText} remaining).`
+        : `You are temporarily muted for ${restriction.remainingText}.`;
+      console.warn('[SparkComposerModal] Spark publish blocked by restriction:', restriction);
+      setFeedbackNotice({ text: msg });
+      emitAppToast(msg, 'error');
+      feedbackNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    isSubmittingRef.current = true;
     setIsUploading(true);
     setUploadProgress(15);
-    setUploadStatusText('Queuing Spark for background upload...');
+    setUploadStatusText('Checking safety filter...');
     setFeedbackNotice(null);
 
     try {
       const finalTag = customTag.trim() || selectedTag;
+      const combinedText = [caption.trim(), customTag.trim()].filter(Boolean).join(' ');
+      let moderationChecked = false;
+      let moderationCheckedAt: string | undefined;
+
+      if (combinedText) {
+        const modVerdict = await validateAndModerateText(combinedText, 'spark', userProfile);
+        if (!modVerdict.allowed) {
+          console.warn('[SparkComposerModal] Spark caption blocked by moderation:', modVerdict);
+          setFeedbackNotice({ text: modVerdict.friendlyMessage });
+          emitAppToast(modVerdict.friendlyMessage, 'error');
+          feedbackNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
+        moderationChecked = true;
+        moderationCheckedAt = modVerdict.moderationCheckedAt;
+      }
+
+      setUploadStatusText('Queuing Spark for background upload...');
 
       enqueueSparkUploadJob({
         authorId: currentUser.uid,
@@ -161,6 +258,8 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
           `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`,
         isProTier,
         attachedSong,
+        moderationChecked,
+        moderationCheckedAt,
         slides: [
           {
             id: `slide_${Date.now()}`,
@@ -172,7 +271,11 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
             legendaryTag: finalTag
           }
         ],
-        onComplete: onSparkCreated
+        onComplete: onSparkCreated,
+        onError: (errMsg) => {
+          console.error('[SparkComposerModal] Background Spark upload failed:', errMsg);
+          emitAppToast(errMsg || 'Spark upload failed. Please retry from the banner.', 'error');
+        }
       });
 
       setMediaDataUrl('');
@@ -186,10 +289,22 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
       setUploadStatusText('');
       onClose();
     } catch (err: any) {
-      setFeedbackNotice({
-        text: err?.message || 'Could not start Spark upload. Please try again.'
+      const msg = formatVideoUploadError(err, {
+        fileSize: selectedFile?.size,
+        maxAllowedSeconds: isProTier ? PRO_SPARK_MAX_SECONDS : FREE_SPARK_MAX_SECONDS,
+        isProUser: isProTier
       });
+      console.error('[SparkComposerModal] Failed to submit Spark:', {
+        err,
+        mediaType,
+        fileName: selectedFile?.name,
+        fileSize: selectedFile?.size
+      });
+      setFeedbackNotice({ text: msg });
+      emitAppToast(msg, 'error');
+      feedbackNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } finally {
+      isSubmittingRef.current = false;
       setIsUploading(false);
     }
   };
@@ -242,9 +357,16 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
         <form onSubmit={handleCreateSpark} className="flex-1 min-h-0 flex flex-col overflow-hidden">
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-4">
           {feedbackNotice && (
-            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-slate-900 text-xs font-bold space-y-1.5">
+            <div
+              ref={feedbackNoticeRef}
+              role="alert"
+              className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-slate-900 text-xs font-bold space-y-1.5"
+            >
               <div className="flex items-center justify-between gap-2">
-                <span>{feedbackNotice.text}</span>
+                <span className="flex items-center gap-1.5">
+                  <AlertCircle size={14} className="shrink-0 text-amber-600" />
+                  <span>{feedbackNotice.text}</span>
+                </span>
                 <button
                   type="button"
                   onClick={() => setFeedbackNotice(null)}
@@ -278,11 +400,18 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
                 <input
                   type="file"
                   ref={fileInputRef}
-                  accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/ogg,video/x-m4v,video/3gpp"
+                  accept="image/*,video/*,.mp4,.mov,.m4v,.webm,.3gp,.mkv,.heic,.heif"
                   onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFileSelect(f);
-                    e.target.value = '';
+                    const input = e.target;
+                    const f = input.files?.[0];
+                    if (f) {
+                      void handleFileSelect(f);
+                    }
+                    try {
+                      input.value = '';
+                    } catch {
+                      // ignore
+                    }
                   }}
                   className="hidden"
                 />
@@ -298,12 +427,19 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
                 <input
                   type="file"
                   ref={cameraInputRef}
-                  accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                  accept="image/*,video/*"
                   capture="environment"
                   onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFileSelect(f);
-                    e.target.value = '';
+                    const input = e.target;
+                    const f = input.files?.[0];
+                    if (f) {
+                      void handleFileSelect(f);
+                    }
+                    try {
+                      input.value = '';
+                    } catch {
+                      // ignore
+                    }
                   }}
                   className="hidden"
                 />
@@ -486,8 +622,10 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
 
             <button
               type="submit"
-              disabled={isUploading || !mediaDataUrl}
-              className="min-h-[48px] px-6 py-2.5 rounded-2xl bg-[#3B82F6] hover:bg-blue-600 text-white font-bold text-xs sm:text-sm flex items-center gap-2 shadow-sm shadow-blue-500/20 active:scale-95 transition disabled:opacity-40 cursor-pointer"
+              disabled={isUploading}
+              className={`min-h-[48px] px-6 py-2.5 rounded-2xl bg-[#3B82F6] hover:bg-blue-600 text-white font-bold text-xs sm:text-sm flex items-center gap-2 shadow-sm shadow-blue-500/20 active:scale-95 transition disabled:opacity-40 cursor-pointer ${
+                !mediaDataUrl && !isUploading ? 'opacity-50' : ''
+              }`}
             >
               <Flame size={16} />
               <span>{isUploading ? 'Uploading Spark...' : 'Publish 24h Spark 🔥'}</span>

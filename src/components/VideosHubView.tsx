@@ -14,8 +14,11 @@ import {
   db,
   isFirestoreQuotaError,
   getCachedUserProfile,
-  fetchUserProfileCached
+  fetchUserProfileCached,
+  formatVideoUploadError
 } from '../firebase';
+import { getUserRestrictionStatus } from '../utils/contentModeration';
+import { validateAndModerateText } from '../services/moderationService';
 import {
   collection,
   query,
@@ -1464,6 +1467,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
 
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const isPublishingVideoRef = useRef<boolean>(false);
+  const uploadErrorBannerRef = useRef<HTMLDivElement | null>(null);
   const pagerRef = useRef<HTMLDivElement | null>(null);
   const slideRefs = useRef<Map<number, HTMLElement>>(new Map());
   const autoVideoTopUpCountRef = useRef<number>(0);
@@ -2728,97 +2733,249 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   }, []);
 
   const handleVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const rawFile = e.target.files?.[0];
+    const inputEl = e.target;
+    const rawFile = inputEl.files?.[0];
     if (!rawFile) return;
-    if (detectFeedMediaType(rawFile) !== 'video') {
-      e.target.value = '';
-      setSizeLimitWarning({
-        message: 'Please select a supported video file (MP4, MOV, M4V, WebM, 3GP, or MKV).',
-        canUpgrade: false
-      });
-      return;
-    }
 
-    const inspection = await inspectAndValidateVideoFile(rawFile, isProTier);
-    if (inspection.tooLarge || (!inspection.valid && !inspection.needsTrim)) {
-      e.target.value = '';
-      setSizeLimitWarning({
-        message:
+    try {
+      if (rawFile.size <= 0) {
+        const msg =
+          'This video file looks empty or is still stored in cloud backup (0 bytes). Download it to your device and try again.';
+        console.error('[VideosHubView] Rejected 0-byte video file:', {
+          name: rawFile.name,
+          type: rawFile.type,
+          size: rawFile.size
+        });
+        setUploadError(msg);
+        setSizeLimitWarning({ message: msg, canUpgrade: false });
+        emitAppToast(msg, 'error');
+        return;
+      }
+
+      if (detectFeedMediaType(rawFile) !== 'video') {
+        const msg = 'Please select a supported video file (MP4, MOV, M4V, WebM, 3GP, or MKV).';
+        console.error('[VideosHubView] Unsupported media type for Reel upload:', {
+          name: rawFile.name,
+          type: rawFile.type,
+          size: rawFile.size
+        });
+        setUploadError(msg);
+        setSizeLimitWarning({
+          message: msg,
+          canUpgrade: false
+        });
+        emitAppToast(msg, 'error');
+        return;
+      }
+
+      const inspection = await inspectAndValidateVideoFile(rawFile, isProTier);
+      if (inspection.tooLarge || (!inspection.valid && !inspection.needsTrim)) {
+        const msg =
           inspection.error ||
-          `This video is larger than the ${MAX_VIDEO_RAW_MB} MB maximum size limit. Please choose a smaller video.`,
-        canUpgrade: false
-      });
-      return;
-    }
+          `This video is larger than the ${MAX_VIDEO_RAW_MB} MB maximum size limit. Please choose a smaller video.`;
+        console.error('[VideosHubView] Video inspection failed:', {
+          name: rawFile.name,
+          size: rawFile.size,
+          type: rawFile.type,
+          inspection
+        });
+        setUploadError(msg);
+        setSizeLimitWarning({
+          message: msg,
+          canUpgrade: false
+        });
+        emitAppToast(msg, 'error');
+        return;
+      }
 
-    const safeFile = await cloneVideoFileToMemory(rawFile);
-    e.target.value = '';
-    const rawDur = Math.max(1, Math.round(inspection.durationSeconds || 30));
-    setSelectedVideoFile(safeFile);
-    setVideoPreviewUrl(URL.createObjectURL(safeFile));
-    setVideoDuration(rawDur);
-    setVideoTrimStart(0);
-    setVideoTrimEnd(Math.min(maxVideoSeconds, rawDur));
-    setUploadError(null);
-    setShowUploadBox(true);
+      const safeFile = await cloneVideoFileToMemory(rawFile);
+      const nextPreviewUrl = URL.createObjectURL(safeFile);
+      if (videoPreviewUrl && videoPreviewUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(videoPreviewUrl);
+        } catch {
+          // ignore
+        }
+      }
 
-    if (inspection.needsTrim || rawDur > maxVideoSeconds) {
-      setSizeLimitWarning({
-        message: isProTier
-          ? `Pro videos can be up to 90 seconds (yours is ${rawDur}s). Use the trim controls below to select up to 90 seconds.`
-          : `Free accounts can upload videos up to 60 seconds, or up to 90 seconds with Pro (yours is ${rawDur}s). Trim below to ${maxVideoSeconds}s or upgrade to Pro.`,
-        canUpgrade: !isProTier && rawDur <= 90
+      const rawDur = Math.max(1, Math.round(inspection.durationSeconds || 30));
+      setSelectedVideoFile(safeFile);
+      setVideoPreviewUrl(nextPreviewUrl);
+      setVideoDuration(rawDur);
+      setVideoTrimStart(0);
+      setVideoTrimEnd(Math.min(maxVideoSeconds, rawDur));
+      setUploadError(null);
+      setShowUploadBox(true);
+
+      if (inspection.needsTrim || rawDur > maxVideoSeconds) {
+        setSizeLimitWarning({
+          message: isProTier
+            ? `Pro videos can be up to 90 seconds (yours is ${rawDur}s). Use the trim controls below to select up to 90 seconds.`
+            : `Free accounts can upload videos up to 60 seconds, or up to 90 seconds with Pro (yours is ${rawDur}s). Trim below to ${maxVideoSeconds}s or upgrade to Pro.`,
+          canUpgrade: !isProTier && rawDur <= 90
+        });
+      } else {
+        setSizeLimitWarning(null);
+      }
+    } catch (err: any) {
+      const msg =
+        err?.message ||
+        'Could not read that video from your device. Ensure it is downloaded locally and try again.';
+      console.error('[VideosHubView] Video file selection error:', {
+        err,
+        fileName: rawFile.name,
+        fileType: rawFile.type,
+        fileSize: rawFile.size
       });
-    } else {
-      setSizeLimitWarning(null);
+      setUploadError(msg);
+      setSizeLimitWarning({ message: msg, canUpgrade: false });
+      emitAppToast(msg, 'error');
+    } finally {
+      try {
+        inputEl.value = '';
+      } catch {
+        // ignore
+      }
     }
   };
 
   const handlePublishVideoToFirestore = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!currentUser || !selectedVideoFile) return;
-
-    const clipDur = Math.max(1, videoTrimEnd - videoTrimStart);
-    if (clipDur > maxVideoSeconds + 0.5) {
-      setUploadError(
-        isProTier
-          ? 'Pro videos can be up to 90 seconds. Please trim your clip to 90 seconds or less.'
-          : 'Free accounts can upload videos up to 60 seconds (90s for Pro). Please trim your clip to 60 seconds or less.'
-      );
-      setVideoTrimEnd(Math.min(videoDuration, videoTrimStart + maxVideoSeconds));
+    if (isPublishingVideoRef.current || isUploadingVideo) {
+      console.warn('[VideosHubView] Ignored duplicate reel publish submit.');
       return;
     }
 
+    if (!currentUser) {
+      const msg = 'Your session expired. Please sign in again before publishing a Reel.';
+      console.error('[VideosHubView] Cannot publish Reel: missing currentUser.');
+      setUploadError(msg);
+      emitAppToast(msg, 'error');
+      return;
+    }
+
+    if (!selectedVideoFile) {
+      const msg = 'Please select a video file before publishing.';
+      console.error('[VideosHubView] Cannot publish Reel: selectedVideoFile is null.');
+      setUploadError(msg);
+      emitAppToast(msg, 'error');
+      return;
+    }
+
+    if (selectedVideoFile.size <= 0) {
+      const msg = 'Selected video file is empty (0 bytes). Please choose the video again.';
+      console.error('[VideosHubView] Cannot publish Reel: selectedVideoFile is 0 bytes.');
+      setUploadError(msg);
+      emitAppToast(msg, 'error');
+      return;
+    }
+
+    const restriction = getUserRestrictionStatus(userProfile);
+    if (restriction.isRestricted) {
+      const msg = restriction.isPermanentlyBanned
+        ? 'Your account is permanently restricted from posting.'
+        : restriction.isSuspended
+        ? `Your account is temporarily suspended (${restriction.remainingText} remaining).`
+        : `You are temporarily muted for ${restriction.remainingText}.`;
+      console.warn('[VideosHubView] Blocked reel publish due to user restriction:', restriction);
+      setUploadError(msg);
+      emitAppToast(msg, 'error');
+      uploadErrorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    const clipDur = Math.max(1, videoTrimEnd - videoTrimStart);
+    if (clipDur > maxVideoSeconds + 0.5) {
+      const msg = isProTier
+        ? 'Pro videos can be up to 90 seconds. Please trim your clip to 90 seconds or less.'
+        : 'Free accounts can upload videos up to 60 seconds (90s for Pro). Please trim your clip to 60 seconds or less.';
+      console.warn('[VideosHubView] Blocked reel publish: clip duration exceeds limit.', {
+        clipDur,
+        maxVideoSeconds
+      });
+      setUploadError(msg);
+      emitAppToast(msg, 'error');
+      setVideoTrimEnd(Math.min(videoDuration, videoTrimStart + maxVideoSeconds));
+      uploadErrorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    isPublishingVideoRef.current = true;
     setIsUploadingVideo(true);
     setUploadProgress(10);
     setUploadError(null);
     setUploadNotice(null);
 
-    const emailPrefix = currentUser.email ? currentUser.email.split('@')[0] : 'waver';
-    enqueueVideoUploadJob({
-      file: selectedVideoFile,
-      authorId: currentUser.uid,
-      authorEmail: currentUser.email || '',
-      authorName: userProfile?.displayName || currentUser.displayName || 'Waver',
-      authorUsername: userProfile?.username || `@${emailPrefix}`,
-      authorPhotoURL:
-        userProfile?.photoURL ||
-        currentUser.photoURL ||
-        `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`,
-      content: cleanCaption(videoCaption),
-      trimStart: videoTrimStart,
-      trimEnd: videoTrimEnd,
-      isProUser: isProTier
-    });
+    try {
+      const cleanedCaption = cleanCaption(videoCaption);
 
-    setSelectedVideoFile(null);
-    setVideoPreviewUrl(null);
-    setVideoCaption('');
-    setShowUploadBox(false);
-    setSizeLimitWarning(null);
-    setIsUploadingVideo(false);
-    setUploadNotice('Uploading & AI-tagging video — keep browsing!');
-    setTimeout(() => setUploadNotice(null), 4000);
+      if (cleanedCaption.trim()) {
+        const modVerdict = await validateAndModerateText(cleanedCaption, 'post', userProfile);
+        if (!modVerdict.allowed) {
+          console.warn('[VideosHubView] Reel caption blocked by moderation:', modVerdict);
+          setUploadError(modVerdict.friendlyMessage);
+          emitAppToast(modVerdict.friendlyMessage, 'error');
+          uploadErrorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
+      }
+
+      const emailPrefix = currentUser.email ? currentUser.email.split('@')[0] : 'waver';
+      enqueueVideoUploadJob({
+        file: selectedVideoFile,
+        authorId: currentUser.uid,
+        authorEmail: currentUser.email || '',
+        authorName: userProfile?.displayName || currentUser.displayName || 'Waver',
+        authorUsername: userProfile?.username || `@${emailPrefix}`,
+        authorPhotoURL:
+          userProfile?.photoURL ||
+          currentUser.photoURL ||
+          `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`,
+        content: cleanedCaption,
+        trimStart: videoTrimStart,
+        trimEnd: videoTrimEnd,
+        isProUser: isProTier,
+        onError: (errMsg) => {
+          console.error('[VideosHubView] Background Reel upload job failed:', errMsg);
+          setUploadError(errMsg);
+          emitAppToast(errMsg, 'error');
+        }
+      });
+
+      if (videoPreviewUrl && videoPreviewUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(videoPreviewUrl);
+        } catch {
+          // ignore
+        }
+      }
+      setSelectedVideoFile(null);
+      setVideoPreviewUrl(null);
+      setVideoCaption('');
+      setShowUploadBox(false);
+      setSizeLimitWarning(null);
+      setUploadNotice('Uploading & AI-tagging video — keep browsing!');
+      setTimeout(() => setUploadNotice(null), 4000);
+    } catch (err: any) {
+      const msg = formatVideoUploadError(err, {
+        fileSize: selectedVideoFile?.size,
+        maxAllowedSeconds: maxVideoSeconds,
+        isProUser: isProTier
+      });
+      console.error('[VideosHubView] Reel publish threw unexpected error:', {
+        err,
+        fileName: selectedVideoFile?.name,
+        fileType: selectedVideoFile?.type,
+        fileSize: selectedVideoFile?.size
+      });
+      setUploadError(msg);
+      emitAppToast(msg, 'error');
+      uploadErrorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } finally {
+      isPublishingVideoRef.current = false;
+      setIsUploadingVideo(false);
+      setUploadProgress(0);
+    }
   };
 
   // Keyboard shortcuts inside Reels: ArrowUp/K (prev), ArrowDown/J (next), Space (play/pause), M (mute), L (like), C (comments), Escape (back)
@@ -3044,7 +3201,11 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         )}
 
         {/* Upload Progress / Notice Banner */}
-        {(activeOrFailedVideoJobs.length > 0 || uploadNotice || sizeLimitWarning || quotaErrorBanner) && (
+        {(activeOrFailedVideoJobs.length > 0 ||
+          uploadNotice ||
+          sizeLimitWarning ||
+          (!showUploadBox && uploadError) ||
+          quotaErrorBanner) && (
           <div className="space-y-2">
             <VideoUploadProgressChip variant="feed-inline" />
 
@@ -3061,6 +3222,42 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                 >
                   <X size={14} />
                 </button>
+              </div>
+            )}
+
+            {!showUploadBox && (sizeLimitWarning || uploadError) && (
+              <div
+                role="alert"
+                className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-[var(--text-primary)] text-xs flex items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle size={15} className="text-rose-500 shrink-0" />
+                  <span className="font-semibold">
+                    {sizeLimitWarning?.message || uploadError}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {sizeLimitWarning?.canUpgrade && (
+                    <button
+                      type="button"
+                      onClick={() => setIsPaymentModalOpen(true)}
+                      className="px-2.5 py-1 rounded-xl bg-[var(--accent-primary)] text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Upgrade Pro
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Dismiss video error"
+                    onClick={() => {
+                      setSizeLimitWarning(null);
+                      setUploadError(null);
+                    }}
+                    className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -3363,6 +3560,42 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                     <span>Grid</span>
                   </button>
                 </div>
+              </div>
+            )}
+
+            {/* Friendly Video Selection / Upload Feedback inside Reels */}
+            {!showUploadBox && (sizeLimitWarning || uploadError || uploadNotice) && (
+              <div
+                role="alert"
+                onClick={(e) => e.stopPropagation()}
+                className={`w-full max-w-md mx-auto pointer-events-auto px-3.5 py-2.5 rounded-2xl backdrop-blur-xl text-white text-xs flex items-center justify-between gap-2 shadow-xl border ${
+                  sizeLimitWarning || uploadError
+                    ? 'bg-rose-950/90 border-rose-400/60'
+                    : 'bg-emerald-950/90 border-emerald-400/50'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {sizeLimitWarning || uploadError ? (
+                    <AlertCircle size={15} className="text-rose-300 shrink-0" />
+                  ) : (
+                    <CheckCircle2 size={15} className="text-emerald-300 shrink-0" />
+                  )}
+                  <span className="font-semibold leading-snug">
+                    {sizeLimitWarning?.message || uploadError || uploadNotice}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss notice"
+                  onClick={() => {
+                    setSizeLimitWarning(null);
+                    setUploadError(null);
+                    setUploadNotice(null);
+                  }}
+                  className="p-1 text-white/75 hover:text-white shrink-0 cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
               </div>
             )}
 
@@ -3929,15 +4162,20 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
             )}
 
             {uploadError && (
-              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3">
+              <div
+                ref={uploadErrorBannerRef}
+                role="alert"
+                className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3"
+              >
                 <div className="flex items-center gap-2 text-xs font-semibold text-rose-700">
                   <AlertCircle size={16} className="shrink-0 text-rose-600" />
                   <span>{uploadError}</span>
                 </div>
                 <button
                   type="button"
+                  disabled={isUploadingVideo}
                   onClick={() => handlePublishVideoToFirestore()}
-                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
                   <RefreshCw size={13} />
                   <span>Retry</span>

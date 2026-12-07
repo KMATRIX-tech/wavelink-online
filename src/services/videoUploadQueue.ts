@@ -1190,6 +1190,17 @@ class VideoUploadQueueManager {
 
         const hasUploadedLink = isValidStorableMediaRef(afterAttemptJob.uploadedVideoUrl);
 
+        console.error('[WaveLink Upload Queue Failed]', {
+          jobId,
+          postId: afterAttemptJob.postId,
+          kind: afterAttemptJob.kind,
+          mediaType: afterAttemptJob.mediaType,
+          fileSize: afterAttemptJob.fileSize,
+          friendlyError: friendly,
+          technicalReason: technical || rawMsg,
+          error
+        });
+
         this.updateJob(jobId, {
           status: 'failed',
           error: friendly,

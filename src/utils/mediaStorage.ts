@@ -213,6 +213,27 @@ export function detectFeedMediaType(file: File | Blob): 'image' | 'video' | 'inv
   return 'invalid';
 }
 
+export function inferMediaMimeType(file: File | Blob, fallback: string = 'application/octet-stream'): string {
+  const rawType = (file?.type || '').split(';')[0].trim().toLowerCase();
+  if (rawType && rawType !== 'application/octet-stream') {
+    return rawType;
+  }
+  const fileName = ((file as File)?.name || '').toLowerCase();
+  if (fileName.endsWith('.png')) return 'image/png';
+  if (fileName.endsWith('.webp')) return 'image/webp';
+  if (fileName.endsWith('.gif')) return 'image/gif';
+  if (fileName.endsWith('.heic')) return 'image/heic';
+  if (fileName.endsWith('.heif')) return 'image/heif';
+  if (/\.(jpe?g)$/i.test(fileName)) return 'image/jpeg';
+  if (fileName.endsWith('.mov')) return 'video/quicktime';
+  if (fileName.endsWith('.webm')) return 'video/webm';
+  if (fileName.endsWith('.m4v')) return 'video/x-m4v';
+  if (fileName.endsWith('.3gp') || fileName.endsWith('.3g2')) return 'video/3gpp';
+  if (fileName.endsWith('.mkv')) return 'video/x-matroska';
+  if (/\.(mp4|ogv|mpeg|mpg|avi|ts)$/i.test(fileName)) return 'video/mp4';
+  return fallback;
+}
+
 /**
  * Reads a video file's duration, width, and height in the browser using its metadata before uploading.
  * Handles mobile/WebM Infinity duration edge cases cleanly.
@@ -1454,14 +1475,53 @@ export async function inspectAndValidateVideoFile(
  * invalidates the browser's temporary file handle. Supports up to 100 MB Pro videos.
  */
 export async function cloneVideoFileToMemory(file: File): Promise<File> {
-  // Zero-copy slice creates an independent Blob/File handle instantaneously without freezing RAM
+  if (!file || typeof file.size !== 'number' || file.size <= 0) {
+    throw new Error(
+      'Selected media file is empty (0 bytes) or not downloaded to your device yet. Please pick a file stored on your device and try again.'
+    );
+  }
+
+  const resolvedMime = inferMediaMimeType(
+    file,
+    detectFeedMediaType(file) === 'image' ? 'image/jpeg' : 'video/mp4'
+  );
+  const safeName =
+    file.name || (resolvedMime.startsWith('image/') ? 'photo.jpg' : 'video.mp4');
+
+  // For files <= 25 MB, eagerly copy bytes into RAM so mobile content:// / iOS picker handles
+  // remain readable after <input type="file"> clears and failures surface immediately.
+  if (file.size <= 25 * 1024 * 1024 && typeof file.arrayBuffer === 'function') {
+    try {
+      const buffer = await file.arrayBuffer();
+      if (!buffer || buffer.byteLength <= 0) {
+        throw new Error('Could not read file bytes from device storage.');
+      }
+      return new File([buffer], safeName, {
+        type: resolvedMime,
+        lastModified: file.lastModified || Date.now(),
+      });
+    } catch (readErr: any) {
+      console.error('[WaveLink Media Read Error]', {
+        name: file.name,
+        type: file.type,
+        size: file.size,
+        error: readErr,
+      });
+      throw new Error(
+        'Could not read the selected file from your device storage. If it is in cloud storage (Google Photos / iCloud), download it first and try again.'
+      );
+    }
+  }
+
+  // Zero-copy slice for larger videos (> 25 MB) to avoid mobile RAM spikes
   try {
-    const sliced = file.slice(0, file.size, file.type || 'video/mp4');
-    return new File([sliced], file.name || 'video.mp4', {
-      type: file.type || 'video/mp4',
-      lastModified: file.lastModified || Date.now()
+    const sliced = file.slice(0, file.size, resolvedMime);
+    return new File([sliced], safeName, {
+      type: resolvedMime,
+      lastModified: file.lastModified || Date.now(),
     });
-  } catch {
+  } catch (sliceErr) {
+    console.error('[WaveLink Media Slice Error]', sliceErr);
     return file;
   }
 }
