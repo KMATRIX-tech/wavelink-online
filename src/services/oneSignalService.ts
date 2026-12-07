@@ -732,6 +732,7 @@ export async function sendOneSignalNotifyRequest(
         method: 'POST',
         headers,
         keepalive: true,
+        skipRetry: true,
         body: JSON.stringify(payload)
       });
 
@@ -742,13 +743,18 @@ export async function sendOneSignalNotifyRequest(
         data = rawText ? { rawBody: rawText } : {};
       }
 
-      if (TRANSIENT_WAKEUP_STATUS_CODES.has(resp.status) && attempt <= MAX_NOTIFY_RETRIES) {
+      const contentType = (resp.headers?.get?.('content-type') || '').toLowerCase();
+      const isCloudflareChallenge =
+        Boolean(resp.headers?.get?.('cf-mitigated')) ||
+        (contentType.includes('text/html') && /verify you are human|just a moment|cf-challenge/i.test(rawText));
+
+      if (!isCloudflareChallenge && TRANSIENT_WAKEUP_STATUS_CODES.has(resp.status) && attempt <= MAX_NOTIFY_RETRIES) {
         console.warn(
           `[WaveLink OneSignal] POST /api/notify returned HTTP ${resp.status} (attempt ${attempt}/${
             MAX_NOTIFY_RETRIES + 1
-          }). Retrying in ${NOTIFY_RETRY_DELAY_MS / 1000}s...`
+          }). Retrying in ${(NOTIFY_RETRY_DELAY_MS * attempt) / 1000}s...`
         );
-        await sleepMs(NOTIFY_RETRY_DELAY_MS);
+        await sleepMs(NOTIFY_RETRY_DELAY_MS * attempt);
         continue;
       }
       break;

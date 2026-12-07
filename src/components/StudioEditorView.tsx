@@ -37,6 +37,7 @@ import {
 } from '../services/postService';
 import { validateAndModerateText } from '../services/moderationService';
 import { cleanCaption } from '../utils/cleanCaption';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 import { SongSelectorModal } from './SongSelectorModal';
 import { useBottomSheetLock } from '../utils/sheetLock';
 import { OnlineSong, Post } from '../types';
@@ -812,7 +813,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
     setErrorMsg(null);
     try {
       const seed = (caption || textCardBody || '').trim();
-      const resp = await fetch('/api/ai/smart-caption', {
+      const resp = await apiFetch('/api/ai/smart-caption', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -821,7 +822,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
         }),
       });
       if (resp.ok) {
-        const data = await resp.json();
+        const data = await safeReadApiJson<{ caption?: string; text?: string }>(resp);
         const generated = String(data?.caption || data?.text || '').trim();
         if (generated) {
           if (mediaType === 'text' && !caption) {

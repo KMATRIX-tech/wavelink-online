@@ -195,15 +195,37 @@ export async function safeReadApiJson<T = Record<string, any>>(resp: Response): 
 export interface ApiFetchOptions extends RequestInit {
   accept?: string;
   skipRateLimit?: boolean;
+  skipRetry?: boolean;
+}
+
+const recentLoggedErrors = new Map<string, number>();
+
+export function shouldSendFailureLog(key: string): boolean {
+  const now = Date.now();
+  const prev = recentLoggedErrors.get(key) || 0;
+  if (now - prev < 30_000) return false;
+  recentLoggedErrors.set(key, now);
+  return true;
+}
+
+function isLikelyCloudflareChallengeHeader(resp: Response): boolean {
+  const cfMitigated = (resp.headers?.get?.('cf-mitigated') || '').toLowerCase();
+  if (cfMitigated.includes('challenge')) return true;
+  const contentType = (resp.headers?.get?.('content-type') || '').toLowerCase();
+  // Cloudflare challenge / Waiting Room pages return text/html with 403/429/503
+  if ((resp.status === 403 || resp.status === 429 || resp.status === 503) && contentType.includes('text/html')) {
+    return true;
+  }
+  return false;
 }
 
 /**
  * Standard `fetch()` wrapper for WaveLink / Render backend APIs.
  * Automatically attaches standard browser headers, `credentials: 'include'`,
- * and rate-limiting / exponential backoff on transient errors.
+ * and rate-limiting / exponential backoff on genuine transient errors (never retrying Cloudflare challenges).
  */
 export async function apiFetch(input: string, init: ApiFetchOptions = {}): Promise<Response> {
-  const { accept, headers: rawHeaders, credentials, skipRateLimit, ...rest } = init;
+  const { accept, headers: rawHeaders, credentials, skipRateLimit, skipRetry, ...rest } = init;
 
   if (!skipRateLimit && !checkAndRecordApiRateLimit()) {
     // If rate-limited, return a synthetic 429 response rather than spamming Render/Cloudflare
@@ -218,7 +240,7 @@ export async function apiFetch(input: string, init: ApiFetchOptions = {}): Promi
     credentials || (isWaveLinkBackendUrl(input) ? 'include' : 'same-origin');
 
   let attempt = 0;
-  const maxRetries = 2;
+  const maxRetries = skipRetry ? 0 : 2;
   let lastResp: Response | null = null;
 
   while (attempt <= maxRetries) {
@@ -231,7 +253,12 @@ export async function apiFetch(input: string, init: ApiFetchOptions = {}): Promi
       });
       lastResp = resp;
 
-      // If transient server error (502, 503, 504) or Cloudflare challenge, retry with exponential backoff
+      // Never retry Cloudflare challenge pages (503/403/429 HTML or cf-mitigated)
+      if (isLikelyCloudflareChallengeHeader(resp)) {
+        return resp;
+      }
+
+      // Retry only genuine transient Render wake-up errors (502, 504, or non-HTML 503) with exponential backoff
       if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && attempt <= maxRetries) {
         const backoffMs = Math.min(1000 * Math.pow(2, attempt - 1), 6000);
         await new Promise((r) => setTimeout(r, backoffMs));

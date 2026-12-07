@@ -18,6 +18,7 @@ import {
   performCacheBustedReload,
   unregisterStaleServiceWorkersAndResetToRoot
 } from '../utils/lazyWithRetry';
+import { apiFetch, shouldSendFailureLog } from '../utils/apiClient';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -139,23 +140,27 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       console.error('[WaveLink ErrorBoundary] Component stack:\n' + errorInfo.componentStack);
     }
 
-    // Non-blocking report to server logging endpoint if available
+    // Non-blocking, deduplicated report to server logging endpoint
     try {
-      fetch('/api/auth/log-failure', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          reason: `ErrorBoundary (${pageContext}): ${error?.name || 'Error'}: ${
-            error?.message || 'Unknown'
-          }\nStack: ${error?.stack?.slice(0, 700) || ''}\nComponentStack: ${
-            errorInfo?.componentStack?.slice(0, 500) || ''
-          }`,
-          url: typeof window !== 'undefined' ? window.location.href : '',
-          timestamp: new Date().toISOString()
-        })
-      }).catch(() => {
-        // Non-blocking
-      });
+      const logKey = `${pageContext}:${error?.name || 'Error'}:${error?.message || ''}`;
+      if (shouldSendFailureLog(logKey)) {
+        apiFetch('/api/auth/log-failure', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          skipRetry: true,
+          body: JSON.stringify({
+            reason: `ErrorBoundary (${pageContext}): ${error?.name || 'Error'}: ${
+              error?.message || 'Unknown'
+            }\nStack: ${error?.stack?.slice(0, 700) || ''}\nComponentStack: ${
+              errorInfo?.componentStack?.slice(0, 500) || ''
+            }`,
+            url: typeof window !== 'undefined' ? window.location.href : '',
+            timestamp: new Date().toISOString()
+          })
+        }).catch(() => {
+          // Non-blocking
+        });
+      }
     } catch {
       // Non-blocking
     }

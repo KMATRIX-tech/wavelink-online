@@ -1663,7 +1663,14 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     }
   }, [isAdmin]);
 
-  // Real-time listener for incoming call signals via WebSocket (instant low-latency supplement)
+  const callWsUserProfileRef = useRef(userProfile);
+  callWsUserProfileRef.current = userProfile;
+  const callWsDisplayNameRef = useRef(currentUser?.displayName);
+  callWsDisplayNameRef.current = currentUser?.displayName;
+  const callWsStopRingtoneRef = useRef(stopIncomingRingtone);
+  callWsStopRingtoneRef.current = stopIncomingRingtone;
+
+  // Real-time listener for incoming call signals via WebSocket (stable per uid; uses refs to avoid reconnect bursts)
   useEffect(() => {
     if (!currentUser?.uid) return;
     let isCleanedUp = false;
@@ -1685,7 +1692,10 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
               type: 'chat:join',
               channelId: `user_${currentUser.uid}`,
               userId: currentUser.uid,
-              name: userProfile?.displayName || currentUser.displayName || 'Waver'
+              name:
+                callWsUserProfileRef.current?.displayName ||
+                callWsDisplayNameRef.current ||
+                'Waver'
             })
           );
         };
@@ -1694,20 +1704,21 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           if (isCleanedUp) return;
           try {
             const data = JSON.parse(event.data);
+            const latestProfile = callWsUserProfileRef.current;
             if (data.type === 'call:signal' && data.targetUserId === currentUser.uid) {
               const callerId = data.fromUserId || data.senderId;
               if (data.signalType === 'offer' && callerId && !handledCallIdsRef.current.has(data.callId)) {
                 const cachedCaller = getCachedUserProfile(callerId);
-                const myBlocked = userProfile?.blockedUserIds || [];
+                const myBlocked = latestProfile?.blockedUserIds || [];
                 if (myBlocked.includes(callerId) || cachedCaller?.blockedUserIds?.includes(currentUser.uid)) {
                   return;
                 }
-                const allowCallsPref = userProfile?.privacySettings?.allowCalls || 'everyone';
+                const allowCallsPref = latestProfile?.privacySettings?.allowCalls || 'everyone';
                 if (allowCallsPref === 'none' && cachedCaller?.role !== 'admin') return;
                 if (
                   allowCallsPref === 'followers' &&
                   cachedCaller?.role !== 'admin' &&
-                  !(userProfile?.followingIds || []).includes(callerId)
+                  !(latestProfile?.followingIds || []).includes(callerId)
                 ) {
                   return;
                 }
@@ -1720,7 +1731,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                   offer: data.signalData || data.sdp || prev?.offer
                 }));
               } else if (data.signalType === 'end' || data.signalType === 'declined') {
-                stopIncomingRingtone();
+                callWsStopRingtoneRef.current();
                 setIncomingCall((prev) => (prev?.callId === data.callId ? null : prev));
               }
             }
@@ -1736,19 +1747,11 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     connectCallWs();
     return () => {
       isCleanedUp = true;
-      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+      if (activeWs && (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)) {
         activeWs.close();
       }
     };
-  }, [
-    currentUser?.uid,
-    stopIncomingRingtone,
-    userProfile?.displayName,
-    currentUser?.displayName,
-    userProfile?.blockedUserIds,
-    userProfile?.privacySettings?.allowCalls,
-    userProfile?.followingIds
-  ]);
+  }, [currentUser?.uid]);
 
   const handleOpenCall = (type: 'video' | 'voice', recipient?: CallRecipient) => {
     const callRate = checkActionRateLimit(currentUser?.uid || 'user', 'call');

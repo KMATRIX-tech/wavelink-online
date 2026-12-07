@@ -39,6 +39,7 @@ import { sendNotification } from '../services/notificationService';
 import { triggerOneSignalNotifyNonBlocking } from '../services/oneSignalService';
 import { cleanCaption } from '../utils/cleanCaption';
 import { Avatar } from './Avatar';
+import { apiFetch } from '../utils/apiClient';
 import { useBottomSheetLock } from '../utils/sheetLock';
 import {
   getPostShareUrl,
@@ -274,7 +275,7 @@ export const ShareSheet: React.FC<ShareSheetProps> = ({
       });
       getAuthHeaders()
         .then((headers) =>
-          fetch('/api/challenges/record-share', {
+          apiFetch('/api/challenges/record-share', {
             method: 'POST',
             headers,
             body: JSON.stringify({ postId: post.id })

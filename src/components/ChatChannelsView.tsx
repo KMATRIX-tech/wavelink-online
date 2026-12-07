@@ -20,6 +20,7 @@ import {
   getCachedUserProfile,
   resolveUserAvatarUrl
 } from '../firebase';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 import {
   collection,
   query,
@@ -2542,13 +2543,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     if (uidsNeedingServerLookup.length > 0) {
       getAuthHeaders()
         .then((headers) =>
-          fetch('/api/users/resolve-avatars', {
+          apiFetch('/api/users/resolve-avatars', {
             method: 'POST',
             headers,
             body: JSON.stringify({ uids: uidsNeedingServerLookup })
           })
         )
-        .then((r) => r.json())
+        .then((r) => safeReadApiJson<{ avatars?: Record<string, string> }>(r))
         .then((data) => {
           if (data?.avatars && typeof data.avatars === 'object') {
             Object.entries(data.avatars).forEach(([uId, url]) => {
@@ -4580,7 +4581,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         const activeLang: 'en' | 'sw' =
           localStorage.getItem('wavelink_language_pref') === 'sw' ? 'sw' : 'en';
         try {
-          const resp = await fetch('/api/support-bot/message', {
+          const resp = await apiFetch('/api/support-bot/message', {
             method: 'POST',
             headers,
             signal: controller.signal,
@@ -4595,7 +4596,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               }
             })
           });
-          botJson = await resp.json().catch(() => null);
+          botJson = await safeReadApiJson(resp);
         } catch {
           // Smart conversational fallback if offline or request timed out
           const lowerQ = botPromptText.toLowerCase().trim();

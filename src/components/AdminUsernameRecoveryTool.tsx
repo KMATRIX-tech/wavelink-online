@@ -23,6 +23,7 @@ import {
   isPlaceholderUsername,
   validateChosenUsername
 } from '../utils/usernameTransaction';
+import { cachedApiFetchJson } from '../utils/apiClient';
 import {
   ShieldCheck,
   Search,
@@ -268,12 +269,20 @@ export const AdminUsernameRecoveryTool: React.FC<AdminUsernameRecoveryToolProps>
       > = {};
       try {
         const headers = await getAuthHeaders();
-        const resp = await fetch('/api/admin/username-recovery/server-map', {
-          method: 'POST',
-          headers
-        });
-        if (resp.ok) {
-          const data = await resp.json();
+        const res = await cachedApiFetchJson<{
+          serverUsernameMap?: any[];
+          authUsers?: any[];
+        }>(
+          'admin_username_recovery_server_map',
+          '/api/admin/username-recovery/server-map',
+          {
+            method: 'POST',
+            headers,
+            ttlMs: 60_000
+          }
+        );
+        if (res.ok) {
+          const data = res.data;
           const entries = Array.isArray(data?.serverUsernameMap) ? data.serverUsernameMap : [];
           entries.forEach((entry: any) => {
             const h = isUsableRecoveredCandidate(entry?.username);

@@ -25,6 +25,7 @@ import {
 } from '../utils/helpCenterData';
 import { redactEmailIfSupportHelper, sanitizeUserFacingError } from '../utils/safetyFilters';
 import { triggerOneSignalNotifyNonBlocking } from '../services/oneSignalService';
+import { apiFetch, cachedApiFetchJson, invalidateApiCache, safeReadApiJson } from '../utils/apiClient';
 import {
   HelpCircle,
   Inbox,
@@ -200,18 +201,23 @@ export const SupportDeskView: React.FC = () => {
     return () => unsub();
   }, [currentUser, canManageTickets, selectedTicket?.id]);
 
-  const loadMyAppeals = useCallback(async () => {
+  const loadMyAppeals = useCallback(async (forceRefresh = false) => {
     if (!currentUser) return;
     setIsLoadingAppeals(true);
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/safety/appeals', {
-        method: 'GET',
-        headers
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && Array.isArray(data.appeals)) {
-        setMyAppeals(data.appeals);
+      const res = await cachedApiFetchJson<{ appeals?: ContentAppeal[] }>(
+        `safety_appeals:${currentUser.uid}`,
+        '/api/safety/appeals',
+        {
+          method: 'GET',
+          headers,
+          ttlMs: 30_000,
+          forceRefresh
+        }
+      );
+      if (res.ok && Array.isArray(res.data?.appeals)) {
+        setMyAppeals(res.data.appeals);
       }
     } catch {
       // ignore offline
@@ -253,7 +259,7 @@ export const SupportDeskView: React.FC = () => {
         text: m.text
       }));
 
-      const resp = await fetch('/api/support-bot/message', {
+      const resp = await apiFetch('/api/support-bot/message', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -264,7 +270,7 @@ export const SupportDeskView: React.FC = () => {
           recentMessages: historyPayload
         })
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson<Record<string, any>>(resp);
       if (typeof data?.quota?.remaining === 'number') {
         setBotQuotaRemaining(data.quota.remaining);
       }
@@ -302,7 +308,7 @@ export const SupportDeskView: React.FC = () => {
           createdAt: new Date().toISOString()
         };
         await setDoc(doc(db, 'supportTickets', ticketId), newTicket).catch(() => {});
-        fetch('/api/support/tickets/confirm', {
+        apiFetch('/api/support/tickets/confirm', {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -394,12 +400,12 @@ export const SupportDeskView: React.FC = () => {
     setIsUnlocking(true);
     setSelfServiceNotice(null);
     try {
-      const resp = await fetch('/api/auth/request-unlock-code', {
+      const resp = await apiFetch('/api/auth/request-unlock-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: unlockEmailInput.trim() })
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson<Record<string, any>>(resp);
       if (!resp.ok || !data.success) {
         throw new Error(data.error || 'Could not send unlock code.');
       }
@@ -429,7 +435,7 @@ export const SupportDeskView: React.FC = () => {
     setIsUnlocking(true);
     setSelfServiceNotice(null);
     try {
-      const resp = await fetch('/api/auth/verify-unlock-code', {
+      const resp = await apiFetch('/api/auth/verify-unlock-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -437,7 +443,7 @@ export const SupportDeskView: React.FC = () => {
           code: unlockCodeInput.trim()
         })
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson<Record<string, any>>(resp);
       if (!resp.ok || !data.success) {
         throw new Error(data.error || 'Invalid or expired unlock code.');
       }
@@ -467,12 +473,17 @@ export const SupportDeskView: React.FC = () => {
     setSelfServiceNotice(null);
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/support/my-payment-status', {
-        method: 'GET',
-        headers
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.success) {
+      const res = await cachedApiFetchJson<Record<string, any>>(
+        `support_payment_status:${currentUser.uid}`,
+        '/api/support/my-payment-status',
+        {
+          method: 'GET',
+          headers,
+          ttlMs: 30_000
+        }
+      );
+      const data = res.data || {};
+      if (!res.ok || !data.success) {
         throw new Error(data.error || 'Could not retrieve payment status.');
       }
       setPaymentStatusResult({
@@ -500,7 +511,7 @@ export const SupportDeskView: React.FC = () => {
     setSelfServiceNotice(null);
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/safety/appeal', {
+      const resp = await apiFetch('/api/safety/appeal', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -509,13 +520,14 @@ export const SupportDeskView: React.FC = () => {
           reason: appealReason.trim()
         })
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson<Record<string, any>>(resp);
       if (!resp.ok || !data.success) {
         throw new Error(data.error || 'Could not submit appeal.');
       }
       setAppealReason('');
       setAppealTargetId('');
-      await loadMyAppeals();
+      invalidateApiCache(`safety_appeals:${currentUser.uid}`);
+      await loadMyAppeals(true);
       setSelfServiceNotice({
         type: 'success',
         text:
@@ -567,7 +579,7 @@ export const SupportDeskView: React.FC = () => {
       // Trigger server-side automatic confirmation (email + push notification + reference receipt)
       try {
         const headers = await getAuthHeaders();
-        const confResp = await fetch('/api/support/tickets/confirm', {
+        const confResp = await apiFetch('/api/support/tickets/confirm', {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -576,7 +588,7 @@ export const SupportDeskView: React.FC = () => {
             topic: ticketTopic
           })
         });
-        const confData = await confResp.json().catch(() => ({}));
+        const confData = await safeReadApiJson<Record<string, any>>(confResp);
         setSubmissionConfirmation({
           reference: confData.confirmationReference || referenceCode,
           message:

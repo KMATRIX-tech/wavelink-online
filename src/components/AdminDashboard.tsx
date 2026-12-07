@@ -15,6 +15,7 @@ import {
   CLOUDINARY_IMAGE_UPLOAD_URL,
   isFirestoreQuotaError
 } from '../firebase';
+import { apiFetch, cachedApiFetchJson, invalidateApiCache, safeReadApiJson } from '../utils/apiClient';
 import { AdminPanelSkeleton, ErrorState } from './ui';
 import {
   fetchIceServersForCall,
@@ -205,12 +206,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
         await currentUser.getIdToken(true).catch(() => {});
       }
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/admin/verify', {
+      const resp = await apiFetch('/api/admin/verify', {
         method: 'POST',
         headers,
         body: JSON.stringify({ email: currentUser.email, isSubAdmin })
       });
-      const d = await resp.json().catch(() => ({}));
+      const d = await safeReadApiJson<Record<string, any>>(resp);
       if (d && d.authorized === true) {
         setServerAdminVerified(true);
         setFailedCheckReason(null);
@@ -740,11 +741,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     });
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/system-health/rate-limit-probe', {
+      const resp = await apiFetch('/api/system-health/rate-limit-probe', {
         method: 'POST',
         headers,
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson<Record<string, any>>(resp);
       if (!resp.ok || !data?.ok) {
         throw new Error(data?.error || `HTTP ${resp.status}`);
       }
@@ -835,8 +836,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     setAzampayTestResult(null);
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/azampay/token', { method: 'POST', headers });
-      const data = await res.json();
+      const res = await apiFetch('/api/azampay/token', { method: 'POST', headers });
+      const data = await safeReadApiJson<Record<string, any>>(res);
       if (data.success) {
         setAzampayTestResult(`Gateway Connected (${data.payee || 'WaveLink'} - ${data.environment || 'sandbox'})`);
       } else {
@@ -905,7 +906,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
 
     try {
       const idToken = currentUser ? await currentUser.getIdToken(true) : '';
-      await fetch('/api/admin/merge-duplicates', {
+      await apiFetch('/api/admin/merge-duplicates', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -990,14 +991,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     }
   };
 
-  // Fetch initial Support Bot config from server
+  // Fetch initial Support Bot config from server (cached 60s across tab switches)
   useEffect(() => {
     if (!isAdmin || !currentUser) return;
     getAuthHeaders()
-      .then((headers) => fetch('/api/support-bot/config', { headers }))
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d?.config) {
+      .then((headers) =>
+        cachedApiFetchJson<{ config?: Partial<SupportBotConfig> }>(
+          'admin_support_bot_config',
+          '/api/support-bot/config',
+          { method: 'GET', headers, ttlMs: 60_000 }
+        )
+      )
+      .then((res) => {
+        const d = res.data;
+        if (res.ok && d?.config) {
           setBotConfig((prev) => ({ ...prev, ...d.config }));
         }
       })
@@ -1710,7 +1717,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
 
     try {
       const headers = await getAuthHeaders();
-      await fetch('/api/support-bot/config', {
+      await apiFetch('/api/support-bot/config', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -1721,6 +1728,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
           maxMessageLength: updated.maxMessageLength
         })
       }).catch(() => {});
+      invalidateApiCache('admin_support_bot_config');
 
       await setDoc(doc(db, 'supportBotConfig', 'global'), cleanFirestoreData(updated), { merge: true });
       await recordAdminAuditLog({
@@ -1909,7 +1917,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     if (isSupportHelper) return;
     try {
       const headers = await getAuthHeaders();
-      await fetch('/api/safety/restore-content', {
+      await apiFetch('/api/safety/restore-content', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -1954,7 +1962,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     try {
       const nowIso = new Date().toISOString();
       const headers = await getAuthHeaders();
-      await fetch('/api/safety/appeal/review', {
+      await apiFetch('/api/safety/appeal/review', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -2019,11 +2027,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       setStatusBanner(updatedBanner);
 
       const headers = await getAuthHeaders();
-      await fetch('/api/system/status-banner', {
+      await apiFetch('/api/system/status-banner', {
         method: 'POST',
         headers,
         body: JSON.stringify(updatedBanner),
       }).catch(() => {});
+      invalidateApiCache('system_status_banner');
 
       await setDoc(doc(db, 'system_config', 'status_banner'), cleanFirestoreData(updatedBanner), {
         merge: true,

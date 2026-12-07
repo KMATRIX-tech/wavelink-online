@@ -5,6 +5,7 @@ import { ContentAppeal } from '../types';
 import { sanitizeUserFacingError } from '../utils/safetyFilters';
 import { getUserRestrictionStatus } from '../utils/contentModeration';
 import { ShieldAlert, LogOut, Mail, HelpCircle, Scale, CheckCircle2, Send, Clock } from 'lucide-react';
+import { apiFetch, cachedApiFetchJson, invalidateApiCache, safeReadApiJson } from '../utils/apiClient';
 
 interface BannedViewProps {
   onOpenSupport: () => void;
@@ -23,17 +24,22 @@ export const BannedView: React.FC<BannedViewProps> = ({ onOpenSupport }) => {
   const restriction = getUserRestrictionStatus(userProfile);
   const isTempSuspension = !restriction.isPermanentlyBanned && restriction.isSuspended;
 
-  const loadAppeals = useCallback(async () => {
+  const loadAppeals = useCallback(async (forceRefresh = false) => {
     if (!currentUser) return;
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/safety/appeals', {
-        method: 'GET',
-        headers
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && Array.isArray(data.appeals)) {
-        setAppeals(data.appeals);
+      const res = await cachedApiFetchJson<{ appeals?: ContentAppeal[] }>(
+        `safety_appeals:${currentUser.uid}`,
+        '/api/safety/appeals',
+        {
+          method: 'GET',
+          headers,
+          ttlMs: 30_000,
+          forceRefresh
+        }
+      );
+      if (res.ok && Array.isArray(res.data?.appeals)) {
+        setAppeals(res.data.appeals);
       }
     } catch {
       // ignore offline
@@ -51,7 +57,7 @@ export const BannedView: React.FC<BannedViewProps> = ({ onOpenSupport }) => {
     setAppealFeedback(null);
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/safety/appeal', {
+      const resp = await apiFetch('/api/safety/appeal', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -61,12 +67,13 @@ export const BannedView: React.FC<BannedViewProps> = ({ onOpenSupport }) => {
           reason: appealReason.trim()
         })
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson<{ success?: boolean; error?: string; message?: string }>(resp);
       if (!resp.ok || !data.success) {
         throw new Error(data.error || 'Could not submit appeal right now.');
       }
       setAppealReason('');
-      await loadAppeals();
+      invalidateApiCache(`safety_appeals:${currentUser.uid}`);
+      await loadAppeals(true);
       setAppealFeedback({
         type: 'success',
         text:

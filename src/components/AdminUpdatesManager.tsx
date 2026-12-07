@@ -16,6 +16,7 @@ import {
   getAuthHeaders,
 } from '../firebase';
 import { useAuth } from '../context/AuthContext';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 
 function sanitizeUserText(raw: string, maxLen: number): string {
   return String(raw || '')
@@ -332,7 +333,7 @@ export const AdminUpdatesManager: React.FC = () => {
 
     try {
       const headers = await getAuthHeaders();
-      const resp = await fetch('/api/admin-updates/rewrite', {
+      const resp = await apiFetch('/api/admin-updates/rewrite', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -340,7 +341,7 @@ export const AdminUpdatesManager: React.FC = () => {
           type: selectedType,
         }),
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await safeReadApiJson<Record<string, any>>(resp);
 
       if (!resp.ok || !data?.success) {
         setAiError(
@@ -652,7 +653,7 @@ export const AdminUpdatesManager: React.FC = () => {
       // 2. Sync with server role endpoint so custom claims / server session reflect sub-admin status
       try {
         const headers = await getAuthHeaders();
-        await fetch('/api/admin/role', {
+        await apiFetch('/api/admin/role', {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -696,7 +697,7 @@ export const AdminUpdatesManager: React.FC = () => {
       // 2. Revoke sub-admin on server endpoint
       try {
         const headers = await getAuthHeaders();
-        await fetch('/api/admin/role', {
+        await apiFetch('/api/admin/role', {
           method: 'POST',
           headers,
           body: JSON.stringify({
