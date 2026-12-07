@@ -439,15 +439,28 @@ export const ReelSlideMedia: React.FC<ReelSlideMediaProps> = ({
         <SensitiveMediaGate
           mediaSafety={post.mediaSafety}
           userProfile={userProfile}
-          className="w-full h-full"
+          className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden"
         >
+          {/* Blurred, darkened thumbnail backdrop behind contained video */}
+          {optimizedPoster && (
+            <div aria-hidden="true" className="absolute inset-0 z-[0] overflow-hidden pointer-events-none">
+              <img
+                src={optimizedPoster}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover scale-110 blur-2xl opacity-70 brightness-50"
+              />
+              <div className="absolute inset-0 bg-black/40" />
+            </div>
+          )}
+
           {/* Thumbnail / Poster First */}
           {optimizedPoster && (
             <img
               src={optimizedPoster}
               alt={post.authorName || 'Wave video thumbnail'}
               referrerPolicy="no-referrer"
-              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
+              className={`absolute inset-0 z-[1] w-full h-full object-contain transition-opacity duration-300 ${
                 isVideoReady && !isBuffering ? 'opacity-0 pointer-events-none' : 'opacity-100'
               }`}
             />
@@ -457,7 +470,7 @@ export const ReelSlideMedia: React.FC<ReelSlideMediaProps> = ({
           {(!isVideoReady || isBuffering) && (
             <div
               aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-b from-slate-900/40 via-slate-800/25 to-slate-950/70 animate-pulse pointer-events-none"
+              className="absolute inset-0 z-[2] bg-gradient-to-b from-slate-900/40 via-slate-800/25 to-slate-950/70 animate-pulse pointer-events-none"
             />
           )}
 
@@ -502,7 +515,7 @@ export const ReelSlideMedia: React.FC<ReelSlideMediaProps> = ({
                   setProgressPercent(100);
                 }
               }}
-              className="w-full h-full object-cover"
+              className="relative z-[1] w-full h-full object-contain"
             />
           )}
 

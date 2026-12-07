@@ -770,9 +770,8 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   const showTapToPlayDataSaver =
     isActive && shouldBlockAutoplay && !userInitiatedPlay && isPaused && !hasVideoError;
 
-  // Use object-cover ONLY when ratio is within ~10% of 9:16; NEVER crop landscape, square, 4:5, or unknown!
-  const isVertical9By16 = isNearVertical9By16(vidDimensions.width, vidDimensions.height);
-  const mediaObjectFitClass = isVertical9By16 ? 'object-cover' : 'object-contain';
+  // Use object-contain for all videos so the full video frame is displayed correctly without cropping edges
+  const mediaObjectFitClass = 'object-contain';
 
   return (
     <div
@@ -832,8 +831,8 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               : 'md:border md:border-white/15 md:shadow-[0_0_52px_rgba(0,0,0,0.65)]'
           }`}
         >
-          {/* Blurred darkened thumbnail behind non-9:16 contained videos (never a second <video>) */}
-          {posterUrl && !isVertical9By16 && !isLiteMode && (
+          {/* Blurred darkened thumbnail behind contained videos */}
+          {posterUrl && !isLiteMode && (
             <div
               aria-hidden="true"
               className="absolute inset-0 z-[1] overflow-hidden pointer-events-none"
