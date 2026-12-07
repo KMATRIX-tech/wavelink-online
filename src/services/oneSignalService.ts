@@ -78,6 +78,7 @@ declare global {
 }
 
 const SEND_LOG_STORAGE_KEY = 'wavelink_onesignal_send_log_v1';
+const MANUAL_OPT_OUT_STORAGE_KEY = 'wavelink_onesignal_manual_opt_out_v1';
 const MAX_SEND_LOG_ENTRIES = 5;
 const SEND_LOG_EVENT = 'wavelink:onesignal-send-log-updated';
 const STATE_CHANGE_EVENT = 'wavelink:onesignal-state-changed';
@@ -90,6 +91,29 @@ let sdkErrorState: string | null = null;
 let linkedUidState: string | null = null;
 let pendingLoginUid: string | null = null;
 let listenersAttached = false;
+let handshakePromise: Promise<void> | null = null;
+
+function isManuallyOptedOut(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(MANUAL_OPT_OUT_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function setManualOptOut(optedOut: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (optedOut) {
+      localStorage.setItem(MANUAL_OPT_OUT_STORAGE_KEY, 'true');
+    } else {
+      localStorage.removeItem(MANUAL_OPT_OUT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -264,12 +288,97 @@ function attachOneSignalListeners(os: OneSignalV16Instance) {
   });
 
   // 3. Keep Notification Doctor reactive when permission or subscription changes
-  os.Notifications?.addEventListener?.('permissionChange', () => {
+  os.Notifications?.addEventListener?.('permissionChange', (granted: any) => {
     emitStateChange();
+    if ((granted === true || getBrowserPermission() === 'granted') && !isManuallyOptedOut()) {
+      void runSubscriptionAndLoginHandshake(os, pendingLoginUid);
+    }
   });
   os.User?.PushSubscription?.addEventListener?.('change', () => {
     emitStateChange();
   });
+}
+
+async function waitForPushSubscriptionHydration(os: OneSignalV16Instance): Promise<void> {
+  let subId = os.User?.PushSubscription?.id || null;
+  let optedIn = Boolean(os.User?.PushSubscription?.optedIn);
+  for (let i = 0; i < 6 && (!subId || !optedIn); i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    subId = os.User?.PushSubscription?.id || null;
+    optedIn = Boolean(os.User?.PushSubscription?.optedIn);
+    if (subId && optedIn) break;
+  }
+}
+
+/**
+ * Completes the OneSignal v16 post-init handshake when browser permission is already granted:
+ * 1) Explicitly calls OneSignal.User.PushSubscription.optIn() if not subscribed yet
+ * 2) Explicitly calls OneSignal.login(uid) so external_id is linked on OneSignal's servers
+ */
+async function runSubscriptionAndLoginHandshake(
+  os: OneSignalV16Instance,
+  uid?: string | null,
+  options?: { forceOptIn?: boolean }
+): Promise<void> {
+  if (handshakePromise) {
+    await handshakePromise;
+    // If a uid arrived while an earlier handshake ran without uid, link it now
+    if (!uid || (os.User?.externalId === uid && linkedUidState === uid)) {
+      return;
+    }
+  }
+
+  const exec = (async () => {
+    const forceOptIn = Boolean(options?.forceOptIn);
+    if (forceOptIn) {
+      setManualOptOut(false);
+    }
+
+    const perm = getBrowserPermission();
+    const shouldOptIn = perm === 'granted' && (forceOptIn || !isManuallyOptedOut());
+
+    if (shouldOptIn && os.User?.PushSubscription?.optIn) {
+      const alreadySubscribed = Boolean(
+        os.User.PushSubscription.optedIn && os.User.PushSubscription.id
+      );
+      if (forceOptIn || !alreadySubscribed) {
+        try {
+          await withTimeout(
+            os.User.PushSubscription.optIn(),
+            8000,
+            'OneSignal PushSubscription.optIn() timed out.'
+          );
+          await waitForPushSubscriptionHydration(os);
+        } catch (optInErr: any) {
+          console.warn('[WaveLink OneSignal] Post-init optIn() notice:', optInErr?.message || optInErr);
+        }
+        emitStateChange();
+      }
+    }
+
+    const targetUid = (uid || pendingLoginUid || '').trim();
+    if (targetUid) {
+      try {
+        if (os.User?.externalId !== targetUid || linkedUidState !== targetUid) {
+          await withTimeout(
+            os.login(targetUid),
+            6000,
+            'OneSignal.login() timed out.'
+          );
+        }
+        linkedUidState = targetUid;
+      } catch (loginErr: any) {
+        console.warn('[WaveLink OneSignal] login(uid) failed:', loginErr?.message || loginErr);
+      }
+      emitStateChange();
+    }
+  })();
+
+  handshakePromise = exec.finally(() => {
+    handshakePromise = null;
+  });
+
+  await handshakePromise;
 }
 
 function ensureOneSignalScriptTag(): Promise<boolean> {
@@ -401,18 +510,16 @@ export function initOneSignal(): Promise<boolean> {
 
         attachOneSignalListeners(OneSignal);
         window.clearTimeout(timeoutId);
+        // Explicitly complete subscription opt-in (if permission is granted) and link user ID
+        await runSubscriptionAndLoginHandshake(OneSignal, pendingLoginUid);
         finish(true);
-
-        if (pendingLoginUid) {
-          const uidToLink = pendingLoginUid;
-          loginOneSignalUser(uidToLink).catch(() => {});
-        }
       } catch (err: any) {
         window.clearTimeout(timeoutId);
         const msg = err?.message || String(err) || 'OneSignal initialization failed.';
-        // If OneSignal reports already initialized, treat as ready
+        // If OneSignal reports already initialized, treat as ready and still run handshake
         if (/already\s+initialized/i.test(msg)) {
           attachOneSignalListeners(OneSignal);
+          await runSubscriptionAndLoginHandshake(OneSignal, pendingLoginUid).catch(() => {});
           finish(true);
           return;
         }
@@ -426,7 +533,8 @@ export function initOneSignal(): Promise<boolean> {
 }
 
 /**
- * Links the signed-in Firebase UID to OneSignal as external_id (OneSignal.login(uid)).
+ * Links the signed-in Firebase UID to OneSignal as external_id (OneSignal.login(uid))
+ * and ensures PushSubscription.optIn() is triggered if browser permissions are already granted.
  * Zero Firestore reads.
  */
 export async function loginOneSignalUser(uid: string): Promise<boolean> {
@@ -434,22 +542,8 @@ export async function loginOneSignalUser(uid: string): Promise<boolean> {
   pendingLoginUid = uid;
   const ready = await initOneSignal();
   if (!ready || !oneSignalInstance) return false;
-  try {
-    if (oneSignalInstance.User?.externalId !== uid || linkedUidState !== uid) {
-      await withTimeout(
-        oneSignalInstance.login(uid),
-        6000,
-        'OneSignal.login timed out.'
-      );
-    }
-    linkedUidState = uid;
-    emitStateChange();
-    return true;
-  } catch (err: any) {
-    console.warn('[WaveLink OneSignal] login(uid) failed:', err?.message || err);
-    emitStateChange();
-    return false;
-  }
+  await runSubscriptionAndLoginHandshake(oneSignalInstance, uid);
+  return linkedUidState === uid || oneSignalInstance.User?.externalId === uid;
 }
 
 /**
@@ -560,32 +654,14 @@ export async function requestOneSignalPushPermission(uid?: string): Promise<{
       };
     }
 
-    // Ensure subscription is opted in (bounded timeout so UI button never hangs)
-    if (oneSignalInstance.User?.PushSubscription?.optIn) {
-      try {
-        await withTimeout(
-          oneSignalInstance.User.PushSubscription.optIn(),
-          8000,
-          'OneSignal push subscription timed out.'
-        );
-      } catch (optInErr: any) {
-        console.warn('[WaveLink OneSignal] optIn notice:', optInErr?.message || optInErr);
-      }
-    }
-
-    // Link current user UID so server can reach this device by external_id
+    // Clear manual opt-out and run explicit PushSubscription.optIn() + OneSignal.login(uid) handshake
+    setManualOptOut(false);
     if (uid) {
-      await loginOneSignalUser(uid).catch(() => false);
+      pendingLoginUid = uid;
     }
+    await runSubscriptionAndLoginHandshake(oneSignalInstance, uid, { forceOptIn: true });
 
-    // Give OneSignal a brief moment to populate PushSubscription.id (up to 1.5s)
     let subId = oneSignalInstance.User?.PushSubscription?.id || null;
-    for (let i = 0; i < 5 && !subId; i++) {
-      await new Promise((r) => setTimeout(r, 300));
-      subId = oneSignalInstance.User?.PushSubscription?.id || null;
-      if (oneSignalInstance.User?.PushSubscription?.optedIn && subId) break;
-    }
-
     const optedIn = Boolean(oneSignalInstance.User?.PushSubscription?.optedIn);
     const subscribed = optedIn || Boolean(subId);
     emitStateChange();
@@ -623,7 +699,11 @@ export async function requestOneSignalPushPermission(uid?: string): Promise<{
  * Opts this device out of OneSignal push notifications without signing out.
  */
 export async function optOutOneSignalPush(): Promise<void> {
-  if (!oneSignalInstance || !sdkReadyState) return;
+  setManualOptOut(true);
+  if (!oneSignalInstance || !sdkReadyState) {
+    emitStateChange();
+    return;
+  }
   try {
     if (oneSignalInstance.User?.PushSubscription?.optOut) {
       await withTimeout(
