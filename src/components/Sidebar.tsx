@@ -125,7 +125,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'studio', label: t('nav.create'), icon: <Wand2 size={18} />, badge: 'Create' },
         { id: 'announcements', label: t('nav.announcements'), icon: <CalendarDays size={18} />, badge: 'Events' },
         { id: 'chat', label: t('nav.chat'), icon: <MessageSquare size={18} /> },
-        { id: 'monetization', label: t('nav.monetization'), icon: <Coins size={18} />, badge: currency },
+        ...(isAdmin || isStaff
+          ? [{ id: 'monetization' as ActiveTab, label: t('nav.monetization'), icon: <Coins size={18} />, badge: currency }]
+          : []),
         { id: 'directory', label: t('nav.members'), icon: <Users size={18} /> },
         { id: 'analytics', label: t('nav.analytics'), icon: <BarChart3 size={18} />, badge: 'Private' },
         // Restrict Admin / Moderator / Support Desk to authorized staff (or owner session needing re-verification)
@@ -474,37 +476,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* WaveLink Pro Shortcut / Upgrade Button (Hidden in Simple Mode) */}
+      {/* WaveLink Pro Shortcut / Upgrade Button (Staff/Admin only; decluttered for standard users) */}
       {!isSimpleMode && (
         <div className={collapsedMode ? 'px-2 mb-2' : 'px-3 mb-2'}>
-          {collapsedMode ? (
-            <div className="relative group/nav flex justify-center">
-              <button
-                onClick={() => handleSelectTab('monetization')}
-                title={isProUser ? 'WaveLink Pro Active (VIP)' : 'Upgrade to WaveLink Pro'}
-                aria-label={isProUser ? 'WaveLink Pro Active (VIP)' : 'Upgrade to WaveLink Pro'}
-                style={{
-                  background:
-                    'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
-                }}
-                className="w-11 h-11 rounded-2xl hover:opacity-95 text-white shadow-sm active:scale-95 transition flex items-center justify-center cursor-pointer"
-              >
-                <Crown size={18} className="text-amber-200" />
-              </button>
-              <div className="pointer-events-none opacity-0 group-hover/nav:opacity-100 transition-opacity duration-150 fixed left-[76px] z-50 px-2.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold whitespace-nowrap shadow-lg translate-y-2">
-                {isProUser ? 'WaveLink Pro Active (VIP)' : `WaveLink Pro • ${formatPrice(18000)}`}
+          {(isAdmin || isStaff) && (
+            collapsedMode ? (
+              <div className="relative group/nav flex justify-center">
+                <button
+                  onClick={() => handleSelectTab('monetization')}
+                  title={isProUser ? 'WaveLink Pro Active (VIP)' : 'Upgrade to WaveLink Pro'}
+                  aria-label={isProUser ? 'WaveLink Pro Active (VIP)' : 'Upgrade to WaveLink Pro'}
+                  style={{
+                    background:
+                      'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
+                  }}
+                  className="w-11 h-11 rounded-2xl hover:opacity-95 text-white shadow-sm active:scale-95 transition flex items-center justify-center cursor-pointer"
+                >
+                  <Crown size={18} className="text-amber-200" />
+                </button>
+                <div className="pointer-events-none opacity-0 group-hover/nav:opacity-100 transition-opacity duration-150 fixed left-[76px] z-50 px-2.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold whitespace-nowrap shadow-lg translate-y-2">
+                  {isProUser ? 'WaveLink Pro Active (VIP)' : `WaveLink Pro • ${formatPrice(18000)}`}
+                </div>
               </div>
-            </div>
-          ) : (
-            <>
-              {!isProUser ? (
+            ) : (
+              !isProUser ? (
                 <button
                   onClick={() => handleSelectTab('monetization')}
                   style={{
                     background:
                       'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
                   }}
-                  className="w-full p-3 rounded-2xl hover:opacity-95 text-white shadow-sm active:scale-95 transition flex items-center justify-between gap-2 group cursor-pointer"
+                  className="w-full p-3 rounded-2xl hover:opacity-95 text-white shadow-sm active:scale-95 transition flex items-center justify-between gap-2 group cursor-pointer mb-2"
                 >
                   <div className="flex items-center gap-2 text-left min-w-0">
                     <div className="p-1.5 rounded-xl bg-white/20">
@@ -518,21 +520,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Sparkles size={14} className="text-amber-200 shrink-0 group-hover:rotate-12 transition-transform" />
                 </button>
               ) : (
-                <div className="p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between text-xs">
+                <div className="p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between text-xs mb-2">
                   <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
                     <Crown size={13} className="text-amber-500" />
                     <span>WaveLink Pro Active</span>
                   </span>
                   <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold bg-emerald-500/15 px-2 py-0.5 rounded-full">VIP</span>
                 </div>
-              )}
-
-              {/* PWA Install Button */}
-              <div className="pt-2">
-                <PWAInstallButton variant="full" />
-              </div>
-            </>
+              )
+            )
           )}
+
+          {/* PWA Install Button */}
+          {!collapsedMode && <PWAInstallButton variant="full" />}
         </div>
       )}
 

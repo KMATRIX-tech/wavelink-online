@@ -1485,15 +1485,17 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
 
   .wavelink-call-controls-bar {
     position: absolute;
-    bottom: calc(max(0.625rem, env(safe-area-inset-bottom, 0px)) + 0.375rem);
+    bottom: calc(max(0.875rem, env(safe-area-inset-bottom, 0px)) + 0.5rem);
     left: 50%;
     transform: translate3d(-50%, 0, 0);
-    z-index: 34;
+    z-index: 45;
+    pointer-events: auto;
+    touch-action: manipulation;
     width: min(calc(100vw - 1rem), 25rem);
     max-width: calc(100vw - max(1rem, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)));
     padding: 0.5rem 0.625rem;
     border-radius: 1.75rem;
-    background: rgba(10, 15, 28, 0.8);
+    background: rgba(10, 15, 28, 0.84);
     backdrop-filter: blur(20px) saturate(150%);
     -webkit-backdrop-filter: blur(20px) saturate(150%);
     border: 1px solid rgba(255, 255, 255, 0.16);
@@ -1520,6 +1522,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     align-items: center;
     justify-content: center;
     gap: 0.25rem;
+    pointer-events: auto;
   }
 
   .wavelink-call-ctrl-label {
@@ -1546,6 +1549,8 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    pointer-events: auto;
+    touch-action: manipulation;
     transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
     cursor: pointer;
   }
@@ -1863,11 +1868,13 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));
     left: 50%;
     transform: translate3d(-50%, 0, 0);
-    z-index: 34;
+    z-index: 45;
+    pointer-events: auto;
+    touch-action: manipulation;
     width: min(calc(100vw - 3rem), 26rem);
     padding: 0.625rem 0.875rem;
     border-radius: 1.75rem;
-    background: rgba(10, 15, 28, 0.82);
+    background: rgba(10, 15, 28, 0.84);
     backdrop-filter: blur(20px);
     border: 1px solid rgba(255, 255, 255, 0.16);
     display: flex;

@@ -1748,10 +1748,14 @@ export async function compressVideoBeforeUpload(
   const qualityLabel = use720pSaver ? '720p' : '1080p';
   const hasWebCodecs = await checkWebCodecsH264Support(targetWidth, targetHeight);
 
+  const isMobileBrowser =
+    typeof navigator !== 'undefined' &&
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   const needsTrimming = rawStart > 0.25 || effectiveEnd < meta.durationSeconds - 0.35;
   const maxDirectPassthroughBytes = use720pSaver ? 12 * 1024 * 1024 : 38 * 1024 * 1024;
+  // On mobile, skip slow in-memory Canvas re-encoding when untrimmed; upload original file in resilient 4 MB chunks
   const needsTranscodeCompression =
-    targetDims.needsDownscale || file.size > maxDirectPassthroughBytes;
+    !isMobileBrowser && (targetDims.needsDownscale || file.size > maxDirectPassthroughBytes);
 
   // 1. Optional ffmpeg.wasm fallback if loaded on window
   const globalFFmpeg = typeof window !== 'undefined' ? (window as any).FFmpeg : undefined;
@@ -2290,7 +2294,20 @@ export function startDirectVideoUploadToCloudinary(params: {
           scheduleAutoReconnect();
           return;
         }
-        const stallErr = new Error('UPLOAD_TIMEOUT: No upload progress for 30 seconds.');
+        if (!useCloudinaryFallback && chunkRetries < 3) {
+          chunkRetries += 1;
+          const retryDelay = 900 * Math.pow(2, chunkRetries - 1);
+          if (onProgress) {
+            onProgress(highestPct, `Connection slow — retrying chunk (${chunkRetries}/3)...`, highestLoadedBytes, file.size);
+          }
+          reconnectTimer = setTimeout(() => {
+            if (!isCancelledByUser && !isPausedByUser && startOrResumeTransfer) {
+              startOrResumeTransfer();
+            }
+          }, retryDelay);
+          return;
+        }
+        const stallErr = new Error('UPLOAD_TIMEOUT: No upload progress for 60 seconds.');
         const formatted = formatVideoUploadError(stallErr, {
           fileSize: file.size,
           maxAllowedSeconds,
@@ -2312,7 +2329,63 @@ export function startDirectVideoUploadToCloudinary(params: {
       window.addEventListener('offline', offlineListener);
     }
 
+    const CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB chunks stay well under Cloudflare/Render payload & timeout caps on mobile
+    const totalChunksCount = file.size > CHUNK_SIZE_BYTES ? Math.ceil(file.size / CHUNK_SIZE_BYTES) : 1;
+    let currentChunkIndex = 0;
+    let chunkRetries = 0;
     let useCloudinaryFallback = false;
+
+    const finalizeSuccessfulUploadResponse = async (parsed: any) => {
+      const rawVideoUrl = parsed?.secure_url || parsed?.url || parsed?.videoUrl || '';
+      const secureUrl: string = normalizeCloudflareHttpsUrl(rawVideoUrl);
+      const publicId: string = String(parsed.public_id || `cf_${postId}`);
+      const cloudDuration =
+        typeof parsed.duration === 'number' && parsed.duration > 0
+          ? Math.round(parsed.duration * 10) / 10
+          : roundedDuration;
+      const cloudWidth =
+        typeof parsed.width === 'number' && parsed.width > 0 ? parsed.width : width;
+      const cloudHeight =
+        typeof parsed.height === 'number' && parsed.height > 0 ? parsed.height : height;
+      const cloudBytes =
+        typeof parsed.bytes === 'number' && parsed.bytes > 0 ? parsed.bytes : file.size;
+
+      if (onProgress) {
+        onProgress(
+          100,
+          `Uploaded ${totalSizeLabel} via Cloudflare (100%) — saving post...`,
+          file.size,
+          file.size
+        );
+      }
+
+      let effectiveThumbData = thumbnailDataUrl;
+      if (!effectiveThumbData) {
+        try {
+          effectiveThumbData = await generateVideoThumbnail(file);
+        } catch {
+          effectiveThumbData = '';
+        }
+      }
+
+      const resolvedThumb = await uploadVideoThumbnailToStorage(
+        params.userId,
+        postId,
+        effectiveThumbData,
+        secureUrl
+      );
+
+      resolve({
+        videoUrl: secureUrl,
+        thumbnailUrl: resolvedThumb && resolvedThumb.startsWith('http') ? resolvedThumb : '',
+        storagePath: publicId,
+        durationSeconds: cloudDuration,
+        fileSize: cloudBytes,
+        width: cloudWidth,
+        height: cloudHeight,
+        hasVideoChunks: false
+      });
+    };
 
     startOrResumeTransfer = () => {
       if (isCancelledByUser || isPausedByUser) return;
@@ -2322,6 +2395,13 @@ export function startDirectVideoUploadToCloudinary(params: {
       }
 
       try {
+        const isChunkedCloudflare = !useCloudinaryFallback && totalChunksCount > 1;
+        const chunkStart = isChunkedCloudflare ? currentChunkIndex * CHUNK_SIZE_BYTES : 0;
+        const chunkEnd = isChunkedCloudflare
+          ? Math.min(file.size, chunkStart + CHUNK_SIZE_BYTES)
+          : file.size;
+        const payloadToSend = isChunkedCloudflare ? file.slice(chunkStart, chunkEnd) : file;
+
         xhr = new XMLHttpRequest();
         const targetUploadUrl = useCloudinaryFallback
           ? CLOUDINARY_VIDEO_UPLOAD_URL
@@ -2337,6 +2417,10 @@ export function startDirectVideoUploadToCloudinary(params: {
           xhr.setRequestHeader('X-Upload-Id', postId);
           xhr.setRequestHeader('X-Image-Width', String(width));
           xhr.setRequestHeader('X-Image-Height', String(height));
+          if (isChunkedCloudflare) {
+            xhr.setRequestHeader('X-Chunk-Index', String(currentChunkIndex));
+            xhr.setRequestHeader('X-Total-Chunks', String(totalChunksCount));
+          }
           if (typeof window !== 'undefined' && window.location?.origin) {
             xhr.setRequestHeader('X-Client-Origin', window.location.origin);
           }
@@ -2346,27 +2430,29 @@ export function startDirectVideoUploadToCloudinary(params: {
         }
 
         if (onStateChange) onStateChange('running');
-        resetStallTimer(30000);
+        resetStallTimer(60000);
 
         xhr.upload.onprogress = (event: ProgressEvent) => {
           if (isCancelledByUser || isPausedByUser || isWaitingForNetwork) return;
-          const total = event.lengthComputable && event.total > 0 ? event.total : file.size;
-          const loaded = Math.max(highestLoadedBytes, Math.max(0, event.loaded));
+          const totalForRequest = event.lengthComputable && event.total > 0 ? event.total : payloadToSend.size;
+          const loadedInChunk = Math.min(totalForRequest, Math.max(0, event.loaded));
+          const aggregateLoaded = Math.max(highestLoadedBytes, chunkStart + loadedInChunk);
 
           if (event.loaded > 0) {
-            highestLoadedBytes = loaded;
-            resetStallTimer(30000);
+            highestLoadedBytes = aggregateLoaded;
+            resetStallTimer(60000);
           }
 
-          if (total > 0 && onProgress) {
-            const rawPct = Math.round((loaded / total) * 100);
-            const displayPct = loaded === 0 ? 1 : Math.max(highestPct, Math.min(99, rawPct));
+          if (file.size > 0 && onProgress) {
+            const rawPct = Math.round((aggregateLoaded / file.size) * 100);
+            const displayPct = aggregateLoaded === 0 ? 1 : Math.max(highestPct, Math.min(99, rawPct));
             highestPct = displayPct;
+            const partSuffix = isChunkedCloudflare ? ` (part ${currentChunkIndex + 1}/${totalChunksCount})` : '';
             onProgress(
               displayPct,
-              `Uploading via Cloudflare ${displayPct}% • ${formatVideoFileSize(loaded)} / ${formatVideoFileSize(total)}`,
-              loaded,
-              total
+              `Uploading via Cloudflare ${displayPct}%${partSuffix} • ${formatVideoFileSize(aggregateLoaded)} / ${formatVideoFileSize(file.size)}`,
+              aggregateLoaded,
+              file.size
             );
           }
         };
@@ -2391,63 +2477,45 @@ export function startDirectVideoUploadToCloudinary(params: {
             parsed = null;
           }
 
+          if (isChunkedCloudflare && status >= 200 && status < 300 && parsed?.success) {
+            chunkRetries = 0;
+            if (currentChunkIndex + 1 < totalChunksCount && parsed?.complete === false) {
+              currentChunkIndex += 1;
+              highestLoadedBytes = Math.max(highestLoadedBytes, currentChunkIndex * CHUNK_SIZE_BYTES);
+              startOrResumeTransfer?.();
+              return;
+            }
+            const rawChunkFinalUrl = parsed?.secure_url || parsed?.url || parsed?.videoUrl || '';
+            if (typeof rawChunkFinalUrl === 'string' && rawChunkFinalUrl.trim()) {
+              cleanupNetworkListeners();
+              await finalizeSuccessfulUploadResponse(parsed);
+              return;
+            }
+          }
+
           const rawVideoUrl = parsed?.secure_url || parsed?.url || parsed?.videoUrl || '';
           if (status >= 200 && status < 300 && typeof rawVideoUrl === 'string' && rawVideoUrl.trim()) {
             cleanupNetworkListeners();
-            const secureUrl: string = normalizeCloudflareHttpsUrl(rawVideoUrl);
-            const publicId: string = String(parsed.public_id || `cf_${postId}`);
-            const cloudDuration =
-              typeof parsed.duration === 'number' && parsed.duration > 0
-                ? Math.round(parsed.duration * 10) / 10
-                : roundedDuration;
-            const cloudWidth =
-              typeof parsed.width === 'number' && parsed.width > 0 ? parsed.width : width;
-            const cloudHeight =
-              typeof parsed.height === 'number' && parsed.height > 0 ? parsed.height : height;
-            const cloudBytes =
-              typeof parsed.bytes === 'number' && parsed.bytes > 0 ? parsed.bytes : file.size;
-
-            if (onProgress) {
-              onProgress(
-                100,
-                `Uploaded ${totalSizeLabel} via Cloudflare (100%) — saving post...`,
-                file.size,
-                file.size
-              );
-            }
-
-            let effectiveThumbData = thumbnailDataUrl;
-            if (!effectiveThumbData) {
-              try {
-                effectiveThumbData = await generateVideoThumbnail(file);
-              } catch {
-                effectiveThumbData = '';
-              }
-            }
-
-            const resolvedThumb = await uploadVideoThumbnailToStorage(
-              params.userId,
-              postId,
-              effectiveThumbData,
-              secureUrl
-            );
-
-            resolve({
-              videoUrl: secureUrl,
-              thumbnailUrl: resolvedThumb && resolvedThumb.startsWith('http') ? resolvedThumb : '',
-              storagePath: publicId,
-              durationSeconds: cloudDuration,
-              fileSize: cloudBytes,
-              width: cloudWidth,
-              height: cloudHeight,
-              hasVideoChunks: false
-            });
+            await finalizeSuccessfulUploadResponse(parsed);
             return;
           }
 
-          // If primary Cloudflare upload failed once, try fallback before rejecting
+          // Retry transient chunk failure before switching to fallback
+          if (!useCloudinaryFallback && chunkRetries < 2 && (status === 0 || status >= 500 || status === 429)) {
+            chunkRetries += 1;
+            reconnectTimer = setTimeout(() => {
+              if (!isCancelledByUser && !isPausedByUser) {
+                startOrResumeTransfer?.();
+              }
+            }, 900 * chunkRetries);
+            return;
+          }
+
+          // If primary Cloudflare upload failed, try fallback before rejecting
           if (!useCloudinaryFallback) {
             useCloudinaryFallback = true;
+            currentChunkIndex = 0;
+            chunkRetries = 0;
             highestLoadedBytes = 0;
             highestPct = 1;
             startOrResumeTransfer?.();
@@ -2480,10 +2548,9 @@ export function startDirectVideoUploadToCloudinary(params: {
           }
           if (isPausedByUser) return;
 
-          // If the browser went offline or suffered a transient network drop (< 2 retries), wait & auto-resume
           if (
             (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-            networkDropRetries < 2
+            networkDropRetries < 3
           ) {
             networkDropRetries += 1;
             scheduleAutoReconnect();
@@ -2492,6 +2559,7 @@ export function startDirectVideoUploadToCloudinary(params: {
 
           if (!useCloudinaryFallback) {
             useCloudinaryFallback = true;
+            currentChunkIndex = 0;
             networkDropRetries = 0;
             startOrResumeTransfer?.();
             return;
@@ -2523,7 +2591,7 @@ export function startDirectVideoUploadToCloudinary(params: {
           formData.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
           xhr.send(formData);
         } else {
-          xhr.send(file);
+          xhr.send(payloadToSend);
         }
       } catch (initErr) {
         clearStallTimer();

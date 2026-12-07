@@ -6300,6 +6300,26 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     }
   });
 
+  const userCallSockets = new Map<string, Set<WebSocket>>();
+  const registerUserCallSocket = (uid: string, ws: WebSocket) => {
+    if (!uid) return;
+    let set = userCallSockets.get(uid);
+    if (!set) {
+      set = new Set();
+      userCallSockets.set(uid, set);
+    }
+    set.add(ws);
+  };
+  const unregisterUserCallSocket = (uid: string, ws: WebSocket) => {
+    if (!uid) return;
+    const set = userCallSockets.get(uid);
+    if (!set) return;
+    set.delete(ws);
+    if (set.size === 0) {
+      userCallSockets.delete(uid);
+    }
+  };
+
   chatWss.on('connection', async (clientWs: WebSocket, request) => {
     let verifiedWsUid = '';
     try {
@@ -6309,6 +6329,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         const verified = await verifyStrictFirebaseRawToken(tokenParam);
         if (verified.valid && verified.uid) {
           verifiedWsUid = verified.uid;
+          registerUserCallSocket(verifiedWsUid, clientWs);
         }
       }
     } catch {
@@ -6345,12 +6366,20 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           if (verified.valid && verified.uid) {
             verifiedWsUid = verified.uid;
             connectedUserId = verified.uid;
+            registerUserCallSocket(verifiedWsUid, clientWs);
           }
+        }
+        if (msg.type === 'ping') {
+          if (clientWs.readyState === WebSocket.OPEN) {
+            clientWs.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          }
+          return;
         }
         if (msg.type === 'chat:join') {
           const channelId = sanitizeServerString(msg.channelId, 160);
           if (verifiedWsUid) {
             connectedUserId = verifiedWsUid;
+            registerUserCallSocket(verifiedWsUid, clientWs);
           } else if (!verifiedWsUid) {
             return;
           }
@@ -6450,11 +6479,23 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
             timestamp: new Date().toISOString(),
           });
 
-          chatWss.clients.forEach((client) => {
-            if (client.readyState === WebSocket.OPEN && client !== clientWs) {
-              client.send(signalPayload);
-            }
-          });
+          const targetSockets = userCallSockets.get(targetUserId);
+          let delivered = 0;
+          if (targetSockets && targetSockets.size > 0) {
+            targetSockets.forEach((client) => {
+              if (client.readyState === WebSocket.OPEN && client !== clientWs) {
+                client.send(signalPayload);
+                delivered += 1;
+              }
+            });
+          }
+          if (delivered === 0) {
+            chatWss.clients.forEach((client) => {
+              if (client.readyState === WebSocket.OPEN && client !== clientWs) {
+                client.send(signalPayload);
+              }
+            });
+          }
         }
       } catch {
         // Ignore malformed frame
@@ -6462,6 +6503,9 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     });
 
     clientWs.on('close', () => {
+      if (verifiedWsUid) {
+        unregisterUserCallSocket(verifiedWsUid, clientWs);
+      }
       if (!connectedUserId) return;
       const nowIso = new Date().toISOString();
       joinedChannels.forEach((channelId) => {
@@ -7298,6 +7342,98 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           mimeType = contentTypeHeader.split(';')[0].trim();
         }
         fileBuffer = combined;
+
+        const rawChunkIdxHeader = req.headers['x-chunk-index'];
+        const rawTotalChunksHeader = req.headers['x-total-chunks'];
+        const binChunkIndex = rawChunkIdxHeader !== undefined ? Number(rawChunkIdxHeader) : NaN;
+        const binTotalChunks = rawTotalChunksHeader !== undefined ? Number(rawTotalChunksHeader) : NaN;
+
+        if (
+          Number.isInteger(binChunkIndex) &&
+          Number.isInteger(binTotalChunks) &&
+          binTotalChunks > 1 &&
+          binChunkIndex >= 0 &&
+          binChunkIndex < binTotalChunks
+        ) {
+          if (!fileBuffer || fileBuffer.length === 0) {
+            return res.status(400).json({
+              success: false,
+              error: { message: 'Uploaded media chunk is empty.' },
+            });
+          }
+
+          const safeChunkId = uploadId || `cf_chunk_${Date.now()}`;
+          const effectiveMime =
+            mimeType && mimeType !== 'application/octet-stream'
+              ? mimeType
+              : getMimeForExtension(getExtensionForMime('', rawFileName));
+          const ext = getExtensionForMime(effectiveMime, rawFileName);
+          const storedFileName = `${safeChunkId}.${ext}`;
+          const partPath = path.join(CLOUDFLARE_MEDIA_DIR, `${safeChunkId}.part`);
+          const targetPath = path.join(CLOUDFLARE_MEDIA_DIR, storedFileName);
+
+          if (binChunkIndex === 0) {
+            await fs.promises.writeFile(partPath, fileBuffer);
+          } else {
+            await fs.promises.appendFile(partPath, fileBuffer);
+          }
+
+          const isComplete = binChunkIndex + 1 >= binTotalChunks;
+          if (!isComplete) {
+            return res.json({
+              success: true,
+              provider: 'cloudflare',
+              complete: false,
+              chunkIndex: binChunkIndex,
+              totalChunks: binTotalChunks,
+              public_id: safeChunkId,
+            });
+          }
+
+          await fs.promises.rename(partPath, targetPath);
+          const stat = await fs.promises.stat(targetPath).catch(() => ({ size: fileBuffer!.length }));
+          const resolvedType: 'image' | 'video' | 'raw' =
+            effectiveMime.startsWith('video/') || resourceTypeHeader === 'video'
+              ? 'video'
+              : effectiveMime.startsWith('image/') || resourceTypeHeader === 'image'
+              ? 'image'
+              : 'raw';
+
+          cloudflareMediaMetaMap.set(storedFileName, {
+            mimeType: effectiveMime || getMimeForExtension(ext),
+            fileName: rawFileName || storedFileName,
+            bytes: stat.size,
+            width,
+            height,
+            resourceType: resolvedType,
+            createdAt: new Date().toISOString(),
+          });
+          saveCloudflareMediaMeta();
+
+          const publicOrigin = resolveCloudflarePublicOrigin(req);
+          const relativePath = `/api/cloudflare/media/${storedFileName}`;
+          const localEdgeUrl = `${publicOrigin}${relativePath}`;
+
+          return res.json({
+            success: true,
+            provider: 'cloudflare',
+            complete: true,
+            chunkIndex: binChunkIndex,
+            totalChunks: binTotalChunks,
+            public_id: safeChunkId,
+            relative_path: relativePath,
+            secure_url: localEdgeUrl,
+            url: localEdgeUrl,
+            videoUrl: localEdgeUrl,
+            thumbnail_url: localEdgeUrl,
+            resource_type: resolvedType,
+            mediaSafety: 'safe',
+            format: ext,
+            width: width || 720,
+            height: height || 1280,
+            bytes: stat.size,
+          });
+        }
       }
 
       if (!fileBuffer || fileBuffer.length === 0) {

@@ -56,7 +56,12 @@ import {
   type DocumentData
 } from 'firebase/firestore';
 import { Post, PostComment, Announcement, ReactionType, UserProfile } from '../types';
-import { savePostDocument, normalizePostDocument, ensureHttpsMediaUrl } from '../services/postService';
+import {
+  savePostDocument,
+  normalizePostDocument,
+  ensureHttpsMediaUrl,
+  mergeRecentlyCreatedPosts
+} from '../services/postService';
 import {
   enterPostIntoChallenge,
   formatCountdownParts,
@@ -1010,8 +1015,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
       feedSessionCache.posts.length > 0 &&
       Date.now() - feedSessionCache.postsFetchedAt < FEED_SESSION_CACHE_TTL_MS
     ) {
+      const syncedCached = mergeRecentlyCreatedPosts(feedSessionCache.posts);
+      feedSessionCache.posts = syncedCached;
       setFeedLoadError(null);
-      setPosts(feedSessionCache.posts);
+      setPosts(syncedCached);
       setLastVisibleDoc(feedSessionCache.lastVisibleDoc);
       setHasMorePosts(feedSessionCache.hasMorePosts);
       setIsLoading(false);
@@ -1029,16 +1036,17 @@ export const FeedView: React.FC<FeedViewProps> = ({
       snapshot.forEach((docSnap) => {
         docs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
       });
+      const syncedDocs = mergeRecentlyCreatedPosts(docs);
       const lastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
       const hasMore = snapshot.docs.length === 12;
       feedSessionCache.uid = uid;
-      feedSessionCache.posts = docs;
+      feedSessionCache.posts = syncedDocs;
       feedSessionCache.postsFetchedAt = Date.now();
       feedSessionCache.lastVisibleDoc = lastDoc;
       feedSessionCache.hasMorePosts = hasMore;
 
-      setPosts(docs);
-      saveFeedSnapshot(docs);
+      setPosts(syncedDocs);
+      saveFeedSnapshot(syncedDocs);
       setLastVisibleDoc(lastDoc);
       setHasMorePosts(hasMore);
     } catch (error: any) {
@@ -1129,7 +1137,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
       feedSessionCache.posts.length > 0 &&
       Date.now() - feedSessionCache.postsFetchedAt < FEED_SESSION_CACHE_TTL_MS
     ) {
-      setPosts(feedSessionCache.posts);
+      const syncedCached = mergeRecentlyCreatedPosts(feedSessionCache.posts);
+      feedSessionCache.posts = syncedCached;
+      setPosts(syncedCached);
       setLastVisibleDoc(feedSessionCache.lastVisibleDoc);
       setHasMorePosts(feedSessionCache.hasMorePosts);
       setIsLoading(false);

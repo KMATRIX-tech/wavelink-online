@@ -73,7 +73,11 @@ import {
   resolveVideoUrl,
   MAX_VIDEO_RAW_MB
 } from '../utils/mediaStorage';
-import { normalizePostDocument } from '../services/postService';
+import {
+  normalizePostDocument,
+  getRecentlyCreatedPosts,
+  mergeRecentlyCreatedPosts
+} from '../services/postService';
 import { resolveMediaDisplayUrl } from '../utils/mediaUrl';
 import { enqueueVideoUploadJob, useVideoUploadQueue } from '../services/videoUploadQueue';
 import {
@@ -153,6 +157,17 @@ const exploreSessionCache: ExploreSessionCacheState = {
   fetchedKeywords: new Set<string>(),
   scrollY: 0
 };
+
+function fisherYatesShuffle<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
 
 let hasUserUnmutedInSession = false;
 
@@ -1366,8 +1381,15 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     }
   }, [userProfile?.followingIds]);
 
-  // Explore Posts state (seeded from in-memory session cache for 0 extra Firestore reads)
-  const [explorePosts, setExplorePosts] = useState<Post[]>(() => exploreSessionCache.posts);
+  // Explore Posts state (seeded from in-memory session cache + newly created posts for 0 extra Firestore reads)
+  const [explorePosts, setExplorePosts] = useState<Post[]>(() =>
+    mergeRecentlyCreatedPosts(exploreSessionCache.posts)
+  );
+  const [reelsShuffleSeed, setReelsShuffleSeed] = useState<number>(() => Math.random());
+  const reelShuffleRankRef = useRef<{ seed: number; ranks: Map<string, number> }>({
+    seed: -1,
+    ranks: new Map()
+  });
   const [lastVisibleDoc, setLastVisibleDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(
     () => exploreSessionCache.lastVisibleDoc
   );
@@ -1489,13 +1511,18 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   // Load initial Explore page (limit 10) ONLY if session cache is empty
   const loadInitialExplorePosts = useCallback(async (forceRefresh = false) => {
     if (!forceRefresh && exploreSessionCache.posts.length > 0) {
-      setExplorePosts(exploreSessionCache.posts);
+      const synced = mergeRecentlyCreatedPosts(exploreSessionCache.posts);
+      exploreSessionCache.posts = synced;
+      setExplorePosts(synced);
       setLastVisibleDoc(exploreSessionCache.lastVisibleDoc);
       setHasMorePosts(exploreSessionCache.hasMore);
       setIsLoading(false);
       return;
     }
 
+    if (forceRefresh) {
+      setReelsShuffleSeed(Math.random());
+    }
     setIsLoading(true);
     setQuotaErrorBanner(null);
     try {
@@ -1509,13 +1536,14 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       snapshot.forEach((d) => {
         list.push(normalizePostDocument(d.id, d.data() as Record<string, any>));
       });
-      exploreSessionCache.posts = list;
+      const syncedList = mergeRecentlyCreatedPosts(list);
+      exploreSessionCache.posts = syncedList;
       const lastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
       const hasMore = snapshot.docs.length >= EXPLORE_PAGE_SIZE;
       exploreSessionCache.lastVisibleDoc = lastDoc;
       exploreSessionCache.hasMore = hasMore;
 
-      setExplorePosts(list);
+      setExplorePosts(syncedList);
       setLastVisibleDoc(lastDoc);
       setHasMorePosts(hasMore);
     } catch (error) {
@@ -1753,15 +1781,35 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       return true;
     });
 
-    // On "All" with no search query: videos matching user interests first (newest + most liked), then remaining videos (newest + most liked)
-    const compareNewestAndLiked = (a: Post, b: Post): number => {
-      const scoreA = (a.likesCount || 0) * 2 + (a.commentsCount || 0) * 3;
-      const scoreB = (b.likesCount || 0) * 2 + (b.commentsCount || 0) * 3;
-      const timeA = Date.parse(String(a.createdAt || '')) || 0;
-      const timeB = Date.parse(String(b.createdAt || '')) || 0;
-      const rankA = timeA / 3_600_000 + Math.min(48, scoreA * 1.5);
-      const rankB = timeB / 3_600_000 + Math.min(48, scoreB * 1.5);
-      return rankB - rankA;
+    // Fisher-Yates randomized order seeded per visit/refresh so Reels aren't in a static order,
+    // while keeping newly created session uploads at the very top and avoiding mid-watch jumps on likes/pagination.
+    if (reelShuffleRankRef.current.seed !== reelsShuffleSeed) {
+      reelShuffleRankRef.current = {
+        seed: reelsShuffleSeed,
+        ranks: new Map()
+      };
+    }
+    const rankMap = reelShuffleRankRef.current.ranks;
+    const recentCreatedIds = new Set(getRecentlyCreatedPosts().map((p) => p.id));
+    const unseenIds = eligible.map((p) => p.id).filter((id) => !rankMap.has(id));
+    if (unseenIds.length > 0) {
+      const shuffledBatch = fisherYatesShuffle(unseenIds);
+      const baseOffset = rankMap.size;
+      shuffledBatch.forEach((id, idx) => {
+        rankMap.set(id, baseOffset + idx);
+      });
+    }
+
+    const compareRandomized = (a: Post, b: Post): number => {
+      const aIsNew = recentCreatedIds.has(a.id);
+      const bIsNew = recentCreatedIds.has(b.id);
+      if (aIsNew !== bIsNew) return aIsNew ? -1 : 1;
+      if (aIsNew && bIsNew) {
+        return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      }
+      const rankA = rankMap.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const rankB = rankMap.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      return rankA - rankB;
     };
 
     if (selectedCategory === 'All' && searchTokens.length === 0) {
@@ -1779,15 +1827,15 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
           }
         }
 
-        interestMatched.sort(compareNewestAndLiked);
-        otherVideos.sort(compareNewestAndLiked);
+        interestMatched.sort(compareRandomized);
+        otherVideos.sort(compareRandomized);
         return [...interestMatched, ...otherVideos];
       }
 
-      return [...eligible].sort(compareNewestAndLiked);
+      return [...eligible].sort(compareRandomized);
     }
 
-    return [...eligible].sort(compareNewestAndLiked);
+    return [...eligible].sort(compareRandomized);
   }, [
     explorePosts,
     hiddenPostIds,
@@ -1801,7 +1849,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     searchQuery,
     selectedCategory,
     userInterests,
-    userInterestCategories
+    userInterestCategories,
+    reelsShuffleSeed
   ]);
 
   // Videos-only queue extracted from visible Explore list for swipe navigation in Reels (no photos or text posts)
@@ -2092,15 +2141,15 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     setViewMode('explore');
   }, [closeAllReelsSheets]);
 
-  // Switch from Explore Grid -> Full-Screen Reels
+  // Switch from Explore Grid -> Full-Screen Reels (re-shuffle queue with Fisher-Yates)
   const handleSwitchToReelsFromGrid = useCallback(() => {
     reelsEntryOriginRef.current = 'explore-tab';
     setActiveHoverPostId(null);
-    setReelsQueue(exploreVideoQueue);
+    setReelsShuffleSeed(Math.random());
     setActiveIndex(0);
     pendingScrollRestoreIdxRef.current = 0;
     setViewMode('reels');
-  }, [exploreVideoQueue]);
+  }, []);
 
   // Open full-screen Reels starting at the exact tapped video from Explore Grid
   const handleOpenVideoInReels = useCallback(
@@ -2680,7 +2729,15 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
   const handleVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const rawFile = e.target.files?.[0];
-    if (!rawFile || detectFeedMediaType(rawFile) !== 'video') return;
+    if (!rawFile) return;
+    if (detectFeedMediaType(rawFile) !== 'video') {
+      e.target.value = '';
+      setSizeLimitWarning({
+        message: 'Please select a supported video file (MP4, MOV, M4V, WebM, 3GP, or MKV).',
+        canUpgrade: false
+      });
+      return;
+    }
 
     const inspection = await inspectAndValidateVideoFile(rawFile, isProTier);
     if (inspection.tooLarge || (!inspection.valid && !inspection.needsTrim)) {
@@ -2838,7 +2895,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       <input
         type="file"
         ref={videoInputRef}
-        accept="video/*"
+        accept="video/*,.mp4,.mov,.m4v,.webm,.3gp,.mkv"
         onChange={handleVideoFileChange}
         className="hidden"
       />

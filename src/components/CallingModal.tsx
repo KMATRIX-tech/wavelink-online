@@ -196,45 +196,81 @@ async function sendCallSignalOverWs(payload: {
   fromUserId: string;
   fromName: string;
   callType: 'video' | 'voice';
-  signalType: 'offer' | 'answer' | 'end' | 'declined';
-  signalData?: RTCSessionDescriptionInit;
+  signalType: 'offer' | 'answer' | 'ice-candidate' | 'end' | 'declined';
+  signalData?: any;
 }): Promise<void> {
   if (typeof window === 'undefined' || !payload.targetUserId || payload.targetUserId === payload.fromUserId) return;
+
+  // Prefer already-open persistent call WebSocket for instant zero-handshake delivery
   try {
-    const idToken = await auth.currentUser?.getIdToken().catch(() => '') || '';
-    if (!idToken) return;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${window.location.host}/api/chat/ws?token=${encodeURIComponent(idToken)}`);
-    const timer = window.setTimeout(() => {
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-    }, 3500);
-    ws.onopen = () => {
-      try {
-        ws.send(
-          JSON.stringify({
-            type: 'call:signal',
-            ...payload,
-          })
-        );
-      } catch {
-        // ignore
-      }
-      window.setTimeout(() => {
-        window.clearTimeout(timer);
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
-      }, 250);
-    };
-    ws.onerror = () => {
-      window.clearTimeout(timer);
-    };
+    const sharedSender = (window as any).__wavelinkSendCallSignalWs;
+    if (typeof sharedSender === 'function' && sharedSender(payload)) {
+      return;
+    }
+  } catch {
+    // fallback to transient WebSocket below
+  }
+
+  const sendViaTransientWs = async (attempt: number): Promise<boolean> => {
+    try {
+      const idToken = (await auth.currentUser?.getIdToken().catch(() => '')) || '';
+      if (!idToken) return false;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const ws = new WebSocket(`${protocol}//${window.location.host}/api/chat/ws?token=${encodeURIComponent(idToken)}`);
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok);
+        };
+        const timer = window.setTimeout(() => {
+          try {
+            ws.close();
+          } catch {}
+          finish(false);
+        }, 3500);
+        ws.onopen = () => {
+          if (ws.readyState !== WebSocket.OPEN) {
+            window.clearTimeout(timer);
+            finish(false);
+            return;
+          }
+          try {
+            ws.send(
+              JSON.stringify({
+                type: 'call:signal',
+                ...payload,
+              })
+            );
+            window.setTimeout(() => {
+              window.clearTimeout(timer);
+              try {
+                ws.close();
+              } catch {}
+              finish(true);
+            }, 220);
+          } catch {
+            window.clearTimeout(timer);
+            finish(false);
+          }
+        };
+        ws.onerror = () => {
+          window.clearTimeout(timer);
+          finish(false);
+        };
+      });
+    } catch {
+      return false;
+    }
+  };
+
+  try {
+    const sent = await sendViaTransientWs(0);
+    if (!sent) {
+      await new Promise((r) => setTimeout(r, 450));
+      await sendViaTransientWs(1);
+    }
   } catch {
     // WebSocket signaling is best-effort alongside Firestore
   }
@@ -485,9 +521,14 @@ export const CallingModal: React.FC<CallingModalProps> = ({
   const remoteCandidatesUnsubRef = useRef<(() => void) | null>(null);
   const ringingTimeoutRef = useRef<number | null>(null);
   const connectionTimeoutRef = useRef<number | null>(null);
+  const reconnectStateDebounceRef = useRef<number | null>(null);
   const statsIntervalRef = useRef<number | null>(null);
   const lastPacketSampleRef = useRef<{ received: number; lost: number } | null>(null);
   const recognitionRef = useRef<any>(null);
+  const hasConnectedOnceRef = useRef<boolean>(false);
+  const lastIceRestartAtRef = useRef<number>(0);
+  const addedCandidateKeysRef = useRef<Set<string>>(new Set());
+  const isFlippingCameraRef = useRef<boolean>(false);
 
   const [activeCallId, setActiveCallId] = useState<string>(() => {
     if (propCallId) return propCallId;
@@ -514,6 +555,10 @@ export const CallingModal: React.FC<CallingModalProps> = ({
     if (disconnectedTimerRef.current) {
       window.clearTimeout(disconnectedTimerRef.current);
       disconnectedTimerRef.current = null;
+    }
+    if (reconnectStateDebounceRef.current) {
+      window.clearTimeout(reconnectStateDebounceRef.current);
+      reconnectStateDebounceRef.current = null;
     }
     if (statsIntervalRef.current) {
       window.clearInterval(statsIntervalRef.current);
@@ -592,14 +637,18 @@ export const CallingModal: React.FC<CallingModalProps> = ({
     pendingIceCandidatesRef.current = [];
     pendingLocalCandidatesRef.current = [];
     addedCandidateIdsRef.current.clear();
+    addedCandidateKeysRef.current.clear();
     gatheredCandidateTypesRef.current.clear();
     gatheredRelayCandidateRef.current = false;
     hasRemoteDescriptionRef.current = false;
+    hasConnectedOnceRef.current = false;
     lastAppliedAnswerSdpRef.current = null;
     lastProcessedOfferSdpRef.current = null;
     lastIceRestartRequestRef.current = null;
+    lastIceRestartAtRef.current = 0;
     iceRestartCountRef.current = 0;
     isRestartingIceRef.current = false;
+    isFlippingCameraRef.current = false;
     setHasRemoteVideoTrack(false);
     setIsRemoteVideoPaused(false);
     setDiagIceState('new');
@@ -878,6 +927,36 @@ export const CallingModal: React.FC<CallingModalProps> = ({
       );
     };
 
+    const addRemoteIceCandidateWithRetry = async (
+      pc: RTCPeerConnection,
+      candidateData: RTCIceCandidateInit,
+      attempt = 0
+    ): Promise<void> => {
+      if (isCancelled || pcRef.current !== pc || !candidateData?.candidate) return;
+      const candKey = `${candidateData.candidate}::${candidateData.sdpMid ?? ''}::${candidateData.sdpMLineIndex ?? ''}`;
+      if (attempt === 0 && addedCandidateKeysRef.current.has(candKey)) {
+        return;
+      }
+      if (!hasRemoteDescriptionRef.current || !pc.remoteDescription || !pc.remoteDescription.type) {
+        if (!pendingIceCandidatesRef.current.some((c) => `${c.candidate}::${c.sdpMid ?? ''}::${c.sdpMLineIndex ?? ''}` === candKey)) {
+          pendingIceCandidatesRef.current.push(candidateData);
+        }
+        return;
+      }
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidateData));
+        addedCandidateKeysRef.current.add(candKey);
+      } catch (err) {
+        if (attempt < 3 && !isCancelled && pcRef.current === pc) {
+          window.setTimeout(() => {
+            void addRemoteIceCandidateWithRetry(pc, candidateData, attempt + 1);
+          }, 220 * Math.pow(2, attempt));
+        } else {
+          console.warn('[CALL] Failed to add remote ICE candidate after retries:', err);
+        }
+      }
+    };
+
     const drainQueuedIceCandidates = async (pc: RTCPeerConnection) => {
       if (!hasRemoteDescriptionRef.current || !pc.remoteDescription || !pc.remoteDescription.type) {
         return;
@@ -889,12 +968,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
       console.log(`[CALL] Draining ${queued.length} queued remote ICE candidate(s)`);
       for (const candidate of queued) {
         if (isCancelled || pcRef.current !== pc) return;
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(candidate));
-          console.log('[CALL] Queued remote ICE candidate added');
-        } catch (err) {
-          console.warn('[CALL] Failed to add queued remote ICE candidate:', err);
-        }
+        await addRemoteIceCandidateWithRetry(pc, candidate, 0);
       }
     };
 
@@ -1221,7 +1295,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         }, 2500);
       };
 
-      // Helper to perform automatic ICE restart when network drops or changes
+      // Helper to perform automatic ICE restart when network drops or changes (cooldown + state guarded)
       const triggerAutomaticIceRestart = async (reason: string) => {
         if (isCancelled || isCleaningUpRef.current || !pcRef.current) return;
         if (isRestartingIceRef.current) return;
@@ -1231,6 +1305,19 @@ export const CallingModal: React.FC<CallingModalProps> = ({
           callStateRef.current === 'no-answer' ||
           callStateRef.current === 'declined'
         ) {
+          return;
+        }
+        const currConn = pcRef.current.connectionState;
+        const currIce = pcRef.current.iceConnectionState;
+        if (currConn === 'connected' || currIce === 'connected' || currIce === 'completed') {
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          console.log('[CALL] Skipping ICE restart while browser is offline');
+          return;
+        }
+        const nowTs = Date.now();
+        if (nowTs - lastIceRestartAtRef.current < 6000) {
           return;
         }
 
@@ -1247,6 +1334,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         }
 
         isRestartingIceRef.current = true;
+        lastIceRestartAtRef.current = nowTs;
         iceRestartCountRef.current += 1;
         const attempt = iceRestartCountRef.current;
 
@@ -1254,12 +1342,12 @@ export const CallingModal: React.FC<CallingModalProps> = ({
           `[CALL] Automatic ICE restart #${attempt} triggered (reason=${reason}, relayGathered=${gatheredRelayCandidateRef.current})`
         );
 
-        if (callStateRef.current === 'connected' || callStateRef.current === 'reconnecting') {
+        if (hasConnectedOnceRef.current) {
           updateLifecycleState('reconnecting', 'Reconnecting');
         } else {
           updateLifecycleState('connecting', 'Connecting');
         }
-        startConnectionTimer(`ice-restart-${attempt}`, reason === 'network-change' || reason === 'ice-disconnected' || reason === 'ice-failed');
+        startConnectionTimer(`ice-restart-${attempt}`, true);
 
         try {
           if (typeof pcRef.current.restartIce === 'function') {
@@ -1276,6 +1364,17 @@ export const CallingModal: React.FC<CallingModalProps> = ({
             await pcRef.current.setLocalDescription(restartOffer);
             hasRemoteDescriptionRef.current = false;
             lastAppliedAnswerSdpRef.current = null;
+
+            const meta = userMetaRef.current;
+            sendCallSignalOverWs({
+              callId: activeCallId,
+              targetUserId: meta.recipientId,
+              fromUserId: (auth.currentUser || currentUser)?.uid || meta.userId,
+              fromName: meta.userName,
+              callType: normalizedMode,
+              signalType: 'offer',
+              signalData: { type: restartOffer.type, sdp: restartOffer.sdp },
+            });
 
             await updateDoc(callDocRef, {
               offer: {
@@ -1301,7 +1400,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         } finally {
           window.setTimeout(() => {
             isRestartingIceRef.current = false;
-          }, 2000);
+          }, 2500);
         }
       };
 
@@ -1392,6 +1491,11 @@ export const CallingModal: React.FC<CallingModalProps> = ({
             window.clearTimeout(disconnectedTimerRef.current);
             disconnectedTimerRef.current = null;
           }
+          if (reconnectStateDebounceRef.current) {
+            window.clearTimeout(reconnectStateDebounceRef.current);
+            reconnectStateDebounceRef.current = null;
+          }
+          hasConnectedOnceRef.current = true;
           isRestartingIceRef.current = false;
 
           if (
@@ -1414,7 +1518,17 @@ export const CallingModal: React.FC<CallingModalProps> = ({
             startQualityMonitor();
           }
         } else if (connState === 'connecting' || iceState === 'checking') {
+          if (disconnectedTimerRef.current) {
+            window.clearTimeout(disconnectedTimerRef.current);
+            disconnectedTimerRef.current = null;
+          }
+          if (reconnectStateDebounceRef.current) {
+            window.clearTimeout(reconnectStateDebounceRef.current);
+            reconnectStateDebounceRef.current = null;
+          }
+          // Do not flicker between "Reconnecting" and "Connecting" once connected previously
           if (
+            !hasConnectedOnceRef.current &&
             callStateRef.current !== 'connected' &&
             callStateRef.current !== 'ringing' &&
             callStateRef.current !== 'reconnecting'
@@ -1422,35 +1536,56 @@ export const CallingModal: React.FC<CallingModalProps> = ({
             updateLifecycleState('connecting', 'Connecting');
           }
         } else if (iceState === 'disconnected' || connState === 'disconnected') {
-          // Only treat `disconnected` as needing ICE restart once the call was already connected/reconnecting,
-          // and give WebRTC 4.5s to self-recover before tearing down the SDP exchange.
-          if (callStateRef.current === 'connected' || callStateRef.current === 'reconnecting') {
-            if (callStateRef.current === 'connected') {
-              updateLifecycleState('reconnecting', 'Reconnecting');
+          if (hasConnectedOnceRef.current) {
+            if (callStateRef.current === 'connected' && !reconnectStateDebounceRef.current) {
+              reconnectStateDebounceRef.current = window.setTimeout(() => {
+                reconnectStateDebounceRef.current = null;
+                if (!pcRef.current || isCancelled) return;
+                const c = pcRef.current.connectionState;
+                const i = pcRef.current.iceConnectionState;
+                if (c === 'disconnected' || i === 'disconnected' || c === 'failed' || i === 'failed') {
+                  updateLifecycleState('reconnecting', 'Reconnecting');
+                }
+              }, 650);
             }
-            if (disconnectedTimerRef.current) {
-              window.clearTimeout(disconnectedTimerRef.current);
+            if (!disconnectedTimerRef.current) {
+              disconnectedTimerRef.current = window.setTimeout(() => {
+                disconnectedTimerRef.current = null;
+                if (!pcRef.current || isCancelled) return;
+                const currentIce = pcRef.current.iceConnectionState;
+                const currentConn = pcRef.current.connectionState;
+                if (
+                  currentIce === 'disconnected' ||
+                  currentIce === 'failed' ||
+                  currentConn === 'disconnected' ||
+                  currentConn === 'failed'
+                ) {
+                  triggerAutomaticIceRestart('ice-disconnected');
+                }
+              }, 4500);
             }
+          } else if (!disconnectedTimerRef.current) {
+            // During initial handshake, allow WebRTC extra time to settle before triggering restart
             disconnectedTimerRef.current = window.setTimeout(() => {
-              if (!pcRef.current || isCancelled) return;
+              disconnectedTimerRef.current = null;
+              if (!pcRef.current || isCancelled || hasConnectedOnceRef.current) return;
               const currentIce = pcRef.current.iceConnectionState;
               const currentConn = pcRef.current.connectionState;
-              if (
-                currentIce === 'disconnected' ||
-                currentIce === 'failed' ||
-                currentConn === 'disconnected' ||
-                currentConn === 'failed'
-              ) {
-                triggerAutomaticIceRestart('ice-disconnected');
+              if (currentIce === 'disconnected' || currentIce === 'failed' || currentConn === 'failed') {
+                triggerAutomaticIceRestart('initial-ice-disconnected');
               }
-            }, 4500);
+            }, 5500);
           }
         } else if (iceState === 'failed' || connState === 'failed') {
           if (disconnectedTimerRef.current) {
             window.clearTimeout(disconnectedTimerRef.current);
             disconnectedTimerRef.current = null;
           }
-          if (callStateRef.current === 'connected') {
+          if (reconnectStateDebounceRef.current) {
+            window.clearTimeout(reconnectStateDebounceRef.current);
+            reconnectStateDebounceRef.current = null;
+          }
+          if (hasConnectedOnceRef.current) {
             updateLifecycleState('reconnecting', 'Reconnecting');
           }
           triggerAutomaticIceRestart(`state-${iceState === 'failed' ? 'ice-failed' : 'conn-failed'}`);
@@ -1484,7 +1619,26 @@ export const CallingModal: React.FC<CallingModalProps> = ({
       window.addEventListener('offline', offlineHandler);
       navConnection?.addEventListener?.('change', networkChangeHandler);
 
-      // 7. Gather & write local ICE candidates to our own subcollection
+      const writeLocalIceCandidateWithRetry = async (
+        candidateJson: RTCIceCandidateInit,
+        attempt = 0
+      ): Promise<void> => {
+        if (isCancelled || isCleaningUpRef.current) return;
+        try {
+          await addDoc(localCandidatesCol, candidateJson);
+        } catch (err) {
+          if (attempt < 3 && !isCancelled && !isCleaningUpRef.current) {
+            const backoffMs = 350 * Math.pow(2, attempt);
+            window.setTimeout(() => {
+              void writeLocalIceCandidateWithRetry(candidateJson, attempt + 1);
+            }, backoffMs);
+          } else {
+            console.warn('[CALL] Failed to write local ICE candidate after retries:', err);
+          }
+        }
+      };
+
+      // 7. Gather & write local ICE candidates to our own subcollection + fast-path WebSocket relay
       pc.onicecandidate = async (event: RTCPeerConnectionIceEvent) => {
         if (isCancelled) return;
         if (!event.candidate) {
@@ -1514,16 +1668,23 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         );
 
         const candidateJson = event.candidate.toJSON();
+        const meta = userMetaRef.current;
+        void sendCallSignalOverWs({
+          callId: activeCallId,
+          targetUserId: meta.recipientId,
+          fromUserId: (auth.currentUser || currentUser)?.uid || meta.userId,
+          fromName: meta.userName,
+          callType: normalizedMode,
+          signalType: 'ice-candidate',
+          signalData: candidateJson,
+        });
+
         if (!isCallDocReadyRef.current) {
           pendingLocalCandidatesRef.current.push(candidateJson);
           return;
         }
 
-        try {
-          await addDoc(localCandidatesCol, candidateJson);
-        } catch (err) {
-          console.warn('[CALL] Failed to write local ICE candidate:', err);
-        }
+        void writeLocalIceCandidateWithRetry(candidateJson, 0);
       };
 
       const flushPendingLocalCandidates = async () => {
@@ -1536,11 +1697,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
           }`
         );
         for (const cand of toSend) {
-          try {
-            await addDoc(localCandidatesCol, cand);
-          } catch (err) {
-            console.warn('[CALL] Failed to flush local ICE candidate:', err);
-          }
+          void writeLocalIceCandidateWithRetry(cand, 0);
         }
       };
 
@@ -1552,7 +1709,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         remoteCandidatesUnsubRef.current = onSnapshot(
           remoteCandidatesCol,
           (snapshot) => {
-            snapshot.docChanges().forEach(async (change) => {
+            snapshot.docChanges().forEach((change) => {
               if (change.type !== 'added') return;
               if (addedCandidateIdsRef.current.has(change.doc.id)) return;
               addedCandidateIdsRef.current.add(change.doc.id);
@@ -1563,23 +1720,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
               const currentPc = pcRef.current;
               if (!currentPc) return;
 
-              if (
-                hasRemoteDescriptionRef.current &&
-                currentPc.remoteDescription &&
-                currentPc.remoteDescription.type
-              ) {
-                try {
-                  await currentPc.addIceCandidate(new RTCIceCandidate(candidateData));
-                  console.log('[CALL] Remote ICE candidate added immediately');
-                } catch (err) {
-                  console.warn('[CALL] Error adding remote ICE candidate:', err);
-                }
-              } else {
-                console.log(
-                  '[CALL] Queued remote ICE candidate (waiting for setRemoteDescription)'
-                );
-                pendingIceCandidatesRef.current.push(candidateData);
-              }
+              void addRemoteIceCandidateWithRetry(currentPc, candidateData, 0);
             });
           },
           (err) => {
@@ -1853,6 +1994,17 @@ export const CallingModal: React.FC<CallingModalProps> = ({
             }
             if (isCancelled) return;
             console.log('[CALL] Callee wrote answer to call document');
+            const meta = userMetaRef.current;
+            void sendCallSignalOverWs({
+              callId: activeCallId,
+              targetUserId: meta.recipientId,
+              fromUserId: activeAuthUser.uid,
+              fromName: meta.userName,
+              callType: normalizedMode,
+              signalType: 'answer',
+              signalData: { type: answer.type, sdp: answer.sdp },
+            });
+            isCallDocReadyRef.current = true;
             await flushPendingLocalCandidates();
           } catch (err) {
             console.error('[CALL] Callee failed to answer offer:', err);
@@ -1931,6 +2083,61 @@ export const CallingModal: React.FC<CallingModalProps> = ({
           }
         );
       }
+
+      // Listen for fast-path WebSocket call:signal events (answer, ice-candidate, offer, end, declined)
+      const handleWsCallSignal = async (ev: Event) => {
+        if (isCancelled || isCleaningUpRef.current) return;
+        const data = (ev as CustomEvent<Record<string, any>>)?.detail;
+        if (!data || data.callId !== activeCallId) return;
+        const currentPc = pcRef.current;
+        if (!currentPc) return;
+
+        if (data.signalType === 'ice-candidate' && data.signalData?.candidate) {
+          void addRemoteIceCandidateWithRetry(currentPc, data.signalData as RTCIceCandidateInit, 0);
+        } else if (
+          !effectiveIsIncoming &&
+          data.signalType === 'answer' &&
+          data.signalData?.sdp &&
+          data.signalData.sdp !== lastAppliedAnswerSdpRef.current &&
+          currentPc.signalingState === 'have-local-offer'
+        ) {
+          lastAppliedAnswerSdpRef.current = data.signalData.sdp;
+          if (ringingTimeoutRef.current) {
+            window.clearTimeout(ringingTimeoutRef.current);
+            ringingTimeoutRef.current = null;
+          }
+          if (callStateRef.current !== 'connected' && callStateRef.current !== 'reconnecting') {
+            updateLifecycleState('connecting', 'Connecting');
+            startConnectionTimer('caller-ws-answer');
+          }
+          try {
+            await currentPc.setRemoteDescription(new RTCSessionDescription(data.signalData));
+            if (isCancelled || !pcRef.current) return;
+            hasRemoteDescriptionRef.current = true;
+            await drainQueuedIceCandidates(currentPc);
+          } catch {
+            // Firestore listener fallback will handle if needed
+          }
+        } else if (data.signalType === 'declined' && !effectiveIsIncoming) {
+          clearTimers();
+          setFailureReasonLabel('call declined');
+          setFailureNotice(`${userMetaRef.current.recipientName} declined the call.`);
+          updateLifecycleState('declined', 'No answer');
+        } else if (data.signalType === 'end' && !isCleaningUpRef.current) {
+          clearTimers();
+          updateLifecycleState('ended', 'Call ended');
+          onCloseRef.current();
+        }
+      };
+      window.addEventListener('wavelink:call-signal', handleWsCallSignal);
+      const existingCleanup = () => {
+        window.removeEventListener('wavelink:call-signal', handleWsCallSignal);
+      };
+      const origUnsub = callDocUnsubRef.current;
+      callDocUnsubRef.current = () => {
+        existingCleanup();
+        origUnsub?.();
+      };
     };
 
     initializeCall().catch((err) => {
@@ -2050,6 +2257,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
   };
 
   const handleFlipCamera = async () => {
+    if (isFlippingCameraRef.current) return;
     if (
       normalizedMode === 'voice' &&
       !isScreenSharing &&
@@ -2057,36 +2265,99 @@ export const CallingModal: React.FC<CallingModalProps> = ({
     ) {
       return;
     }
-    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
-    setFacingMode(nextFacing);
+
+    isFlippingCameraRef.current = true;
+    const prevFacing = facingMode;
+    const nextFacing: 'user' | 'environment' = prevFacing === 'user' ? 'environment' : 'user';
+
+    // Stop existing video tracks FIRST so mobile hardware locks release before opening opposite lens
+    const oldVideoTracks = localStreamRef.current ? [...localStreamRef.current.getVideoTracks()] : [];
+    const oldDeviceId = oldVideoTracks[0]?.getSettings?.().deviceId || '';
+    oldVideoTracks.forEach((oldTrack) => {
+      try {
+        localStreamRef.current?.removeTrack(oldTrack);
+        oldTrack.stop();
+      } catch {}
+    });
+
+    const acquireCameraStream = async (targetFacing: 'user' | 'environment'): Promise<MediaStream | null> => {
+      const attempts: MediaStreamConstraints[] = [
+        {
+          video: {
+            facingMode: { exact: targetFacing },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        },
+        {
+          video: {
+            facingMode: { ideal: targetFacing },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        },
+      ];
+
+      for (const constraints of attempts) {
+        try {
+          return await navigator.mediaDevices.getUserMedia(constraints);
+        } catch {
+          // try next constraint
+        }
+      }
+
+      // Fallback to deviceId enumeration (Android/iOS multi-camera devices)
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cams = devices.filter((d) => d.kind === 'videoinput');
+        const wantedRegex = targetFacing === 'environment' ? /back|rear|environment/i : /front|user|face/i;
+        const matched =
+          cams.find((d) => wantedRegex.test(d.label) && d.deviceId !== oldDeviceId) ||
+          cams.find((d) => d.deviceId && d.deviceId !== oldDeviceId) ||
+          cams[0];
+        if (matched?.deviceId) {
+          return await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: matched.deviceId } },
+            audio: false,
+          });
+        }
+      } catch {}
+
+      return null;
+    };
 
     try {
-      const newVideoStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: nextFacing },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
+      let newVideoStream = await acquireCameraStream(nextFacing);
+      let appliedFacing: 'user' | 'environment' = nextFacing;
 
-      const newVideoTrack = newVideoStream.getVideoTracks()[0];
-      if (!newVideoTrack) return;
+      if (!newVideoStream) {
+        // Restore previous camera so feed does not stay blank if device only has one working camera
+        newVideoStream = await acquireCameraStream(prevFacing);
+        appliedFacing = prevFacing;
+      }
+
+      const newVideoTrack = newVideoStream?.getVideoTracks()[0];
+      if (!newVideoTrack) {
+        return;
+      }
+
+      newVideoTrack.enabled = true;
+      setFacingMode(appliedFacing);
 
       if (pcRef.current) {
         const videoSender = pcRef.current
           .getSenders()
-          .find((s) => s.track && s.track.kind === 'video');
+          .find((s) => s.track?.kind === 'video' || (!s.track && normalizedMode === 'video'));
         if (videoSender) {
           await videoSender.replaceTrack(newVideoTrack);
+        } else if (localStreamRef.current) {
+          pcRef.current.addTrack(newVideoTrack, localStreamRef.current);
         }
       }
 
       if (localStreamRef.current) {
-        localStreamRef.current.getVideoTracks().forEach((oldTrack) => {
-          localStreamRef.current?.removeTrack(oldTrack);
-          oldTrack.stop();
-        });
         localStreamRef.current.addTrack(newVideoTrack);
       } else {
         localStreamRef.current = newVideoStream;
@@ -2095,12 +2366,15 @@ export const CallingModal: React.FC<CallingModalProps> = ({
       if (localVideoRef.current && localStreamRef.current) {
         localVideoRef.current.srcObject = localStreamRef.current;
         localVideoRef.current.muted = true;
+        localVideoRef.current.play().catch(() => {});
       }
 
       setIsVideoOff(false);
-      console.log(`[WaveLink WebRTC] Flipped camera to ${nextFacing}`);
+      console.log(`[WaveLink WebRTC] Flipped camera to ${appliedFacing}`);
     } catch (err) {
       console.warn('[WaveLink WebRTC] Could not flip camera:', err);
+    } finally {
+      isFlippingCameraRef.current = false;
     }
   };
 
@@ -3052,11 +3326,9 @@ export const CallingModal: React.FC<CallingModalProps> = ({
             - Desktop (>=1024px): Clean floating dark toolbar with Mic+picker, Cam+picker, Chat, Emoji, ScreenShare, More(...), Recording-style Timer, End */}
         {!isFailureTerminalState && (
           <>
-            {/* Mobile & Tablet (< 1024px) Symmetrical 5-Button Control Dock (Mute, Speaker, Centered Red End, Video, Flip) */}
+            {/* Mobile & Tablet (< 1024px) Symmetrical 5-Button Control Dock (Always visible & interactive: Mute, Speaker, Centered Red End, Video, Flip) */}
             <footer
-              className={`lg:hidden wavelink-call-controls-bar ${
-                !showMobileControls && !isOutgoingRingingOnly ? 'wavelink-call-controls-bar--hidden' : ''
-              }`}
+              className="lg:hidden wavelink-call-controls-bar"
               onClick={(e) => e.stopPropagation()}
             >
               {/* 1. Mute */}
@@ -3129,9 +3401,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
                   type="button"
                   onClick={handleFlipCamera}
                   aria-label="Flip camera"
-                  className={`wavelink-call-control-btn bg-white/14 border-white/22 text-white ${
-                    isVideoOff ? 'opacity-60' : ''
-                  }`}
+                  className="wavelink-call-control-btn bg-white/14 border-white/22 text-white"
                 >
                   <SwitchCamera className="w-5 h-5" />
                 </button>

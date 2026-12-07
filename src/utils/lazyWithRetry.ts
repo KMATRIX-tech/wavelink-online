@@ -118,15 +118,6 @@ export async function clearOutdatedBrowserCaches(): Promise<void> {
       const registrations = await navigator.serviceWorker.getRegistrations();
       await Promise.all(
         registrations.map((reg) => {
-          const scriptUrl =
-            reg.active?.scriptURL ||
-            reg.waiting?.scriptURL ||
-            reg.installing?.scriptURL ||
-            '';
-          // Keep OneSignalSDKWorker separate without conflicts
-          if (scriptUrl.includes('OneSignalSDK')) {
-            return Promise.resolve();
-          }
           if (reg.waiting) {
             try {
               reg.waiting.postMessage({ type: 'SKIP_WAITING' });
@@ -204,18 +195,7 @@ export async function unregisterStaleServiceWorkersAndResetToRoot(): Promise<voi
     if ('serviceWorker' in navigator) {
       const registrations = await navigator.serviceWorker.getRegistrations();
       await Promise.all(
-        registrations.map((reg) => {
-          const scriptUrl =
-            reg.active?.scriptURL ||
-            reg.waiting?.scriptURL ||
-            reg.installing?.scriptURL ||
-            '';
-          // Keep OneSignalSDKWorker separate unless it somehow claimed root scope
-          if (scriptUrl.includes('OneSignalSDK') && reg.scope.includes('/push/onesignal/')) {
-            return Promise.resolve(false);
-          }
-          return reg.unregister().catch(() => false);
-        })
+        registrations.map((reg) => reg.unregister().catch(() => false))
       );
     }
   } catch (err) {

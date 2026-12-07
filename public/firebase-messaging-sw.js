@@ -225,6 +225,7 @@ self.addEventListener('message', (event) => {
   }
 });
 
+if (!FCM_LEGACY_DISABLED) {
 // Handle notification clicks & incoming call Answer / Decline action buttons
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
@@ -269,6 +270,7 @@ self.addEventListener('notificationclick', (event) => {
     })
   );
 });
+}
 
 // PWA install, activate, and offline-resilient fetch strategy
 // - index.html & SW script: Network-first (never long-cached)

@@ -19,6 +19,7 @@ import {
   OneSignalSendLogEntry,
   optOutOneSignalPush,
   requestOneSignalPushPermission,
+  resyncOneSignalPermissionAndSubscription,
   sendOneSignalNotifyRequest,
   subscribeToOneSignalStateChanges
 } from '../services/oneSignalService';
@@ -104,6 +105,7 @@ export const NotificationSettingsPanel: React.FC = () => {
         if (currentUser?.uid) {
           await loginOneSignalUser(currentUser.uid).catch(() => false);
         }
+        await resyncOneSignalPermissionAndSubscription(currentUser?.uid).catch(() => false);
         const [health] = await Promise.all([checkNotifyServerHealth()]);
         const nextDiag = getOneSignalDiagnostics(currentUser?.uid);
         setDiagnostics(nextDiag);

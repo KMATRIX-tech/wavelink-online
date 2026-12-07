@@ -285,6 +285,29 @@ export function normalizeSparkDocument(id: string, raw: Record<string, any>): Sp
   };
 }
 
+const MAX_RECENTLY_CREATED_POSTS = 25;
+let recentlyCreatedPosts: Post[] = [];
+
+export function recordRecentlyCreatedPost(post: Post | null | undefined): void {
+  if (!post || !post.id) return;
+  recentlyCreatedPosts = [
+    post,
+    ...recentlyCreatedPosts.filter((p) => p.id !== post.id),
+  ].slice(0, MAX_RECENTLY_CREATED_POSTS);
+}
+
+export function getRecentlyCreatedPosts(): Post[] {
+  return [...recentlyCreatedPosts];
+}
+
+export function mergeRecentlyCreatedPosts(existing: Post[]): Post[] {
+  if (recentlyCreatedPosts.length === 0) return existing;
+  const seenIds = new Set(existing.map((p) => p.id));
+  const missing = recentlyCreatedPosts.filter((p) => !seenIds.has(p.id));
+  if (missing.length === 0) return existing;
+  return [...missing, ...existing];
+}
+
 /**
  * Saves a post or reel document to Firestore with mandatory standardized fields:
  * authorId (from auth.currentUser.uid), authorName, authorPhoto (https only), kind ('post' | 'reel' | 'spark'),
@@ -621,6 +644,7 @@ export async function savePostDocument(
         await setDoc(doc(db, 'posts', postId), teenSafePayload);
         cleanedForReturn.audience = 'followers';
         delete (cleanedForReturn as any).locationTag;
+        recordRecentlyCreatedPost(cleanedForReturn);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(
             new CustomEvent('wavelink:post-created', { detail: cleanedForReturn })
@@ -665,6 +689,8 @@ export async function savePostDocument(
     wrappedErr.debugDetails = errorDetails;
     throw wrappedErr;
   }
+
+  recordRecentlyCreatedPost(cleanedForReturn);
 
   // Broadcast immediately so FeedView and VideosHubView show the live post without extra Firestore reads
   if (typeof window !== 'undefined') {

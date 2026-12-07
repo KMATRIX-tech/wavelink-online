@@ -55,7 +55,7 @@ if (typeof window !== 'undefined') {
   });
 }
 
-// Register a SINGLE PWA service worker at root scope '/' (keeping OneSignalSDKWorker isolated under '/push/onesignal/')
+// Register a SINGLE unified PWA + OneSignal service worker at root scope '/'
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     try {
@@ -66,7 +66,10 @@ if ('serviceWorker' in navigator) {
   });
 
   window.addEventListener('load', () => {
-    // Clean up any legacy duplicate /sw.js or misplaced root-scope OneSignal registrations so ONLY /firebase-messaging-sw.js controls '/'
+    const oneSignalAppId = String((import.meta as any)?.env?.VITE_ONESIGNAL_APP_ID || '').trim();
+    const targetSwUrl = oneSignalAppId ? '/OneSignalSDKWorker.js' : '/firebase-messaging-sw.js';
+
+    // Clean up any legacy /sw.js, old /push/onesignal/ scoped workers, or standalone conflicting root SWs
     navigator.serviceWorker
       .getRegistrations()
       .then((registrations) =>
@@ -79,10 +82,14 @@ if ('serviceWorker' in navigator) {
               '';
             const scopeUrl = reg.scope || '';
             const isLegacySw = scriptUrl.endsWith('/sw.js');
-            const isMisplacedOneSignalRootSw =
+            const isOldScopedOneSignalSw =
               scriptUrl.toLowerCase().includes('onesignalsdk') &&
-              !scopeUrl.includes('/push/onesignal/');
-            if (isLegacySw || isMisplacedOneSignalRootSw) {
+              scopeUrl.includes('/push/onesignal/');
+            const isConflictingStandaloneSw = oneSignalAppId
+              ? scriptUrl.endsWith('/firebase-messaging-sw.js')
+              : scriptUrl.toLowerCase().includes('onesignalsdk');
+
+            if (isLegacySw || isOldScopedOneSignalSw || isConflictingStandaloneSw) {
               return reg.unregister().catch(() => false);
             }
             return Promise.resolve(false);
@@ -92,7 +99,7 @@ if ('serviceWorker' in navigator) {
       .catch(() => {})
       .finally(() => {
         navigator.serviceWorker
-          .register('/firebase-messaging-sw.js', { scope: '/', updateViaCache: 'none' })
+          .register(targetSwUrl, { scope: '/', updateViaCache: 'none' })
           .then((registration) => {
             registration.update().catch(() => {});
 

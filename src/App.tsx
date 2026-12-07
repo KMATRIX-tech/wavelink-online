@@ -163,6 +163,8 @@ import {
 import {
   initOneSignal,
   loginOneSignalUser,
+  attachOneSignalPermissionResyncListeners,
+  resyncOneSignalPermissionAndSubscription,
   ONESIGNAL_CLICK_EVENT
 } from './services/oneSignalService';
 import { GlobalServiceStatusBanner, ExternalLinkInterceptorModal } from './components/ExternalLinkModal';
@@ -1670,42 +1672,110 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   const callWsStopRingtoneRef = useRef(stopIncomingRingtone);
   callWsStopRingtoneRef.current = stopIncomingRingtone;
 
-  // Real-time listener for incoming call signals via WebSocket (stable per uid; uses refs to avoid reconnect bursts)
+  // Real-time listener for incoming call signals via WebSocket (stable per uid; keeps socket alive with reconnect + ping)
   useEffect(() => {
     if (!currentUser?.uid) return;
     let isCleanedUp = false;
     let activeWs: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let reconnectAttempt = 0;
 
-    const connectCallWs = async () => {
+    const clearTimers = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    };
+
+    const scheduleReconnect = (forceTokenRefresh = false) => {
+      if (isCleanedUp || reconnectTimer) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const delay = Math.min(20000, Math.round(1200 * Math.pow(1.8, reconnectAttempt)));
+      reconnectAttempt = Math.min(reconnectAttempt + 1, 6);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        void connectCallWs(forceTokenRefresh);
+      }, delay);
+    };
+
+    const sendThroughActiveWs = (frame: Record<string, any>): boolean => {
+      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+        try {
+          activeWs.send(JSON.stringify(frame));
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    };
+
+    if (typeof window !== 'undefined') {
+      (window as any).__wavelinkSendCallSignalWs = (payload: Record<string, any>) =>
+        sendThroughActiveWs({ type: 'call:signal', ...payload });
+    }
+
+    const connectCallWs = async (forceTokenRefresh = false) => {
+      if (isCleanedUp) return;
+      if (activeWs && (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
       try {
-        const idToken = (await auth.currentUser?.getIdToken().catch(() => '')) || '';
-        if (isCleanedUp || !idToken) return;
+        const idToken = (await auth.currentUser?.getIdToken(forceTokenRefresh).catch(() => '')) || '';
+        if (isCleanedUp || !idToken) {
+          scheduleReconnect(false);
+          return;
+        }
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${protocol}//${window.location.host}/api/chat/ws?token=${encodeURIComponent(idToken)}`;
         const ws = new WebSocket(wsUrl);
         activeWs = ws;
 
         ws.onopen = () => {
-          if (isCleanedUp) return;
-          ws.send(
-            JSON.stringify({
-              type: 'chat:join',
-              channelId: `user_${currentUser.uid}`,
-              userId: currentUser.uid,
-              name:
-                callWsUserProfileRef.current?.displayName ||
-                callWsDisplayNameRef.current ||
-                'Waver'
-            })
-          );
+          if (isCleanedUp) {
+            try { ws.close(); } catch {}
+            return;
+          }
+          reconnectAttempt = 0;
+          try {
+            ws.send(
+              JSON.stringify({
+                type: 'chat:join',
+                channelId: `user_${currentUser.uid}`,
+                userId: currentUser.uid,
+                name:
+                  callWsUserProfileRef.current?.displayName ||
+                  callWsDisplayNameRef.current ||
+                  'Waver'
+              })
+            );
+          } catch {}
+          if (pingTimer) clearInterval(pingTimer);
+          pingTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ type: 'ping' }));
+              } catch {}
+            }
+          }, 25000);
         };
 
         ws.onmessage = (event) => {
           if (isCleanedUp) return;
           try {
             const data = JSON.parse(event.data);
+            if (data.type === 'pong') return;
             const latestProfile = callWsUserProfileRef.current;
             if (data.type === 'call:signal' && data.targetUserId === currentUser.uid) {
+              try {
+                window.dispatchEvent(new CustomEvent('wavelink:call-signal', { detail: data }));
+              } catch {}
+
               const callerId = data.fromUserId || data.senderId;
               if (data.signalType === 'offer' && callerId && !handledCallIdsRef.current.has(data.callId)) {
                 const cachedCaller = getCachedUserProfile(callerId);
@@ -1739,17 +1809,54 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             console.warn('Incoming call signal parse notice:', err);
           }
         };
+
+        ws.onerror = () => {
+          if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
+        };
+
+        ws.onclose = (ev) => {
+          if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          if (activeWs === ws) activeWs = null;
+          if (!isCleanedUp) {
+            scheduleReconnect(ev.code === 1008);
+          }
+        };
       } catch {
-        // Non-blocking WebSocket setup
+        scheduleReconnect(false);
       }
     };
 
-    connectCallWs();
+    const handleReconnectTrigger = () => {
+      if (isCleanedUp) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!activeWs || (activeWs.readyState !== WebSocket.OPEN && activeWs.readyState !== WebSocket.CONNECTING)) {
+        reconnectAttempt = 0;
+        void connectCallWs(false);
+      }
+    };
+
+    window.addEventListener('online', handleReconnectTrigger);
+    document.addEventListener('visibilitychange', handleReconnectTrigger);
+    void connectCallWs(false);
+
     return () => {
       isCleanedUp = true;
-      if (activeWs && (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)) {
-        activeWs.close();
+      clearTimers();
+      window.removeEventListener('online', handleReconnectTrigger);
+      document.removeEventListener('visibilitychange', handleReconnectTrigger);
+      if (typeof window !== 'undefined' && (window as any).__wavelinkSendCallSignalWs) {
+        delete (window as any).__wavelinkSendCallSignalWs;
       }
+      if (activeWs && (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)) {
+        try { activeWs.close(); } catch {}
+      }
+      activeWs = null;
     };
   }, [currentUser?.uid]);
 
@@ -1826,27 +1933,40 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       updatedAt: new Date().toISOString()
     }).catch(() => {});
 
-    auth.currentUser
-      ?.getIdToken()
-      .then((idToken) => {
-        if (!idToken) return;
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(`${protocol}//${window.location.host}/api/chat/ws?token=${encodeURIComponent(idToken)}`);
-        ws.onopen = () => {
-          ws.send(
-            JSON.stringify({
-              type: 'call:signal',
-              callId,
-              senderId: currentUser?.uid,
-              senderName: userProfile?.displayName || currentUser?.displayName || 'Waver',
-              targetUserId: callerId,
-              signalType: 'declined'
-            })
-          );
-          setTimeout(() => ws.close(), 300);
-        };
-      })
-      .catch(() => {});
+    const declineSignal = {
+      callId,
+      senderId: currentUser?.uid,
+      fromUserId: currentUser?.uid,
+      fromName: userProfile?.displayName || currentUser?.displayName || 'Waver',
+      senderName: userProfile?.displayName || currentUser?.displayName || 'Waver',
+      targetUserId: callerId,
+      signalType: 'declined'
+    };
+
+    const sentOverSharedWs =
+      typeof window !== 'undefined' &&
+      typeof (window as any).__wavelinkSendCallSignalWs === 'function' &&
+      Boolean((window as any).__wavelinkSendCallSignalWs(declineSignal));
+
+    if (!sentOverSharedWs) {
+      auth.currentUser
+        ?.getIdToken()
+        .then((idToken) => {
+          if (!idToken) return;
+          const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const ws = new WebSocket(`${protocol}//${window.location.host}/api/chat/ws?token=${encodeURIComponent(idToken)}`);
+          ws.onopen = () => {
+            ws.send(
+              JSON.stringify({
+                type: 'call:signal',
+                ...declineSignal
+              })
+            );
+            setTimeout(() => ws.close(), 300);
+          };
+        })
+        .catch(() => {});
+    }
   };
 
   const handleQuickReplyDecline = async (rawMessage: string) => {
@@ -2113,14 +2233,23 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     normalizeChatConversationId
   ]);
 
-  // Initialize OneSignal Web Push SDK v16 once and link the signed-in Firebase UID
+  // Initialize OneSignal Web Push SDK v16 once, attach permission state re-sync fallback listeners on mount, and link the signed-in Firebase UID
+  const currentUidForPushRef = useRef<string | null>(currentUser?.uid || null);
+  currentUidForPushRef.current = currentUser?.uid || null;
+
   useEffect(() => {
     initOneSignal().catch(() => {});
+    const detachResyncListeners = attachOneSignalPermissionResyncListeners(
+      () => currentUidForPushRef.current
+    );
+    return detachResyncListeners;
   }, []);
 
   useEffect(() => {
     if (!currentUser?.uid) return;
-    loginOneSignalUser(currentUser.uid).catch(() => {});
+    loginOneSignalUser(currentUser.uid)
+      .then(() => resyncOneSignalPermissionAndSubscription(currentUser.uid))
+      .catch(() => {});
   }, [currentUser?.uid]);
 
   // Subscribe to foreground FCM pushes and render a clean in-app banner when the tab is open & visible

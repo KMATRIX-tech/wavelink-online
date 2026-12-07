@@ -6,7 +6,8 @@ import {
   getOneSignalAppId,
   isIOSDevice,
   isStandalonePWA,
-  requestOneSignalPushPermission
+  requestOneSignalPushPermission,
+  subscribeToOneSignalStateChanges
 } from '../services/oneSignalService';
 
 const PROMPT_DISMISSED_KEY = 'wavelink_push_prompt_snooze_until';
@@ -21,6 +22,16 @@ export const PushNotificationPrompt: React.FC = () => {
   const isIOS = isIOSDevice();
   const isStandalone = isStandalonePWA();
   const needsIOSHomeScreen = isIOS && !isStandalone;
+
+  useEffect(() => {
+    const unsub = subscribeToOneSignalStateChanges(() => {
+      const perm = getBrowserPermission();
+      if (perm === 'granted' || perm === 'denied') {
+        setVisible(false);
+      }
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     if (!currentUser?.uid || !userProfile) return;
@@ -40,7 +51,9 @@ export const PushNotificationPrompt: React.FC = () => {
 
     // Never prompt on initial load — wait patiently after sign-in
     const timer = setTimeout(() => {
-      setVisible(true);
+      if (getBrowserPermission() === 'default' || needsIOSHomeScreen) {
+        setVisible(true);
+      }
     }, 8000);
 
     return () => clearTimeout(timer);

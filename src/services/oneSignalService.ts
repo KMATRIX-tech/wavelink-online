@@ -179,11 +179,22 @@ export function isStandalonePWA(): boolean {
   );
 }
 
-export function getBrowserPermission(): NotificationPermission | 'unsupported' {
+export function getBrowserPermission(os?: OneSignalV16Instance | null): NotificationPermission | 'unsupported' {
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
-  return Notification.permission;
+  const nativePerm = Notification.permission;
+  if (nativePerm === 'granted' || nativePerm === 'denied') {
+    return nativePerm;
+  }
+  const osNative = os?.Notifications?.permissionNative;
+  if (osNative === 'granted' || osNative === 'denied') {
+    return osNative;
+  }
+  if (os?.Notifications?.permission === true) {
+    return 'granted';
+  }
+  return nativePerm;
 }
 
 function emitStateChange() {
@@ -411,7 +422,7 @@ function ensureOneSignalScriptTag(): Promise<boolean> {
   });
 }
 
-async function cleanupMisplacedOneSignalWorkers(): Promise<void> {
+async function cleanupConflictingOneSignalWorkers(): Promise<void> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
     const regs = await withTimeout(
@@ -427,10 +438,13 @@ async function cleanupMisplacedOneSignalWorkers(): Promise<void> {
           reg.installing?.scriptURL ||
           '';
         const scopeUrl = reg.scope || '';
-        if (
+        const isLegacySw = scriptUrl.endsWith('/sw.js');
+        const isOldScopedOneSignalSw =
           scriptUrl.toLowerCase().includes('onesignalsdk') &&
-          !scopeUrl.includes('/push/onesignal/')
-        ) {
+          scopeUrl.includes('/push/onesignal/');
+        const isStandaloneFcmRootSw = scriptUrl.endsWith('/firebase-messaging-sw.js');
+
+        if (isLegacySw || isOldScopedOneSignalSw || isStandaloneFcmRootSw) {
           return reg.unregister().catch(() => false);
         }
         return Promise.resolve(false);
@@ -443,8 +457,8 @@ async function cleanupMisplacedOneSignalWorkers(): Promise<void> {
 
 /**
  * Initializes OneSignal Web SDK v16 once with VITE_ONESIGNAL_APP_ID.
- * Uses OneSignal's site-root OneSignalSDKWorker.js under isolated scope /push/onesignal/
- * so WaveLink's PWA offline service worker at scope '/' never conflicts with it.
+ * Uses OneSignalSDKWorker.js directly from public/ under the root PWA scope '/'
+ * so OneSignal Web Push and WaveLink's PWA worker share the exact same root scope without conflicts.
  * Never prompts for permission automatically.
  */
 export function initOneSignal(): Promise<boolean> {
@@ -494,18 +508,19 @@ export function initOneSignal(): Promise<boolean> {
     window.OneSignalDeferred.push(async (OneSignal: OneSignalV16Instance) => {
       try {
         oneSignalInstance = OneSignal;
-        await cleanupMisplacedOneSignalWorkers();
+        await cleanupConflictingOneSignalWorkers();
         await withTimeout(
           OneSignal.init({
             appId,
             allowLocalhostAsSecureOrigin: true,
             serviceWorkerPath: 'OneSignalSDKWorker.js',
-            serviceWorkerParam: { scope: '/push/onesignal/' },
+            serviceWorkerUpdaterPath: 'OneSignalSDKUpdaterWorker.js',
+            serviceWorkerParam: { scope: '/' },
             notifyButton: { enable: false },
             welcomeNotification: { disable: true }
           }),
-          8000,
-          'OneSignal.init timed out while registering OneSignalSDKWorker.js.'
+          10000,
+          'OneSignal.init timed out while registering /OneSignalSDKWorker.js at scope /.'
         );
 
         attachOneSignalListeners(OneSignal);
@@ -530,6 +545,161 @@ export function initOneSignal(): Promise<boolean> {
   });
 
   return initPromise;
+}
+
+let resyncInFlightPromise: Promise<boolean> | null = null;
+
+/**
+ * Permission State Re-sync:
+ * Forces a fresh check of browser Notification / Permissions API state and calls
+ * OneSignal.User.PushSubscription.optIn() if browser permissions are granted,
+ * ensuring UI status immediately updates from "Not allowed/Subscribed" to active.
+ */
+export async function resyncOneSignalPermissionAndSubscription(
+  uid?: string | null
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (uid && uid.trim()) {
+    pendingLoginUid = uid.trim();
+  }
+  if (resyncInFlightPromise) {
+    return resyncInFlightPromise;
+  }
+
+  const exec = (async (): Promise<boolean> => {
+    let browserPermGranted = getBrowserPermission(oneSignalInstance) === 'granted';
+
+    if ('permissions' in navigator && typeof navigator.permissions?.query === 'function') {
+      try {
+        const permStatus = await navigator.permissions.query({
+          name: 'notifications' as PermissionName
+        });
+        if (permStatus?.state === 'granted') {
+          browserPermGranted = true;
+        }
+      } catch {
+        // Safari/older browsers may not support querying 'notifications' via Permissions API
+      }
+    }
+
+    const ready = await initOneSignal().catch(() => false);
+    if (!ready || !oneSignalInstance) {
+      emitStateChange();
+      return false;
+    }
+
+    if (
+      browserPermGranted ||
+      getBrowserPermission(oneSignalInstance) === 'granted' ||
+      oneSignalInstance.Notifications?.permission === true
+    ) {
+      if (!isManuallyOptedOut()) {
+        const sub = oneSignalInstance.User?.PushSubscription;
+        if (sub?.optIn && (!sub.optedIn || !sub.id)) {
+          try {
+            await withTimeout(
+              sub.optIn(),
+              8000,
+              'OneSignal PushSubscription.optIn() re-sync timed out.'
+            );
+            await waitForPushSubscriptionHydration(oneSignalInstance);
+          } catch (err: any) {
+            console.warn('[WaveLink OneSignal] Re-sync optIn() notice:', err?.message || err);
+          }
+        }
+        await runSubscriptionAndLoginHandshake(oneSignalInstance, uid || pendingLoginUid).catch(
+          () => {}
+        );
+      }
+    }
+
+    emitStateChange();
+    const diag = getOneSignalDiagnostics(uid || pendingLoginUid);
+    return Boolean(diag.permissionGranted && diag.subscribed);
+  })();
+
+  resyncInFlightPromise = exec.finally(() => {
+    resyncInFlightPromise = null;
+  });
+
+  return resyncInFlightPromise;
+}
+
+/**
+ * Attaches fallback permission state re-sync listeners right after the app mounts:
+ * - Immediate mount re-sync + short hydration check
+ * - Browser Permissions API 'change' listener
+ * - Window focus & document visibilitychange re-sync listeners
+ */
+export function attachOneSignalPermissionResyncListeners(
+  getUid: () => string | null | undefined
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  let disposed = false;
+  let lastTriggerAt = 0;
+  let permStatusRef: PermissionStatus | null = null;
+
+  const triggerResync = (forceImmediate = false) => {
+    if (disposed) return;
+    const now = Date.now();
+    if (!forceImmediate && now - lastTriggerAt < 1500) return;
+    lastTriggerAt = now;
+    void resyncOneSignalPermissionAndSubscription(getUid()).catch(() => {});
+  };
+
+  // Run immediately right after app mounts and once after SW hydration settle
+  triggerResync(true);
+  const settleTimer = window.setTimeout(() => {
+    triggerResync(true);
+  }, 1500);
+
+  const handleFocus = () => {
+    triggerResync(false);
+  };
+
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
+      triggerResync(false);
+    }
+  };
+
+  const handlePermissionChange = () => {
+    triggerResync(true);
+  };
+
+  window.addEventListener('focus', handleFocus, { passive: true });
+  document.addEventListener('visibilitychange', handleVisibilityChange, { passive: true });
+
+  if ('permissions' in navigator && typeof navigator.permissions?.query === 'function') {
+    navigator.permissions
+      .query({ name: 'notifications' as PermissionName })
+      .then((status) => {
+        if (disposed || !status) return;
+        permStatusRef = status;
+        if (typeof status.addEventListener === 'function') {
+          status.addEventListener('change', handlePermissionChange);
+        } else {
+          status.onchange = handlePermissionChange;
+        }
+      })
+      .catch(() => {});
+  }
+
+  return () => {
+    disposed = true;
+    window.clearTimeout(settleTimer);
+    window.removeEventListener('focus', handleFocus);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    if (permStatusRef) {
+      if (typeof permStatusRef.removeEventListener === 'function') {
+        permStatusRef.removeEventListener('change', handlePermissionChange);
+      } else if (permStatusRef.onchange === handlePermissionChange) {
+        permStatusRef.onchange = null;
+      }
+      permStatusRef = null;
+    }
+  };
 }
 
 /**

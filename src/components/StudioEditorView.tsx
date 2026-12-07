@@ -372,11 +372,15 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
     setCachedUploadedMediaUrl('');
     setCachedUploadedThumbUrl('');
 
-    const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name);
-    const isImage = file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|heic)$/i.test(file.name);
+    const isVideo =
+      file.type.startsWith('video/') ||
+      /\.(mp4|mov|webm|m4v|3gp|3g2|mkv|avi|ogv|mpeg|mpg|ts)$/i.test(file.name);
+    const isImage =
+      file.type.startsWith('image/') ||
+      /\.(jpg|jpeg|png|webp|gif|heic|heif|avif|bmp)$/i.test(file.name);
 
     if (!isVideo && !isImage) {
-      setErrorMsg('Only photos (JPEG, PNG, WebP, GIF) and videos (MP4, WebM, MOV) are allowed.');
+      setErrorMsg('Only photos (JPEG, PNG, WebP, GIF) and videos (MP4, MOV, WebM, M4V, 3GP, MKV) are allowed.');
       return;
     }
 
@@ -1034,7 +1038,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
           authorPhotoURL: authorPhoto,
           file: selectedFile,
           mediaType,
-          kind: mediaType === 'video' ? (kind === 'post' ? 'post' : 'reel') : 'post',
+          kind: mediaType === 'video' ? 'reel' : 'post',
           isProUser: true,
           caption: cleanedText,
           content: cleanedText,
@@ -1540,7 +1544,11 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
       <input
         ref={fileInputRef}
         type="file"
-        accept={kind === 'reel' ? 'video/*' : 'image/*,video/*'}
+        accept={
+          kind === 'reel'
+            ? 'video/*,.mp4,.mov,.m4v,.webm,.3gp,.mkv'
+            : 'image/*,video/*,.mp4,.mov,.m4v,.webm,.3gp,.mkv,.jpg,.jpeg,.png,.webp,.gif,.heic'
+        }
         multiple={kind === 'spark'}
         onChange={handleFileInputChange}
         className="hidden"
@@ -1548,7 +1556,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
       <input
         ref={sparkAddInputRef}
         type="file"
-        accept="image/*,video/*"
+        accept="image/*,video/*,.mp4,.mov,.m4v,.webm,.3gp,.mkv,.jpg,.jpeg,.png,.webp,.gif,.heic"
         onChange={(e) => {
           const f = e.target.files?.[0];
           e.target.value = '';
