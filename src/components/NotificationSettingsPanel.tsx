@@ -9,18 +9,14 @@ import {
 } from '../services/fcmService';
 import {
   checkNotifyServerHealth,
-  clearRecentSendResults,
   getOneSignalDiagnostics,
-  getRecentSendResults,
   initOneSignal,
   loginOneSignalUser,
   NotifyServerHealthResult,
   OneSignalDiagnostics,
-  OneSignalSendLogEntry,
   optOutOneSignalPush,
   requestOneSignalPushPermission,
   resyncOneSignalPermissionAndSubscription,
-  sendOneSignalNotifyRequest,
   subscribeToOneSignalStateChanges
 } from '../services/oneSignalService';
 import { AddToHomeScreenHintCard, PWAInstallButton } from './PWAInstallButton';
@@ -41,7 +37,6 @@ import {
   Loader2,
   Smartphone,
   ShieldCheck,
-  Send,
   Volume2,
   Info,
   RefreshCw,
@@ -49,7 +44,6 @@ import {
   Megaphone,
   Stethoscope,
   BatteryCharging,
-  Trash2,
   Share,
   PlusSquare
 } from 'lucide-react';
@@ -57,6 +51,9 @@ import {
 export const NotificationSettingsPanel: React.FC = () => {
   const { currentUser, userProfile, showGlobalToast } = useAuth();
   const { language, t } = useLanguage();
+  const savedDeviceCount = Array.isArray(userProfile?.pushSubscriptions)
+    ? userProfile.pushSubscriptions.length
+    : 0;
 
   const [settings, setSettings] = useState<UserNotificationSettings>(() => ({
     ...DEFAULT_NOTIFICATION_SETTINGS,
@@ -64,17 +61,13 @@ export const NotificationSettingsPanel: React.FC = () => {
   }));
 
   const [diagnostics, setDiagnostics] = useState<OneSignalDiagnostics>(() =>
-    getOneSignalDiagnostics(currentUser?.uid)
+    getOneSignalDiagnostics(currentUser?.uid, savedDeviceCount)
   );
   const [serverHealth, setServerHealth] = useState<NotifyServerHealthResult | null>(null);
-  const [sendHistory, setSendHistory] = useState<OneSignalSendLogEntry[]>(() =>
-    getRecentSendResults()
-  );
 
   const [isRechecking, setIsRechecking] = useState(false);
   const [isRequestingPermission, setIsRequestingPermission] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [isSendingTest, setIsSendingTest] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState<{
     type: 'success' | 'error' | 'info';
     text: string;
@@ -107,10 +100,9 @@ export const NotificationSettingsPanel: React.FC = () => {
         }
         await resyncOneSignalPermissionAndSubscription(currentUser?.uid).catch(() => false);
         const [health] = await Promise.all([checkNotifyServerHealth()]);
-        const nextDiag = getOneSignalDiagnostics(currentUser?.uid);
+        const nextDiag = getOneSignalDiagnostics(currentUser?.uid, savedDeviceCount);
         setDiagnostics(nextDiag);
         setServerHealth(health);
-        setSendHistory(getRecentSendResults());
 
         if (showMessage) {
           if (nextDiag.permission === 'denied') {
@@ -130,25 +122,20 @@ export const NotificationSettingsPanel: React.FC = () => {
               type: 'success',
               text: 'All 5 Notification Doctor checks are green! Ready to receive pushes even when WaveLink is closed.'
             });
-          } else if (!nextDiag.appIdConfigured) {
-            setStatusFeedback({
-              type: 'error',
-              text: 'VITE_ONESIGNAL_APP_ID is not configured yet. Add your OneSignal App ID to your environment variables.'
-            });
           } else if (!health.reachable) {
             setStatusFeedback({
               type: 'error',
-              text: health.error || 'Push server /health could not be reached.'
+              text: health.error || 'Push server could not be reached.'
             });
           } else if (!health.onesignalConfigured) {
             setStatusFeedback({
               type: 'info',
-              text: 'Server is reachable, but ONESIGNAL_REST_API_KEY is not configured on the server yet.'
+              text: 'Server is reachable, waiting on VAPID key configuration.'
             });
           } else {
             setStatusFeedback({
               type: 'info',
-              text: 'Tap "Turn on notifications" above to finish subscribing this device.'
+              text: 'Tap "Enable notifications" above to subscribe this device.'
             });
           }
         }
@@ -156,18 +143,17 @@ export const NotificationSettingsPanel: React.FC = () => {
         setIsRechecking(false);
       }
     },
-    [currentUser?.uid]
+    [currentUser?.uid, savedDeviceCount]
   );
 
-  // Run Notification Doctor check on mount and subscribe to live OneSignal SDK / send-log updates
+  // Run Notification Doctor check on mount and subscribe to live push state updates
   useEffect(() => {
     runDoctorChecks(false);
     const unsub = subscribeToOneSignalStateChanges(() => {
-      setDiagnostics(getOneSignalDiagnostics(currentUser?.uid));
-      setSendHistory(getRecentSendResults());
+      setDiagnostics(getOneSignalDiagnostics(currentUser?.uid, savedDeviceCount));
     });
     return unsub;
-  }, [currentUser?.uid, runDoctorChecks]);
+  }, [currentUser?.uid, savedDeviceCount, runDoctorChecks]);
 
   const handleTurnOnNotifications = async () => {
     if (!currentUser) return;
@@ -175,14 +161,14 @@ export const NotificationSettingsPanel: React.FC = () => {
     setStatusFeedback(null);
     try {
       const result = await requestOneSignalPushPermission(currentUser.uid);
-      setDiagnostics(getOneSignalDiagnostics(currentUser.uid));
+      setDiagnostics(getOneSignalDiagnostics(currentUser.uid, Math.max(savedDeviceCount, result.success ? 1 : 0)));
       if (result.success) {
         setStatusFeedback({
           type: 'success',
           text:
             language === 'sw'
-              ? 'Arifa za simu zimewashwa kupitia OneSignal!'
-              : 'Notifications are now On! Your device is subscribed and linked to your account.'
+              ? 'Arifa za simu zimewashwa! Kifaa hiki kimeunganishwa na akaunti yako.'
+              : 'Notifications are now On! This device is subscribed and saved to your account.'
         });
         showGlobalToast(
           language === 'sw'
@@ -211,7 +197,7 @@ export const NotificationSettingsPanel: React.FC = () => {
     setStatusFeedback(null);
     try {
       await optOutOneSignalPush();
-      setDiagnostics(getOneSignalDiagnostics(currentUser.uid));
+      setDiagnostics(getOneSignalDiagnostics(currentUser.uid, savedDeviceCount));
       setStatusFeedback({
         type: 'success',
         text:
@@ -263,45 +249,6 @@ export const NotificationSettingsPanel: React.FC = () => {
     }
   };
 
-  const handleSendRealServerPush = async () => {
-    if (!currentUser?.uid) return;
-    setIsSendingTest(true);
-    setStatusFeedback(null);
-    try {
-      const subRes = await requestOneSignalPushPermission(currentUser.uid);
-      if (!subRes.success) {
-        const errText = `Subscription failed: ${subRes.error || 'Permission denied or unsupported'}`;
-        setStatusFeedback({ type: 'error', text: errText });
-        showGlobalToast(errText);
-        return;
-      }
-
-      const resp = await sendOneSignalNotifyRequest({
-        type: 'test',
-        recipientUid: currentUser.uid,
-        conversationId: 'notification_doctor'
-      });
-      setSendHistory(getRecentSendResults());
-      if (resp.ok) {
-        const successText = `Success (HTTP ${resp.status || 200}): Test push delivered successfully (Recipients: ${resp.recipients ?? 1}).`;
-        setStatusFeedback({ type: 'success', text: successText });
-        showGlobalToast(successText);
-      } else {
-        const errText = `Server push failed (HTTP ${resp.status || 500}): ${resp.error || 'Unknown error'}`;
-        setStatusFeedback({ type: 'error', text: errText });
-        showGlobalToast(errText);
-      }
-    } catch (err: any) {
-      const status = err?.status || 500;
-      const errText = `Test Push Error (HTTP ${status}): ${err?.message || String(err)}`;
-      setStatusFeedback({ type: 'error', text: errText });
-      showGlobalToast(errText);
-    } finally {
-      setIsSendingTest(false);
-      setDiagnostics(getOneSignalDiagnostics(currentUser.uid));
-    }
-  };
-
   const statusKind: 'on' | 'blocked' | 'not_set_up' =
     diagnostics.permission === 'denied'
       ? 'blocked'
@@ -341,15 +288,15 @@ export const NotificationSettingsPanel: React.FC = () => {
           ? diagnostics.isIOS && !diagnostics.isStandalonePWA
             ? 'Install to iPhone Home Screen first'
             : 'Unsupported in this browser'
-          : 'Not asked yet — tap "Turn on notifications"'
+          : 'Not asked yet — tap "Enable notifications"'
     },
     {
       id: 'sdk',
-      label: 'SDK ready',
+      label: 'Service Worker',
       ok: diagnostics.sdkReady,
       detail: diagnostics.sdkReady
-        ? `OneSignal v16 active (${diagnostics.appIdPreview})`
-        : diagnostics.sdkError || 'Waiting for OneSignal SDK…'
+        ? 'Native Web Push active (/sw.js)'
+        : diagnostics.sdkError || 'Waiting for Service Worker…'
     },
     {
       id: 'subscribed',
@@ -357,31 +304,31 @@ export const NotificationSettingsPanel: React.FC = () => {
       ok: diagnostics.subscribed,
       detail: diagnostics.subscribed
         ? diagnostics.subscriptionId
-          ? `Push subscription active (${diagnostics.subscriptionId.slice(0, 10)}…)`
-          : 'Opted in to OneSignal Web Push'
+          ? `Device push endpoint active`
+          : 'Subscribed to Web Push'
         : 'Not subscribed yet'
     },
     {
       id: 'linked',
-      label: 'User linked',
+      label: 'Saved devices',
       ok: diagnostics.userLinked,
       detail: diagnostics.userLinked
-        ? `Linked as ${diagnostics.expectedUid?.slice(0, 10)}…`
+        ? `${diagnostics.savedDeviceCount} device${diagnostics.savedDeviceCount === 1 ? '' : 's'} linked to account`
         : diagnostics.expectedUid
-        ? 'Not linked to your account ID yet'
+        ? 'No saved devices on account yet'
         : 'Sign in required'
     },
     {
       id: 'server',
-      label: 'Server reachable',
+      label: 'Push server',
       ok: Boolean(serverHealth?.reachable && serverHealth?.onesignalConfigured),
       detail: !serverHealth
-        ? 'Checking /health…'
+        ? 'Checking server…'
         : !serverHealth.reachable
         ? serverHealth.error || `Unreachable (HTTP ${serverHealth.httpStatus})`
         : !serverHealth.onesignalConfigured
-        ? `Reachable (${serverHealth.latencyMs}ms), but ONESIGNAL_REST_API_KEY / App ID missing on server`
-        : `Online & configured (${serverHealth.latencyMs}ms)`
+        ? `Reachable (${serverHealth.latencyMs}ms), VAPID key missing`
+        : `Online & VAPID ready (${serverHealth.latencyMs}ms)`
     }
   ];
 
@@ -561,7 +508,7 @@ export const NotificationSettingsPanel: React.FC = () => {
                 {t('notif.kind_explanation')}
               </p>
               <p className="text-[11px] text-stone-500 mt-1.5 font-medium">
-                Powered by <strong>OneSignal Web Push</strong> • Delivers messages &amp; calls even when WaveLink is closed.
+                Powered by <strong>Native Web Push</strong> • Delivers messages, calls &amp; alerts to all your saved devices even when WaveLink is closed.
               </p>
             </div>
           </div>
@@ -664,7 +611,7 @@ export const NotificationSettingsPanel: React.FC = () => {
             <div>
               <h4 className="text-sm font-extrabold text-stone-900">Notification Doctor</h4>
               <p className="text-xs text-stone-500">
-                Live health check for OneSignal Web Push &amp; your Render push server
+                Live health check for Web Push notifications &amp; saved device sync
               </p>
             </div>
           </div>
@@ -678,17 +625,6 @@ export const NotificationSettingsPanel: React.FC = () => {
             >
               <RefreshCw size={13} className={isRechecking ? 'animate-spin' : ''} />
               <span>{isRechecking ? 'Checking...' : 'Re-check'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleSendRealServerPush}
-              disabled={isSendingTest}
-              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer"
-            >
-              {isSendingTest ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
-              <span>
-                {isSendingTest ? 'Sending...' : 'Send me a REAL push through the server'}
-              </span>
             </button>
           </div>
         </div>
@@ -727,94 +663,6 @@ export const NotificationSettingsPanel: React.FC = () => {
               </p>
             </div>
           ))}
-        </div>
-
-        {/* Last 5 Send Results with Exact Errors */}
-        <div className="pt-3 border-t border-stone-100 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-extrabold uppercase tracking-wider text-stone-500">
-              Last 5 push send results
-            </span>
-            {sendHistory.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  clearRecentSendResults();
-                  setSendHistory([]);
-                }}
-                className="text-[11px] font-bold text-stone-500 hover:text-rose-600 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Trash2 size={11} />
-                <span>Clear log</span>
-              </button>
-            )}
-          </div>
-
-          {sendHistory.length === 0 ? (
-            <div className="p-3 rounded-xl bg-stone-50 border border-stone-200/70 text-xs text-stone-500">
-              No push attempts recorded on this device yet. Tap{' '}
-              <strong>Send me a REAL push through the server</strong> above to test end-to-end delivery.
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              {sendHistory.map((entry) => {
-                const fullJsonError = !entry.ok ? entry.rawResponse || entry.detail : undefined;
-                return (
-                  <div
-                    key={entry.id}
-                    className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-3 ${
-                      entry.ok
-                        ? 'bg-emerald-50/50 border-emerald-200/80 text-emerald-950'
-                        : 'bg-rose-50/60 border-rose-200/80 text-rose-950'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                      {entry.ok ? (
-                        <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
-                      ) : (
-                        <XCircle size={14} className="text-rose-600 shrink-0 mt-0.5" />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap font-bold">
-                          <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-black/5">
-                            {entry.type}
-                          </span>
-                          <span>HTTP {entry.httpStatus || 'ERR'}</span>
-                          {entry.attempts && entry.attempts > 1 && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                              {entry.attempts} attempts
-                            </span>
-                          )}
-                          {entry.oneSignalId && (
-                            <span className="text-[10px] font-mono text-emerald-700 truncate">
-                              id: {entry.oneSignalId}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] mt-0.5 break-words opacity-95 font-medium">
-                          {entry.ok
-                            ? entry.detail || 'Delivered to OneSignal'
-                            : entry.error || 'Unknown push error'}
-                        </p>
-                        {!entry.ok && fullJsonError && (
-                          <pre className="mt-1.5 p-2 rounded-lg bg-rose-950/5 border border-rose-200/80 text-[10px] font-mono text-rose-900 whitespace-pre-wrap break-all overflow-x-auto">
-                            {fullJsonError}
-                          </pre>
-                        )}
-                      </div>
-                    </div>
-                    <span className="text-[10px] text-stone-500 shrink-0 whitespace-nowrap">
-                      {new Date(entry.timestamp).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        second: '2-digit'
-                      })}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </div>
       </div>
 
@@ -1081,7 +929,7 @@ export const NotificationSettingsPanel: React.FC = () => {
       <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/80 flex items-center gap-2.5 text-[11px] text-stone-500">
         <ShieldCheck size={15} className="text-emerald-600 shrink-0" />
         <span>
-          Privacy-first push: server-built fixed alert text (&ldquo;New message&rdquo;, &ldquo;Sent a photo&rdquo;, &ldquo;Voice note&rdquo;, &ldquo;Incoming call&rdquo;), strict sign-in verification, rate limits, and automatic OneSignal logout when you sign out.
+          Privacy-first push: server-built fixed alert text (&ldquo;New message&rdquo;, &ldquo;Sent a photo&rdquo;, &ldquo;Voice note&rdquo;, &ldquo;Incoming call&rdquo;), strict sign-in verification, rate limits, and per-device unsubscribe when you sign out.
         </span>
       </div>
     </div>

@@ -20,6 +20,7 @@ import {
   UserNotificationSettings
 } from '../types';
 import { DEFAULT_NOTIFICATION_SETTINGS } from './fcmService';
+import { triggerOneSignalNotifyNonBlocking, type OneSignalNotifyType } from './oneSignalService';
 
 export interface SendNotificationParams {
   recipientId: string;
@@ -121,6 +122,27 @@ export async function sendNotification(params: SendNotificationParams): Promise<
 
     const sanitized = cleanFirestoreData(notification);
     await setDoc(doc(db, 'notifications', notifId), sanitized);
+
+    // Trigger automatic background Web Push for social/community alerts (chat messages & calls dispatch via ChatChannelsView/CallingModal)
+    if (
+      params.type !== 'message' &&
+      params.type !== 'incoming_call' &&
+      currentAuthUser?.uid &&
+      currentAuthUser.uid === actorId
+    ) {
+      const pushType: OneSignalNotifyType = (
+        ['follow', 'post_like', 'post_reaction', 'spark_like', 'post_comment', 'post_reply', 'post_tip', 'post_boost', 'payment_verified', 'announcement', 'challenge', 'system'].includes(params.type)
+          ? params.type
+          : 'system'
+      ) as OneSignalNotifyType;
+      triggerOneSignalNotifyNonBlocking({
+        type: pushType,
+        recipientUid: params.recipientId,
+        title: safeTitle,
+        body: safeBody,
+        entityId: params.entityId
+      });
+    }
   } catch (err) {
     console.warn('Notification dispatch error (non-fatal):', err);
   }

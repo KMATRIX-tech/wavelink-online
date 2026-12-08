@@ -38,6 +38,7 @@
         "guidelinesAcceptedAt": { "type": "string" },
         "guidelinesVersion": { "type": "string" },
         "chatThemes": { "type": "object" },
+        "pushSubscriptions": { "type": "array" },
         "isSubAdmin": { "type": "boolean" },
         "role": { "type": "string", "enum": ["super_admin", "sub_admin", "user"] },
         "hasBlueStar": { "type": "boolean" },

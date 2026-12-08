@@ -248,6 +248,19 @@ export interface UserNotificationSettings {
   updatedAt?: string;
 }
 
+export interface PushSubscriptionEntry {
+  endpoint: string;
+  expirationTime?: number | null;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+  deviceId?: string;
+  deviceName?: string;
+  platform?: string;
+  updatedAt?: string;
+}
+
 export interface FcmTokenEntry {
   token: string;
   deviceId: string;
@@ -320,6 +333,7 @@ export interface UserProfile {
   banReason?: string;
   strikeHistory?: UserStrikeEntry[];
   fcmTokens?: FcmTokenEntry[];
+  pushSubscriptions?: PushSubscriptionEntry[];
   appearanceTheme?: AppearanceTheme;
   chatThemes?: Record<string, ChatThemePreference>;
   customBackground?: CustomAppBackground | null;

@@ -740,40 +740,7 @@ export async function syncExistingDeviceTokenState(
 }
 
 /**
- * Triggers a real test push notification via the backend server (`/api/notifications/send-test`).
- */
-export async function sendTestPushNotificationToSelf(): Promise<{
-  sent: boolean;
-  successCount?: number;
-  totalTokens?: number;
-  invalidRemovedCount?: number;
-  reason?: string;
-  error?: string;
-}> {
-  const headers = await getAuthHeaders();
-  const resp = await apiFetch('/api/notifications/send-test', {
-    method: 'POST',
-    headers
-  });
-  const data = await safeReadApiJson<{
-    sent: boolean;
-    successCount?: number;
-    totalTokens?: number;
-    invalidRemovedCount?: number;
-    reason?: string;
-    error?: string;
-  }>(resp);
-  if (!resp.ok) {
-    return {
-      sent: false,
-      error: data?.error || `Server returned ${resp.status}`
-    };
-  }
-  return data;
-}
-
-/**
- * Attaches a foreground FCM message listener when permission is granted.
+ * Attaches a foreground push message listener when permission is granted.
  */
 export function subscribeToForegroundPushMessages(
   onPayload: (payload: {

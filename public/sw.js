@@ -1,60 +1,151 @@
 // WaveLink Native Web Push Service Worker
 
-self.addEventListener('push', function (event) {
-  let data = { title: 'WaveLink', body: 'New notification', url: '/' };
-  try {
-    if (event.data) {
-      data = event.data.json();
-    }
-  } catch (e) {
-    if (event.data) {
-      data.body = event.data.text();
-    }
-  }
-
-  const title = data.title || 'WaveLink';
-  const options = {
-    body: data.body || 'New message or update on WaveLink',
-    icon: data.icon || '/pwa-192x192.png',
-    badge: data.badge || '/pwa-192x192.png',
-    data: { url: data.url || '/', ...data.data },
-    actions: data.actions || [],
-    tag: data.tag || 'wavelink-notification',
-    renotify: true
-  };
-
-  event.waitUntil(
-    self.registration.showNotification(title, options)
-  );
-});
-
-self.addEventListener('notificationclick', function (event) {
-  event.notification.close();
-  const targetUrl = event.notification.data?.url || '/';
-
-  event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-      for (let i = 0; i < windowClients.length; i++) {
-        const client = windowClients[i];
-        if (client.url && 'focus' in client) {
-          client.focus();
-          if (client.url !== targetUrl && 'navigate' in client) {
-            return client.navigate(targetUrl);
-          }
-          return;
-        }
-      }
-      if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
-      }
-    })
-  );
-});
-
-self.addEventListener('install', (event) => {
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener('push', (event) => {
+  let data = {
+    title: 'WaveLink',
+    body: 'New message or update on WaveLink',
+    url: '/',
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag: 'wavelink-notification',
+    requireInteraction: false,
+    actions: [],
+    data: {}
+  };
+
+  try {
+    if (event.data) {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        data = { ...data, ...parsed };
+      }
+    }
+  } catch {
+    try {
+      if (event.data) {
+        const text = event.data.text();
+        if (text) data.body = text;
+      }
+    } catch {
+      // ignore malformed payload
+    }
+  }
+
+  const title = String(data.title || 'WaveLink');
+  const rawUrl = String(data.url || (data.data && data.data.url) || '/');
+  const notifData = {
+    ...(data.data && typeof data.data === 'object' ? data.data : {}),
+    url: rawUrl
+  };
+
+  const options = {
+    body: String(data.body || 'New message or update on WaveLink'),
+    icon: data.icon || '/pwa-192x192.png',
+    badge: data.badge || '/pwa-192x192.png',
+    data: notifData,
+    actions: Array.isArray(data.actions) ? data.actions : [],
+    tag: String(data.tag || (notifData.conversationId ? `chat_${notifData.conversationId}` : 'wavelink-notification')),
+    renotify: true,
+    requireInteraction: Boolean(data.requireInteraction)
+  };
+
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(title, options),
+      self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then((windowClients) => {
+          for (const client of windowClients) {
+            if (client.visibilityState === 'visible') {
+              client.postMessage({
+                type: 'WAVELINK_FOREGROUND_PUSH',
+                title,
+                body: options.body,
+                icon: options.icon,
+                data: notifData
+              });
+            }
+          }
+        })
+        .catch(() => {})
+    ])
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+
+  const notifData =
+    event.notification.data && typeof event.notification.data === 'object'
+      ? { ...event.notification.data }
+      : {};
+  const action = event.action || '';
+
+  let targetUrlObj;
+  try {
+    targetUrlObj = new URL(String(notifData.url || '/'), self.location.origin);
+  } catch {
+    targetUrlObj = new URL('/', self.location.origin);
+  }
+
+  if (action === 'answer_call') {
+    targetUrlObj.searchParams.set('callAction', 'answer');
+  } else if (action === 'decline_call') {
+    targetUrlObj.searchParams.set('callAction', 'decline');
+  }
+
+  const targetHref = targetUrlObj.href;
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(async (windowClients) => {
+        // Prefer any same-origin window client (PWA standalone or browser tab)
+        const matchingClient =
+          windowClients.find(
+            (c) => c.url && c.url.startsWith(self.location.origin) && 'focus' in c
+          ) || windowClients.find((c) => 'focus' in c);
+
+        if (matchingClient) {
+          try {
+            await matchingClient.focus();
+          } catch {
+            // focus may fail on certain browsers; still dispatch message
+          }
+
+          if (action === 'answer_call' || action === 'decline_call') {
+            matchingClient.postMessage({
+              type: 'WAVELINK_CALL_NOTIFICATION_ACTION',
+              action: action === 'decline_call' ? 'decline' : 'answer',
+              callId: notifData.callId || '',
+              callerId: notifData.senderUid || notifData.callerId || '',
+              callerName: notifData.senderName || notifData.callerName || '',
+              callType: notifData.callType === 'voice' ? 'voice' : 'video'
+            });
+            return matchingClient;
+          }
+
+          matchingClient.postMessage({
+            type: 'WAVELINK_NOTIFICATION_CLICK',
+            url: targetHref,
+            data: notifData
+          });
+          return matchingClient;
+        }
+
+        // App is completely closed: launch the app directly into the target chat / call / screen
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetHref);
+        }
+        return undefined;
+      })
+  );
 });

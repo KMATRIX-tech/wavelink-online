@@ -194,7 +194,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     if (typeof window === 'undefined') return '';
     try {
       const params = new URLSearchParams(window.location.search);
-      return (params.get('chat') || params.get('channelId') || '').trim();
+      return (params.get('openChat') || params.get('chat') || params.get('channelId') || '').trim();
     } catch {
       return '';
     }

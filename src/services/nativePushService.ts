@@ -1,4 +1,6 @@
-import { auth } from '../firebase';
+import { auth, db, detectClientDeviceMetadata } from '../firebase';
+import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import type { PushSubscriptionEntry } from '../types';
 
 export interface OneSignalDiagnostics {
   appId: string;
@@ -17,13 +19,30 @@ export interface OneSignalDiagnostics {
   subscribed: boolean;
   userLinked: boolean;
   expectedUid: string | null;
+  savedDeviceCount: number;
   isIOS: boolean;
   isStandalonePWA: boolean;
   appIdPreview: string;
   sdkError: string | null;
 }
 
-export type OneSignalNotifyType = 'message' | 'photo' | 'voice' | 'call' | 'test';
+export type OneSignalNotifyType =
+  | 'message'
+  | 'photo'
+  | 'voice'
+  | 'call'
+  | 'follow'
+  | 'post_like'
+  | 'post_reaction'
+  | 'spark_like'
+  | 'post_comment'
+  | 'post_reply'
+  | 'post_tip'
+  | 'post_boost'
+  | 'payment_verified'
+  | 'announcement'
+  | 'challenge'
+  | 'system';
 
 export interface TriggerNotifyParams {
   type: OneSignalNotifyType;
@@ -31,6 +50,9 @@ export interface TriggerNotifyParams {
   conversationId?: string;
   callId?: string;
   callType?: 'voice' | 'video';
+  title?: string;
+  body?: string;
+  entityId?: string;
 }
 
 export interface NotifyServerHealthResult {
@@ -44,32 +66,29 @@ export interface NotifyServerHealthResult {
   latencyMs?: number;
 }
 
-export interface OneSignalSendLogEntry {
-  id: string;
-  timestamp: string;
-  type: string;
-  recipientUid: string;
-  success: boolean;
-  ok?: boolean;
-  rawResponse?: any;
-  detail?: string;
-  httpStatus?: number;
-  attempts?: number;
-  oneSignalId?: string;
-  error?: string;
+const PUSH_ENDPOINT_STORAGE_KEY = 'wavelink_push_endpoint';
+const pushStateListeners = new Set<(state: { subscribed: boolean; permission: string }) => void>();
+
+let cachedSubscribedEndpoint: string | null =
+  typeof window !== 'undefined' ? localStorage.getItem(PUSH_ENDPOINT_STORAGE_KEY) : null;
+let cachedLastError: string | null = null;
+let cachedServerVapidOk = true;
+
+function emitPushStateChange(): void {
+  const state = {
+    subscribed: Boolean(cachedSubscribedEndpoint) && getBrowserPermission() === 'granted',
+    permission: getBrowserPermission()
+  };
+  pushStateListeners.forEach((cb) => {
+    try {
+      cb(state);
+    } catch {
+      // ignore subscriber callback error
+    }
+  });
 }
 
-const recentSendLogs: OneSignalSendLogEntry[] = [];
-
-export function clearRecentSendResults(): void {
-  recentSendLogs.length = 0;
-}
-
-export function getRecentSendResults(): OneSignalSendLogEntry[] {
-  return [...recentSendLogs];
-}
-
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
+export function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
   const rawData = window.atob(base64);
@@ -78,6 +97,14 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
     outputArray[i] = rawData.charCodeAt(i);
   }
   return outputArray;
+}
+
+function uint8ArraysEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 async function getAuthToken(): Promise<string | null> {
@@ -101,8 +128,9 @@ export async function fetchVapidPublicKey(): Promise<string | null> {
   try {
     const res = await fetch('/api/push/vapid-public-key');
     const data = await res.json();
-    if (data && data.ok && typeof data.publicKey === 'string') {
-      return data.publicKey;
+    if (data && data.ok && typeof data.publicKey === 'string' && data.publicKey.trim()) {
+      cachedServerVapidOk = true;
+      return data.publicKey.trim();
     }
   } catch (err) {
     console.error('[WaveLink Push] Failed to fetch VAPID public key:', err);
@@ -110,56 +138,264 @@ export async function fetchVapidPublicKey(): Promise<string | null> {
   return DEFAULT_VAPID_PUBLIC_KEY;
 }
 
-export async function subscribeToNativePush(uid?: string): Promise<{ success: boolean; error?: string; permission: NotificationPermission | 'unsupported'; subscriptionId?: string }> {
+async function ensureServiceWorkerReady(): Promise<ServiceWorkerRegistration> {
+  let reg = await navigator.serviceWorker.getRegistration('/');
+  if (!reg) {
+    reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  }
+  return Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<ServiceWorkerRegistration>((resolve) => setTimeout(() => resolve(reg!), 4000))
+  ]);
+}
+
+function toPushSubscriptionEntry(subscription: PushSubscription): PushSubscriptionEntry | null {
+  const json = subscription.toJSON();
+  const endpoint = String(json.endpoint || subscription.endpoint || '').trim();
+  const p256dh = String(json.keys?.p256dh || '').trim();
+  const authKey = String(json.keys?.auth || '').trim();
+  if (!endpoint.startsWith('https://') || !p256dh || !authKey) return null;
+
+  const meta = detectClientDeviceMetadata();
+  return {
+    endpoint,
+    expirationTime: json.expirationTime ?? null,
+    keys: {
+      p256dh,
+      auth: authKey
+    },
+    deviceId: meta.deviceId,
+    deviceName: meta.deviceName,
+    platform: meta.platform,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+async function savePushSubscriptionToUserFirestore(
+  uid: string,
+  entry: PushSubscriptionEntry
+): Promise<boolean> {
+  try {
+    const userRef = doc(db, 'users', uid);
+    const snap = await getDoc(userRef);
+    const existing: PushSubscriptionEntry[] =
+      snap.exists() && Array.isArray(snap.data()?.pushSubscriptions)
+        ? snap.data()!.pushSubscriptions
+        : [];
+
+    const filtered = existing.filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      if (item.endpoint === entry.endpoint) return false;
+      if (entry.deviceId && item.deviceId && item.deviceId === entry.deviceId) return false;
+      return true;
+    });
+
+    const nextList = [...filtered, entry].slice(-10);
+    await updateDoc(userRef, {
+      pushSubscriptions: nextList,
+      updatedAt: new Date().toISOString()
+    });
+    return true;
+  } catch (err) {
+    console.warn('[WaveLink Push] Client Firestore fallback write notice:', err);
+    return false;
+  }
+}
+
+async function removePushSubscriptionFromUserFirestore(
+  uid: string,
+  endpoint?: string,
+  deviceId?: string
+): Promise<void> {
+  try {
+    const userRef = doc(db, 'users', uid);
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) return;
+    const existing: PushSubscriptionEntry[] = Array.isArray(snap.data()?.pushSubscriptions)
+      ? snap.data()!.pushSubscriptions
+      : [];
+    const nextList = existing.filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      if (endpoint && item.endpoint === endpoint) return false;
+      if (!endpoint && deviceId && item.deviceId === deviceId) return false;
+      return true;
+    });
+    if (nextList.length !== existing.length) {
+      await updateDoc(userRef, {
+        pushSubscriptions: nextList,
+        updatedAt: new Date().toISOString()
+      });
+    }
+  } catch {
+    // non-fatal cleanup
+  }
+}
+
+async function persistSubscriptionOnBackend(
+  uid: string,
+  subscription: PushSubscription
+): Promise<{ ok: boolean; error?: string; deviceCount?: number }> {
+  const entry = toPushSubscriptionEntry(subscription);
+  if (!entry) {
+    return { ok: false, error: 'Browser returned an incomplete PushSubscription.' };
+  }
+
+  const token = await getAuthToken();
+  if (!token) {
+    return { ok: false, error: 'Please sign in to save push notifications to your account.' };
+  }
+
+  const res = await fetch('/api/push/subscribe', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      subscription: {
+        endpoint: entry.endpoint,
+        expirationTime: entry.expirationTime ?? null,
+        keys: entry.keys
+      },
+      deviceId: entry.deviceId,
+      deviceName: entry.deviceName,
+      platform: entry.platform
+    })
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok) {
+    const savedDirect = await savePushSubscriptionToUserFirestore(uid, entry);
+    if (!savedDirect) {
+      return {
+        ok: false,
+        error: data?.error || `Failed to save push subscription (HTTP ${res.status}).`
+      };
+    }
+  } else if (!data.persistedToDb) {
+    await savePushSubscriptionToUserFirestore(uid, entry);
+  }
+
+  cachedSubscribedEndpoint = entry.endpoint;
+  try {
+    localStorage.setItem(PUSH_ENDPOINT_STORAGE_KEY, entry.endpoint);
+  } catch {
+    // ignore storage errors
+  }
+  emitPushStateChange();
+  return { ok: true, deviceCount: data?.deviceCount };
+}
+
+async function getOrCreateMatchingPushSubscription(
+  registration: ServiceWorkerRegistration,
+  vapidPublicKey: string
+): Promise<PushSubscription> {
+  const applicationServerKey = urlBase64ToUint8Array(vapidPublicKey);
+  let subscription = await registration.pushManager.getSubscription();
+
+  if (subscription && subscription.options?.applicationServerKey) {
+    const existingKey = new Uint8Array(subscription.options.applicationServerKey);
+    if (!uint8ArraysEqual(existingKey, applicationServerKey)) {
+      await subscription.unsubscribe().catch(() => {});
+      subscription = null;
+    }
+  }
+
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: applicationServerKey as any
+    });
+  }
+
+  return subscription;
+}
+
+export async function subscribeToNativePush(
+  uid?: string
+): Promise<{
+  success: boolean;
+  error?: string;
+  permission: NotificationPermission | 'unsupported';
+  subscriptionId?: string;
+}> {
   const currentPerm = getBrowserPermission();
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-    return { success: false, error: 'Push notifications are not supported by this browser.', permission: currentPerm };
+  if (
+    typeof window === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    cachedLastError = 'Push notifications are not supported by this browser.';
+    return { success: false, error: cachedLastError, permission: currentPerm };
   }
 
   try {
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') {
-      return { success: false, error: 'Notification permission was denied.', permission };
+      cachedLastError = 'Notification permission was denied.';
+      emitPushStateChange();
+      return { success: false, error: cachedLastError, permission };
     }
 
-    const registration = await navigator.serviceWorker.ready;
+    const registration = await ensureServiceWorkerReady();
     const vapidPublicKey = await fetchVapidPublicKey();
     if (!vapidPublicKey) {
-      return { success: false, error: 'Failed to retrieve VAPID public key from server.', permission };
+      cachedLastError = 'Failed to retrieve VAPID public key from server.';
+      return { success: false, error: cachedLastError, permission };
     }
 
-    const convertedKey = urlBase64ToUint8Array(vapidPublicKey);
-    let subscription = await registration.pushManager.getSubscription();
-    if (!subscription) {
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: convertedKey as any
-      });
+    const targetUid = uid || auth.currentUser?.uid;
+    if (!targetUid) {
+      cachedLastError = 'User must be signed in to register push notifications.';
+      return { success: false, error: cachedLastError, permission };
     }
 
-    const token = await getAuthToken();
-    if (!token) {
-      return { success: false, error: 'User must be signed in to register push subscription.', permission };
+    const subscription = await getOrCreateMatchingPushSubscription(registration, vapidPublicKey);
+    const saved = await persistSubscriptionOnBackend(targetUid, subscription);
+    if (!saved.ok) {
+      cachedLastError = saved.error || 'Failed to store push subscription.';
+      return { success: false, error: cachedLastError, permission };
     }
 
-    const res = await fetch('/api/push/subscribe', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify({ subscription, userId: uid || auth.currentUser?.uid })
-    });
-
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      return { success: false, error: data?.error || 'Failed to save push subscription on server.', permission };
-    }
-
-    return { success: true, permission, subscriptionId: 'native-sub' };
+    cachedLastError = null;
+    return {
+      success: true,
+      permission,
+      subscriptionId: subscription.endpoint
+    };
   } catch (err: any) {
+    const errMsg = err?.message || String(err) || 'Failed to subscribe to push.';
+    cachedLastError = errMsg;
     console.error('[WaveLink Push Subscription Error]:', err);
-    return { success: false, error: err?.message || String(err) || 'Failed to subscribe to push.', permission: getBrowserPermission() };
+    return { success: false, error: errMsg, permission: getBrowserPermission() };
+  }
+}
+
+export async function syncExistingPushSubscription(uid?: string): Promise<void> {
+  const targetUid = uid || auth.currentUser?.uid;
+  if (!targetUid) return;
+  if (
+    typeof window === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return;
+  }
+  if (getBrowserPermission() !== 'granted') {
+    cachedSubscribedEndpoint = null;
+    emitPushStateChange();
+    return;
+  }
+
+  try {
+    const registration = await ensureServiceWorkerReady();
+    const vapidPublicKey = await fetchVapidPublicKey();
+    if (!vapidPublicKey) return;
+
+    const subscription = await getOrCreateMatchingPushSubscription(registration, vapidPublicKey);
+    await persistSubscriptionOnBackend(targetUid, subscription);
+  } catch {
+    // non-fatal silent sync
   }
 }
 
@@ -185,8 +421,13 @@ export function isStandalonePWA(): boolean {
   );
 }
 
-export function subscribeToOneSignalStateChanges(_callback: (state: any) => void): () => void {
-  return () => {};
+export function subscribeToOneSignalStateChanges(
+  callback: (state: { subscribed: boolean; permission: string }) => void
+): () => void {
+  pushStateListeners.add(callback);
+  return () => {
+    pushStateListeners.delete(callback);
+  };
 }
 
 export async function checkNotifyServerHealth(): Promise<NotifyServerHealthResult> {
@@ -195,16 +436,19 @@ export async function checkNotifyServerHealth(): Promise<NotifyServerHealthResul
     const res = await fetch('/api/push/vapid-public-key');
     const data = await res.json();
     const latency = Math.round(performance.now() - t0);
+    const ok = Boolean(res.ok && data?.ok && data?.publicKey);
+    cachedServerVapidOk = ok;
     return {
-      ok: Boolean(data?.ok),
+      ok,
       reachable: res.ok,
-      onesignalConfigured: true,
-      appIdConfigured: true,
-      missingEnvVars: [],
+      onesignalConfigured: ok,
+      appIdConfigured: ok,
+      missingEnvVars: ok ? [] : ['VAPID_PUBLIC_KEY'],
       httpStatus: res.status,
       latencyMs: latency
     };
   } catch (err: any) {
+    cachedServerVapidOk = false;
     return {
       ok: false,
       reachable: false,
@@ -216,30 +460,72 @@ export async function checkNotifyServerHealth(): Promise<NotifyServerHealthResul
   }
 }
 
-// Aliases and compatibility functions for existing codebase
 export async function initOneSignal(): Promise<boolean> {
+  if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+    await ensureServiceWorkerReady().catch(() => null);
+  }
   return true;
 }
 
-export async function loginOneSignalUser(_uid?: string): Promise<void> {
-  if (_uid) {
-    await subscribeToNativePush(_uid).catch(() => {});
+export async function loginOneSignalUser(uid?: string): Promise<void> {
+  if (uid && getBrowserPermission() === 'granted') {
+    await syncExistingPushSubscription(uid).catch(() => {});
   }
 }
 
 export async function logoutOneSignalUser(): Promise<void> {
   try {
+    const meta = detectClientDeviceMetadata();
+    let endpoint = cachedSubscribedEndpoint || '';
+
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.getSubscription();
-      if (sub) {
-        await sub.unsubscribe();
+      const reg = await navigator.serviceWorker.getRegistration('/');
+      if (reg) {
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) {
+          endpoint = sub.endpoint || endpoint;
+          await sub.unsubscribe().catch(() => {});
+        }
       }
     }
-  } catch {}
+
+    const uid = auth.currentUser?.uid;
+    const token = await getAuthToken();
+    if (uid && token) {
+      await fetch('/api/push/unsubscribe', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          endpoint: endpoint || undefined,
+          deviceId: meta.deviceId
+        })
+      }).catch(() => {});
+      await removePushSubscriptionFromUserFirestore(uid, endpoint || undefined, meta.deviceId);
+    }
+  } catch {
+    // ignore cleanup error
+  } finally {
+    cachedSubscribedEndpoint = null;
+    try {
+      localStorage.removeItem(PUSH_ENDPOINT_STORAGE_KEY);
+    } catch {
+      // ignore storage error
+    }
+    emitPushStateChange();
+  }
 }
 
-export async function requestOneSignalPushPermission(uid?: string): Promise<{ success: boolean; error?: string; permission: NotificationPermission | 'unsupported'; subscriptionId?: string }> {
+export async function requestOneSignalPushPermission(
+  uid?: string
+): Promise<{
+  success: boolean;
+  error?: string;
+  permission: NotificationPermission | 'unsupported';
+  subscriptionId?: string;
+}> {
   return subscribeToNativePush(uid);
 }
 
@@ -247,88 +533,77 @@ export async function optOutOneSignalPush(): Promise<void> {
   await logoutOneSignalUser();
 }
 
-export function getOneSignalDiagnostics(expectedUid?: string | null): OneSignalDiagnostics {
+export function getOneSignalDiagnostics(
+  expectedUid?: string | null,
+  savedDeviceCount = 0
+): OneSignalDiagnostics {
   const perm = getBrowserPermission();
   const permGranted = perm === 'granted';
   const uid = expectedUid || auth.currentUser?.uid || null;
+  const swSupported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
+  const isSub = permGranted && (Boolean(cachedSubscribedEndpoint) || savedDeviceCount > 0);
+  const resolvedCount = Math.max(savedDeviceCount, isSub ? 1 : 0);
+
   return {
     appId: 'native-vapid',
-    onesignalConfigured: true,
+    onesignalConfigured: cachedServerVapidOk,
     appIdConfigured: true,
     permissionGranted: permGranted,
-    pushSubscribed: permGranted,
-    externalIdLinked: Boolean(uid),
+    pushSubscribed: isSub,
+    externalIdLinked: Boolean(uid) && resolvedCount > 0,
     externalId: uid,
-    subscriptionId: 'native-sub',
-    lastError: null,
-    serverReachable: true,
-    serverStatusOk: true,
-    sdkReady: true,
+    subscriptionId: cachedSubscribedEndpoint,
+    lastError: cachedLastError,
+    serverReachable: cachedServerVapidOk,
+    serverStatusOk: cachedServerVapidOk,
+    sdkReady: swSupported,
     permission: perm,
-    subscribed: permGranted,
-    userLinked: Boolean(uid),
+    subscribed: isSub,
+    userLinked: Boolean(uid) && resolvedCount > 0,
     expectedUid: uid,
+    savedDeviceCount: resolvedCount,
     isIOS: isIOSDevice(),
     isStandalonePWA: isStandalonePWA(),
-    appIdPreview: 'native-vapid',
-    sdkError: null
+    appIdPreview: 'Web Push (VAPID)',
+    sdkError: swSupported ? null : 'Service Worker unsupported in this browser'
   };
 }
 
-export function attachOneSignalPermissionResyncListeners(_onStateChange?: (state: { subscribed: boolean; permission: string }) => void): () => void {
-  return () => {};
+export function attachOneSignalPermissionResyncListeners(
+  getUid?: () => string | null
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') {
+      const uid = getUid ? getUid() : auth.currentUser?.uid || null;
+      if (uid && getBrowserPermission() === 'granted') {
+        void syncExistingPushSubscription(uid);
+      }
+    }
+  };
+  document.addEventListener('visibilitychange', handleVisibility);
+  return () => {
+    document.removeEventListener('visibilitychange', handleVisibility);
+  };
 }
 
-export async function resyncOneSignalPermissionAndSubscription(_uid?: string): Promise<void> {}
+export async function resyncOneSignalPermissionAndSubscription(uid?: string): Promise<void> {
+  await syncExistingPushSubscription(uid);
+}
 
 export async function sendOneSignalNotifyRequest(params: TriggerNotifyParams): Promise<any> {
   const token = await getAuthToken();
-  let res: Response;
-  let data: any = {};
-  try {
-    res = await fetch('/api/notify', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {})
-      },
-      body: JSON.stringify(params)
-    });
-    data = await res.json().catch(() => ({}));
-  } catch (err: any) {
-    const logEntry: OneSignalSendLogEntry = {
-      id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      timestamp: new Date().toISOString(),
-      type: params.type,
-      recipientUid: params.recipientUid,
-      success: false,
-      ok: false,
-      httpStatus: 0,
-      error: err?.message || 'Network error',
-      detail: String(err)
-    };
-    recentSendLogs.unshift(logEntry);
-    if (recentSendLogs.length > 10) recentSendLogs.pop();
-    throw err;
-  }
+  const res = await fetch('/api/notify', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify(params)
+  });
+  const data = await res.json().catch(() => ({}));
 
-  const success = res.ok && Boolean(data.ok);
-  const logEntry: OneSignalSendLogEntry = {
-    id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    timestamp: new Date().toISOString(),
-    type: params.type,
-    recipientUid: params.recipientUid,
-    success,
-    ok: success,
-    httpStatus: res.status,
-    detail: success ? `Delivered to ${data.recipients ?? 1} device(s)` : undefined,
-    error: !success ? (data?.error || `HTTP ${res.status}`) : undefined,
-    rawResponse: JSON.stringify(data)
-  };
-  recentSendLogs.unshift(logEntry);
-  if (recentSendLogs.length > 10) recentSendLogs.pop();
-
-  if (!success) {
+  if (!res.ok || !data?.ok) {
     const errorMsg = data?.error || `Failed to send notification (HTTP ${res.status})`;
     const errObj: any = new Error(errorMsg);
     errObj.status = res.status;

@@ -7830,10 +7830,26 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   }
 
   // ============================================================================
-  // 4B. ONESIGNAL WEB PUSH ENDPOINTS (GET /health & POST /api/notify)
+  // 4B. NATIVE WEB PUSH ENDPOINTS (MULTI-DEVICE SUBSCRIPTIONS & AUTO DISPATCH)
   // ============================================================================
-  const oneSignalRateBuckets = new Map<string, number[]>();
+  const notifyRateBuckets = new Map<string, number[]>();
   const senderDisplayNameCache = new Map<string, { name: string; expiresAt: number }>();
+
+  interface StoredPushSubscription {
+    endpoint: string;
+    expirationTime?: number | null;
+    keys: {
+      p256dh: string;
+      auth: string;
+    };
+    deviceId?: string;
+    deviceName?: string;
+    platform?: string;
+    updatedAt: string;
+  }
+
+  const userPushSubscriptionsStore = new Map<string, StoredPushSubscription[]>();
+  const deadPushEndpoints = new Set<string>();
 
   const checkSlidingWindowLimit = (
     bucketKey: string,
@@ -7842,21 +7858,20 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   ): { allowed: boolean; retryAfterSec: number } => {
     const now = Date.now();
     const cutoff = now - windowMs;
-    const prev = oneSignalRateBuckets.get(bucketKey) || [];
+    const prev = notifyRateBuckets.get(bucketKey) || [];
     const recent = prev.filter((ts) => ts > cutoff);
     if (recent.length >= maxCount) {
       const oldest = recent[0] || now;
       const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
-      oneSignalRateBuckets.set(bucketKey, recent);
+      notifyRateBuckets.set(bucketKey, recent);
       return { allowed: false, retryAfterSec };
     }
     recent.push(now);
-    oneSignalRateBuckets.set(bucketKey, recent);
-    // Occasional prune to keep memory bounded
-    if (oneSignalRateBuckets.size > 4000) {
-      for (const [k, list] of oneSignalRateBuckets.entries()) {
+    notifyRateBuckets.set(bucketKey, recent);
+    if (notifyRateBuckets.size > 4000) {
+      for (const [k, list] of notifyRateBuckets.entries()) {
         if (list.length === 0 || list[list.length - 1] < now - 3600_000) {
-          oneSignalRateBuckets.delete(k);
+          notifyRateBuckets.delete(k);
         }
       }
     }
@@ -7864,7 +7879,6 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   };
 
   const buildSafeWebPushTopic = (prefix: string, rawKey: string): string => {
-    // Web Push Topic header must be <= 32 URL-safe ASCII characters (RFC 8030)
     const digest = crypto
       .createHash('sha256')
       .update(rawKey || 'default')
@@ -7873,9 +7887,9 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     return `${prefix}_${digest}`.slice(0, 32);
   };
 
-  const ONESIGNAL_SITE_URL = 'https://wavelink-online.onrender.com';
+  const DEFAULT_APP_ORIGIN = 'https://wavelink-online.onrender.com';
 
-  const resolvePublicAppOrigin = (req: express.Request): string => {
+  const resolvePublicAppOrigin = (req?: express.Request): string => {
     const configured = String(process.env.APP_BASE_URL || process.env.APP_URL || '').trim();
     if (configured) {
       try {
@@ -7884,22 +7898,450 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         // ignore invalid env URL
       }
     }
-    const hostHeader = String(req.headers['x-forwarded-host'] || req.get('host') || '')
-      .split(',')[0]
-      .trim();
-    if (/^localhost(:\d+)?$|^127\.0\.0\.1(:\d+)?$/i.test(hostHeader)) {
-      const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+    if (req) {
+      const hostHeader = String(req.headers['x-forwarded-host'] || req.get('host') || '')
         .split(',')[0]
         .trim();
-      return `${protoHeader || 'http'}://${hostHeader}`;
+      if (hostHeader) {
+        const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+          .split(',')[0]
+          .trim();
+        return `${protoHeader || 'https'}://${hostHeader}`;
+      }
     }
-    return ONESIGNAL_SITE_URL;
+    return DEFAULT_APP_ORIGIN;
   };
+
+  const normalizePushSubscription = (
+    raw: any,
+    meta?: { deviceId?: string; deviceName?: string; platform?: string }
+  ): StoredPushSubscription | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const endpoint = String(raw.endpoint || '').trim();
+    const p256dh = String(raw.keys?.p256dh || '').trim();
+    const authKey = String(raw.keys?.auth || '').trim();
+    if (
+      !endpoint.startsWith('https://') ||
+      endpoint.length < 16 ||
+      endpoint.length > 1024 ||
+      p256dh.length < 16 ||
+      p256dh.length > 512 ||
+      authKey.length < 8 ||
+      authKey.length > 256
+    ) {
+      return null;
+    }
+
+    const entry: StoredPushSubscription = {
+      endpoint,
+      expirationTime:
+        typeof raw.expirationTime === 'number' && Number.isFinite(raw.expirationTime)
+          ? raw.expirationTime
+          : null,
+      keys: { p256dh, auth: authKey },
+      updatedAt:
+        typeof raw.updatedAt === 'string' && raw.updatedAt
+          ? raw.updatedAt.slice(0, 64)
+          : new Date().toISOString(),
+    };
+    const devId = sanitizeServerString(meta?.deviceId || raw.deviceId || '', 128);
+    const devName = sanitizeServerString(meta?.deviceName || raw.deviceName || '', 120);
+    const plat = sanitizeServerString(meta?.platform || raw.platform || '', 80);
+    if (devId) entry.deviceId = devId;
+    if (devName) entry.deviceName = devName;
+    if (plat) entry.platform = plat;
+    return entry;
+  };
+
+  const fromFirestoreRestValue = (val: any): any => {
+    if (!val || typeof val !== 'object') return undefined;
+    if ('nullValue' in val) return null;
+    if ('booleanValue' in val) return Boolean(val.booleanValue);
+    if ('integerValue' in val) return Number(val.integerValue);
+    if ('doubleValue' in val) return Number(val.doubleValue);
+    if ('stringValue' in val) return String(val.stringValue);
+    if ('timestampValue' in val) return String(val.timestampValue);
+    if ('arrayValue' in val) {
+      const vals = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+      return vals.map((item: any) => fromFirestoreRestValue(item));
+    }
+    if ('mapValue' in val) {
+      const out: Record<string, any> = {};
+      const fields = val.mapValue?.fields || {};
+      for (const [k, v] of Object.entries(fields)) {
+        out[k] = fromFirestoreRestValue(v);
+      }
+      return out;
+    }
+    return undefined;
+  };
+
+  const toFirestoreRestValue = (val: any): any => {
+    if (val === null || val === undefined) return { nullValue: null };
+    if (typeof val === 'boolean') return { booleanValue: val };
+    if (typeof val === 'number') {
+      return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+    }
+    if (typeof val === 'string') return { stringValue: val };
+    if (Array.isArray(val)) {
+      return { arrayValue: { values: val.map((item) => toFirestoreRestValue(item)) } };
+    }
+    if (typeof val === 'object') {
+      const fields: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (v !== undefined) {
+          fields[k] = toFirestoreRestValue(v);
+        }
+      }
+      return { mapValue: { fields } };
+    }
+    return { stringValue: String(val) };
+  };
+
+  const getFirestoreRestDocUrl = (collectionPath: string, docId: string): string | null => {
+    const { projectId, firestoreDatabaseId } = getServerFirebaseConfig();
+    if (!projectId) return null;
+    return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(
+      firestoreDatabaseId || '(default)'
+    )}/documents/${collectionPath}/${encodeURIComponent(docId)}`;
+  };
+
+  const mergeSubscriptionsByEndpoint = (
+    primary: StoredPushSubscription[],
+    secondary: StoredPushSubscription[]
+  ): StoredPushSubscription[] => {
+    const map = new Map<string, StoredPushSubscription>();
+    for (const item of [...secondary, ...primary]) {
+      const norm = normalizePushSubscription(item);
+      if (!norm || deadPushEndpoints.has(norm.endpoint)) continue;
+      map.set(norm.endpoint, norm);
+    }
+    return Array.from(map.values()).slice(-10);
+  };
+
+  const loadUserPushState = async (
+    uid: string,
+    bearerToken?: string
+  ): Promise<{
+    subscriptions: StoredPushSubscription[];
+    settings: ServerNotificationSettings;
+  }> => {
+    let settings: ServerNotificationSettings = {
+      ...DEFAULT_SERVER_NOTIFICATION_SETTINGS,
+      ...(userNotificationSettingsStore.get(uid) || {}),
+    };
+    let dbSubs: StoredPushSubscription[] = [];
+
+    const adminDb = getServerFirestore();
+    if (adminDb) {
+      try {
+        const [userSnap, settingsSnap] = await Promise.all([
+          adminDb.collection('users').doc(uid).get(),
+          adminDb.doc(`users/${uid}/settings/notifications`).get(),
+        ]);
+        const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : null;
+        const subSettings = settingsSnap.exists ? (settingsSnap.data() as Record<string, any>) : null;
+        if (userData?.notificationSettings || subSettings) {
+          settings = {
+            ...DEFAULT_SERVER_NOTIFICATION_SETTINGS,
+            ...(userData?.notificationSettings || {}),
+            ...(subSettings || {}),
+          };
+          userNotificationSettingsStore.set(uid, settings);
+        }
+        if (Array.isArray(userData?.pushSubscriptions)) {
+          dbSubs = userData.pushSubscriptions
+            .map((item: any) => normalizePushSubscription(item))
+            .filter((x): x is StoredPushSubscription => Boolean(x));
+        }
+      } catch {
+        // fall through to REST/memory
+      }
+    } else if (bearerToken) {
+      const restUrl = getFirestoreRestDocUrl('users', uid);
+      if (restUrl) {
+        try {
+          const resp = await fetch(restUrl, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${bearerToken}` },
+          });
+          if (resp.ok) {
+            const docJson = await resp.json().catch(() => null);
+            const fields = docJson?.fields || {};
+            if (fields.notificationSettings) {
+              const parsedSettings = fromFirestoreRestValue(fields.notificationSettings);
+              if (parsedSettings && typeof parsedSettings === 'object') {
+                settings = { ...DEFAULT_SERVER_NOTIFICATION_SETTINGS, ...parsedSettings };
+                userNotificationSettingsStore.set(uid, settings);
+              }
+            }
+            if (fields.pushSubscriptions) {
+              const parsedSubs = fromFirestoreRestValue(fields.pushSubscriptions);
+              if (Array.isArray(parsedSubs)) {
+                dbSubs = parsedSubs
+                  .map((item: any) => normalizePushSubscription(item))
+                  .filter((x): x is StoredPushSubscription => Boolean(x));
+              }
+            }
+          }
+        } catch {
+          // fall back to in-memory store
+        }
+      }
+    }
+
+    const memSubs = userPushSubscriptionsStore.get(uid) || [];
+    const merged = mergeSubscriptionsByEndpoint(dbSubs, memSubs);
+    userPushSubscriptionsStore.set(uid, merged);
+    return { subscriptions: merged, settings };
+  };
+
+  const saveUserPushSubscriptions = async (
+    uid: string,
+    subscriptions: StoredPushSubscription[],
+    bearerToken?: string
+  ): Promise<boolean> => {
+    const cleaned = subscriptions
+      .map((item) => normalizePushSubscription(item))
+      .filter((x): x is StoredPushSubscription => Boolean(x))
+      .slice(-10);
+
+    userPushSubscriptionsStore.set(uid, cleaned);
+    const nowIso = new Date().toISOString();
+
+    const adminDb = getServerFirestore();
+    if (adminDb) {
+      try {
+        await adminDb
+          .collection('users')
+          .doc(uid)
+          .set({ pushSubscriptions: cleaned, updatedAt: nowIso }, { merge: true });
+        return true;
+      } catch (err) {
+        console.warn('[WaveLink Push] Admin SDK save failed, trying REST fallback:', err);
+      }
+    }
+
+    if (bearerToken) {
+      const restUrl = getFirestoreRestDocUrl('users', uid);
+      if (restUrl) {
+        try {
+          const resp = await fetch(
+            `${restUrl}?updateMask.fieldPaths=pushSubscriptions&updateMask.fieldPaths=updatedAt`,
+            {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${bearerToken}`,
+              },
+              body: JSON.stringify({
+                fields: {
+                  pushSubscriptions: toFirestoreRestValue(cleaned),
+                  updatedAt: toFirestoreRestValue(nowIso),
+                },
+              }),
+            }
+          );
+          if (resp.ok) return true;
+          const errTxt = await resp.text().catch(() => '');
+          console.warn(`[WaveLink Push] Firestore REST save returned ${resp.status}:`, errTxt);
+        } catch (err) {
+          console.warn('[WaveLink Push] Firestore REST save failed:', err);
+        }
+      }
+    }
+
+    return false;
+  };
+
+  const upsertUserPushSubscription = async (
+    uid: string,
+    sub: StoredPushSubscription,
+    bearerToken?: string
+  ): Promise<{ subscriptions: StoredPushSubscription[]; persistedToDb: boolean }> => {
+    deadPushEndpoints.delete(sub.endpoint);
+    const { subscriptions } = await loadUserPushState(uid, bearerToken);
+    const filtered = subscriptions.filter((existing) => {
+      if (existing.endpoint === sub.endpoint) return false;
+      if (sub.deviceId && existing.deviceId && existing.deviceId === sub.deviceId) return false;
+      return true;
+    });
+    const nextList = [...filtered, sub].slice(-10);
+    const persistedToDb = await saveUserPushSubscriptions(uid, nextList, bearerToken);
+    return { subscriptions: nextList, persistedToDb };
+  };
+
+  const removeUserPushSubscription = async (
+    uid: string,
+    endpoint?: string,
+    deviceId?: string,
+    bearerToken?: string
+  ): Promise<{ subscriptions: StoredPushSubscription[]; persistedToDb: boolean }> => {
+    const { subscriptions } = await loadUserPushState(uid, bearerToken);
+    const nextList = subscriptions.filter((existing) => {
+      if (endpoint && existing.endpoint === endpoint) return false;
+      if (!endpoint && deviceId && existing.deviceId === deviceId) return false;
+      return true;
+    });
+    if (endpoint) deadPushEndpoints.add(endpoint);
+    const persistedToDb = await saveUserPushSubscriptions(uid, nextList, bearerToken);
+    return { subscriptions: nextList, persistedToDb };
+  };
+
+  async function dispatchWebPushToUser(params: {
+    recipientUid: string;
+    type: string;
+    title: string;
+    body: string;
+    url?: string;
+    tag?: string;
+    requireInteraction?: boolean;
+    actions?: Array<{ action: string; title: string }>;
+    data?: Record<string, string>;
+    bearerToken?: string;
+    canMutateRecipientDoc?: boolean;
+    skipSettingsCheck?: boolean;
+    preserveExactText?: boolean;
+    req?: express.Request;
+  }): Promise<{
+    sentCount: number;
+    attemptedCount: number;
+    skippedReason?: string;
+    errors?: string[];
+  }> {
+    if (!params.recipientUid || !vapidPublicKey || !vapidPrivateKey) {
+      return { sentCount: 0, attemptedCount: 0, skippedReason: 'vapid_not_configured' };
+    }
+
+    const { subscriptions, settings } = await loadUserPushState(
+      params.recipientUid,
+      params.bearerToken
+    );
+
+    if (!params.skipSettingsCheck) {
+      const categoryCheck = isCategoryAllowedBySettings(params.type, settings);
+      if (!categoryCheck.allowed) {
+        return {
+          sentCount: 0,
+          attemptedCount: 0,
+          skippedReason: `disabled_${categoryCheck.category}`,
+        };
+      }
+      const isIncomingCall = params.type === 'incoming_call' || params.type === 'call';
+      if (!isIncomingCall && isWithinQuietHours(settings)) {
+        return { sentCount: 0, attemptedCount: 0, skippedReason: 'quiet_hours_active' };
+      }
+    }
+
+    if (subscriptions.length === 0) {
+      return { sentCount: 0, attemptedCount: 0, skippedReason: 'no_subscriptions' };
+    }
+
+    const appOrigin = resolvePublicAppOrigin(params.req);
+    const isIncomingCall = params.type === 'incoming_call' || params.type === 'call';
+    const launchUrl = params.url
+      ? params.url.startsWith('http')
+        ? params.url
+        : `${appOrigin}${params.url.startsWith('/') ? '' : '/'}${params.url}`
+      : `${appOrigin}/`;
+
+    const formatted = params.preserveExactText
+      ? {
+          title: String(params.title || 'WaveLink').slice(0, 80),
+          body: String(params.body || 'New notification').slice(0, 160),
+        }
+      : formatPrivacySafeNotificationPayload({
+          type: params.type,
+          title: params.title,
+          body: params.body,
+          actorName: params.data?.actorName,
+          settings,
+        });
+
+    const payloadString = JSON.stringify({
+      title: formatted.title,
+      body: formatted.body,
+      url: launchUrl,
+      icon: `${appOrigin}/pwa-192x192.png`,
+      badge: `${appOrigin}/pwa-192x192.png`,
+      tag: params.tag || `wavelink_${params.type}`,
+      requireInteraction: Boolean(params.requireInteraction ?? isIncomingCall),
+      actions: params.actions || [],
+      data: {
+        type: params.type,
+        url: launchUrl,
+        ...(params.data || {}),
+      },
+    });
+
+    const pushOptions: webpush.RequestOptions = {
+      TTL: isIncomingCall ? 60 : 86400,
+      urgency: isIncomingCall ? 'high' : 'normal',
+      ...(params.tag ? { topic: buildSafeWebPushTopic(params.type.slice(0, 6), params.tag) } : {}),
+    };
+
+    const deadEndpoints: string[] = [];
+    const errors: string[] = [];
+    let sentCount = 0;
+
+    await Promise.all(
+      subscriptions.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              expirationTime: sub.expirationTime ?? null,
+              keys: sub.keys,
+            },
+            payloadString,
+            pushOptions
+          );
+          sentCount += 1;
+        } catch (pushErr: any) {
+          const statusCode = Number(pushErr?.statusCode || 0);
+          const bodyStr = String(pushErr?.body || pushErr?.message || '');
+          if (statusCode === 410 || statusCode === 404 || bodyStr.includes('NotRegistered')) {
+            deadEndpoints.push(sub.endpoint);
+            deadPushEndpoints.add(sub.endpoint);
+          } else {
+            errors.push(`${statusCode || 'ERR'}: ${pushErr?.message || 'Push send failed'}`);
+          }
+          console.error('[WaveLink Web Push Send Error]:', {
+            recipientUid: params.recipientUid,
+            statusCode,
+            message: pushErr?.message || pushErr,
+          });
+        }
+      })
+    );
+
+    if (deadEndpoints.length > 0) {
+      const deadSet = new Set(deadEndpoints);
+      const remaining = subscriptions.filter((s) => !deadSet.has(s.endpoint));
+      userPushSubscriptionsStore.set(params.recipientUid, remaining);
+      if (getServerFirestore() || params.canMutateRecipientDoc) {
+        await saveUserPushSubscriptions(
+          params.recipientUid,
+          remaining,
+          params.canMutateRecipientDoc ? params.bearerToken : undefined
+        ).catch(() => {});
+      }
+    }
+
+    return {
+      sentCount,
+      attemptedCount: subscriptions.length,
+      ...(errors.length > 0 ? { errors } : {}),
+    };
+  }
 
   const resolveVerifiedSenderName = async (authUser: {
     uid: string;
     name?: string;
     email: string;
+    rawIdToken?: string;
   }): Promise<string> => {
     const clean = (s?: string) =>
       String(s || '')
@@ -7907,16 +8349,13 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         .trim()
         .slice(0, 60);
 
-    // 1. Check short in-memory cache first
     const cached = senderDisplayNameCache.get(authUser.uid);
     if (cached && cached.expiresAt > Date.now() && cached.name) {
       return cached.name;
     }
 
-    // 2. Prefer verified name claim signed inside Firebase ID token
     let resolved = clean(authUser.name);
 
-    // 3. If token lacks a name claim and Admin Firestore is configured, read verified displayName once per 10m
     if (!resolved) {
       try {
         const adminDb = getServerFirestore();
@@ -7926,13 +8365,26 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
             const data = snap.data() || {};
             resolved = clean(data.displayName || data.username);
           }
+        } else if (authUser.rawIdToken) {
+          const restUrl = getFirestoreRestDocUrl('users', authUser.uid);
+          if (restUrl) {
+            const resp = await fetch(restUrl, {
+              headers: { Authorization: `Bearer ${authUser.rawIdToken}` },
+            });
+            if (resp.ok) {
+              const docJson = await resp.json().catch(() => null);
+              resolved = clean(
+                docJson?.fields?.displayName?.stringValue ||
+                  docJson?.fields?.username?.stringValue
+              );
+            }
+          }
         }
       } catch {
-        // Admin Firestore unavailable (e.g., Render without service account) — safe fallback below
+        // safe fallback below
       }
     }
 
-    // 4. Fallback to verified email prefix (never client-supplied text)
     if (!resolved && authUser.email) {
       const prefix = authUser.email.split('@')[0] || '';
       resolved = clean(prefix.replace(/[._-]+/g, ' '));
@@ -7956,7 +8408,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       status: 'ok',
       ok: true,
       service: 'wavelink-notify',
-      vapidConfigured: Boolean(vapidPublicKey),
+      vapidConfigured: Boolean(vapidPublicKey && vapidPrivateKey),
       timestamp: new Date().toISOString(),
     });
   });
@@ -7975,7 +8427,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
   /**
    * POST /api/push/subscribe
-   * Stores device push subscription endpoint in Firestore for the authenticated user
+   * Saves the current device's PushSubscription into the user's `pushSubscriptions` array on `users/{uid}`
+   * without overwriting any other devices registered on the same account.
    */
   app.post('/api/push/subscribe', async (req, res) => {
     try {
@@ -7983,18 +8436,31 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       if (!authUser.valid || !authUser.uid) {
         return res.status(401).json({ ok: false, error: authUser.error || 'Unauthorized' });
       }
-      const subscription = req.body?.subscription;
-      if (!subscription || !subscription.endpoint) {
-        return res.status(400).json({ ok: false, error: 'Invalid push subscription object.' });
+      const normalized = normalizePushSubscription(req.body?.subscription, {
+        deviceId: req.body?.deviceId || String(req.headers['x-wavelink-device-id'] || ''),
+        deviceName: req.body?.deviceName,
+        platform: req.body?.platform,
+      });
+      if (!normalized) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Invalid push subscription object (requires valid HTTPS endpoint and encryption keys).',
+        });
       }
-      const db = getAdminFirestore();
-      const subId = Buffer.from(subscription.endpoint).toString('base64').replace(/[/+=]/g, '_').slice(0, 120);
-      await db.collection('pushSubscriptions').doc(`${authUser.uid}_${subId}`).set({
-        userId: authUser.uid,
-        subscription,
-        updatedAt: new Date().toISOString(),
-      }, { merge: true });
-      return res.json({ ok: true, success: true });
+
+      const { subscriptions, persistedToDb } = await upsertUserPushSubscription(
+        authUser.uid,
+        normalized,
+        authUser.rawIdToken
+      );
+
+      return res.json({
+        ok: true,
+        success: true,
+        deviceCount: subscriptions.length,
+        persistedToDb,
+        endpoint: normalized.endpoint,
+      });
     } catch (err: any) {
       console.error('[WaveLink Push Subscribe Error]:', err);
       return res.status(500).json({ ok: false, error: err?.message || 'Failed to save subscription.' });
@@ -8002,8 +8468,41 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   });
 
   /**
+   * POST /api/push/unsubscribe
+   * Removes only the current device's push subscription endpoint from `users/{uid}.pushSubscriptions`.
+   */
+  app.post('/api/push/unsubscribe', async (req, res) => {
+    try {
+      const authUser = await verifyStrictFirebaseIdToken(req);
+      if (!authUser.valid || !authUser.uid) {
+        return res.status(401).json({ ok: false, error: authUser.error || 'Unauthorized' });
+      }
+      const endpoint = String(req.body?.endpoint || '').trim();
+      const deviceId = sanitizeServerString(
+        req.body?.deviceId || String(req.headers['x-wavelink-device-id'] || ''),
+        128
+      );
+      const { subscriptions, persistedToDb } = await removeUserPushSubscription(
+        authUser.uid,
+        endpoint || undefined,
+        deviceId || undefined,
+        authUser.rawIdToken
+      );
+      return res.json({
+        ok: true,
+        success: true,
+        deviceCount: subscriptions.length,
+        persistedToDb,
+      });
+    } catch (err: any) {
+      console.error('[WaveLink Push Unsubscribe Error]:', err);
+      return res.status(500).json({ ok: false, error: err?.message || 'Failed to remove subscription.' });
+    }
+  });
+
+  /**
    * POST /api/notify
-   * Sends native Web Push via web-push library using stored device subscriptions.
+   * Sends automatic background Web Push via web-push to ALL saved devices of the recipient.
    */
   app.post('/api/notify', async (req, res) => {
     try {
@@ -8017,18 +8516,34 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       }
 
       const rawType = String(req.body?.type || 'message').trim().toLowerCase();
-      const allowedTypes = new Set(['message', 'photo', 'voice', 'call', 'test']);
+      const allowedTypes = new Set([
+        'message',
+        'photo',
+        'voice',
+        'call',
+        'follow',
+        'post_like',
+        'post_reaction',
+        'spark_like',
+        'post_comment',
+        'post_reply',
+        'post_tip',
+        'post_boost',
+        'payment_verified',
+        'announcement',
+        'challenge',
+        'system',
+      ]);
       if (!allowedTypes.has(rawType)) {
         return res.status(400).json({
           ok: false,
           status: 400,
-          error: 'Invalid notification type. Must be message, photo, voice, call, or test.',
+          error: 'Invalid notification type.',
         });
       }
-      const notifyType = rawType as 'message' | 'photo' | 'voice' | 'call' | 'test';
 
       const recipientUid = String(
-        req.body?.recipientUid || req.body?.externalId || req.body?.userId || ''
+        req.body?.recipientUid || req.body?.recipientId || req.body?.externalId || req.body?.userId || ''
       ).trim();
       if (!/^[a-zA-Z0-9_-]{3,128}$/.test(recipientUid)) {
         return res.status(400).json({
@@ -8038,31 +8553,18 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         });
       }
 
-      const rawConversationId = String(req.body?.conversationId || '').trim();
-      const rawCallId = String(req.body?.callId || '').trim();
-      const callType: 'voice' | 'video' =
-        String(req.body?.callType || '').trim().toLowerCase() === 'voice' ? 'voice' : 'video';
-
-      if (notifyType === 'test' && recipientUid !== authUser.uid) {
-        return res.status(403).json({
-          ok: false,
-          status: 403,
-          error: 'Test pushes can only be sent to your own signed-in account.',
-        });
-      }
-      if (notifyType !== 'test' && recipientUid === authUser.uid) {
+      if (recipientUid === authUser.uid) {
         return res.status(400).json({
           ok: false,
           status: 400,
-          error: 'Cannot send message or call push notifications to yourself.',
+          error: 'Cannot send push notifications to yourself.',
         });
       }
 
-      // Rate limit checks
-      const senderMinLimit = notifyType === 'test' ? 5 : notifyType === 'call' ? 6 : 20;
+      const senderMinLimit = rawType === 'call' ? 6 : 30;
       const senderChecks = [
-        checkSlidingWindowLimit(`push:s:1m:${notifyType}:${authUser.uid}`, senderMinLimit, 60_000),
-        checkSlidingWindowLimit(`push:s:1h:${authUser.uid}`, 120, 3600_000),
+        checkSlidingWindowLimit(`push:s:1m:${rawType}:${authUser.uid}`, senderMinLimit, 60_000),
+        checkSlidingWindowLimit(`push:s:1h:${authUser.uid}`, 180, 3600_000),
       ];
       for (const c of senderChecks) {
         if (!c.allowed) {
@@ -8077,92 +8579,97 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       }
 
       const verifiedSenderName = await resolveVerifiedSenderName(authUser);
-      const fixedBodyByType: Record<typeof notifyType, string> = {
-        message: 'New message',
-        photo: 'Sent a photo',
-        voice: 'Voice note',
-        call: 'Incoming call',
-        test: 'Real server push delivered via Web Push',
-      };
-
-      const title =
-        notifyType === 'test' ? 'WaveLink Notification Doctor' : verifiedSenderName;
-      const body = fixedBodyByType[notifyType];
+      const rawConversationId = sanitizeServerString(req.body?.conversationId || '', 160);
+      const rawCallId = sanitizeServerString(req.body?.callId || '', 160);
+      const rawEntityId = sanitizeServerString(req.body?.entityId || '', 160);
+      const callType: 'voice' | 'video' =
+        String(req.body?.callType || '').trim().toLowerCase() === 'voice' ? 'voice' : 'video';
 
       const appOrigin = resolvePublicAppOrigin(req);
+      const isChatOrCall =
+        rawType === 'message' || rawType === 'photo' || rawType === 'voice' || rawType === 'call';
+
       const effectiveConversationId =
         rawConversationId ||
-        (notifyType !== 'test' ? `dm_${[authUser.uid, recipientUid].sort().join('_')}` : '');
+        (isChatOrCall ? `dm_${[authUser.uid, recipientUid].sort().join('_')}` : '');
 
       let launchUrl = `${appOrigin}/`;
-      if (notifyType === 'call') {
+      let title = verifiedSenderName;
+      let body = '';
+      let actions: Array<{ action: string; title: string }> = [];
+      let tag = `wavelink_${rawType}_${authUser.uid}`;
+      let preserveExactText = true;
+
+      if (rawType === 'call') {
         const effectiveCallId = rawCallId || effectiveConversationId;
         launchUrl = `${appOrigin}/?callAction=answer&openCall=${encodeURIComponent(
           effectiveCallId
         )}&callId=${encodeURIComponent(effectiveCallId)}&callerId=${encodeURIComponent(
           authUser.uid
         )}&callType=${encodeURIComponent(callType)}`;
-      } else if (notifyType === 'test') {
-        launchUrl = `${appOrigin}/?tab=settings`;
-      } else {
+        body = callType === 'voice' ? 'Incoming voice call' : 'Incoming video call';
+        actions = [
+          { action: 'answer_call', title: 'Answer' },
+          { action: 'decline_call', title: 'Decline' },
+        ];
+        tag = `call_${effectiveCallId}`;
+      } else if (rawType === 'message' || rawType === 'photo' || rawType === 'voice') {
         launchUrl = `${appOrigin}/?openChat=${encodeURIComponent(
           effectiveConversationId
         )}&tab=chat&channelId=${encodeURIComponent(
           effectiveConversationId
         )}&senderUid=${encodeURIComponent(authUser.uid)}`;
+        body =
+          rawType === 'photo'
+            ? 'Sent a photo'
+            : rawType === 'voice'
+            ? 'Voice note'
+            : 'New message';
+        tag = `chat_${effectiveConversationId}`;
+      } else {
+        preserveExactText = false;
+        title = sanitizeServerString(req.body?.title || verifiedSenderName, 80) || verifiedSenderName;
+        body = sanitizeServerString(req.body?.body || 'Sent you a notification on WaveLink', 140);
+        if (rawType === 'follow') {
+          launchUrl = `${appOrigin}/?tab=settings&userId=${encodeURIComponent(authUser.uid)}`;
+        } else if (rawType === 'announcement') {
+          launchUrl = `${appOrigin}/?tab=announcements`;
+        } else if (rawEntityId) {
+          launchUrl = `${appOrigin}/?postId=${encodeURIComponent(rawEntityId)}`;
+        }
+        tag = rawEntityId ? `${rawType}_${rawEntityId}` : `${rawType}_${authUser.uid}`;
       }
 
-      const payloadObj = {
+      const dispatchResult = await dispatchWebPushToUser({
+        recipientUid,
+        type: rawType,
         title,
         body,
         url: launchUrl,
-        icon: `${appOrigin}/pwa-192x192.png`,
-        badge: `${appOrigin}/pwa-192x192.png`,
+        tag,
+        requireInteraction: rawType === 'call',
+        actions,
         data: {
-          type: notifyType,
-          conversationId: effectiveConversationId,
+          type: rawType,
+          actorName: verifiedSenderName,
           senderUid: authUser.uid,
-          ...(notifyType === 'call'
-            ? {
-                callId: rawCallId || effectiveConversationId,
-                callType,
-              }
+          senderName: verifiedSenderName,
+          ...(effectiveConversationId ? { conversationId: effectiveConversationId } : {}),
+          ...(rawEntityId ? { entityId: rawEntityId } : {}),
+          ...(rawType === 'call'
+            ? { callId: rawCallId || effectiveConversationId, callType }
             : {}),
         },
-      };
-
-      const db = getAdminFirestore();
-      const subsSnap = await db.collection('pushSubscriptions').where('userId', '==', recipientUid).get();
-      if (subsSnap.empty) {
-        return res.status(200).json({
-          ok: true,
-          recipients: 0,
-          message: 'No active push subscriptions found for recipient.'
-        });
-      }
-
-      let sentCount = 0;
-      const payloadString = JSON.stringify(payloadObj);
-
-      for (const docSnap of subsSnap.docs) {
-        const data = docSnap.data();
-        const sub = data.subscription;
-        if (!sub || !sub.endpoint) continue;
-        try {
-          await webpush.sendNotification(sub, payloadString);
-          sentCount++;
-        } catch (pushErr: any) {
-          const statusCode = pushErr?.statusCode;
-          if (statusCode === 410 || statusCode === 404 || (pushErr?.body && String(pushErr.body).includes('NotRegistered'))) {
-            await docSnap.ref.delete().catch(() => {});
-          }
-          console.error('[WaveLink Web Push Send Error]:', pushErr?.message || pushErr);
-        }
-      }
+        bearerToken: authUser.rawIdToken,
+        preserveExactText,
+        req,
+      });
 
       return res.status(200).json({
         ok: true,
-        recipients: sentCount,
+        recipients: dispatchResult.sentCount,
+        attempted: dispatchResult.attemptedCount,
+        ...(dispatchResult.skippedReason ? { skippedReason: dispatchResult.skippedReason } : {}),
       });
     } catch (err: any) {
       const details =
@@ -8172,13 +8679,11 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         ok: false,
         status: 500,
         error: err?.message || String(err) || 'Failed to send push notification.',
-        detail: details,
       });
     }
   });
 
-  // Legacy FCM server routes kept intact below (turned off on client)
-  // Register device FCM token on server
+  // Register device FCM token on server (legacy helper kept compatible)
   app.post('/api/notifications/register-token', async (req, res) => {
     const authUser = await verifyStrictFirebaseIdToken(req);
     if (!authUser.valid || !authUser.uid) {
@@ -8283,111 +8788,88 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     return res.json({ success: true, settings: merged });
   });
 
-  // Test push notification for the signed-in user's own registered devices
-  app.post('/api/notifications/send-test', async (req, res) => {
+  // Create notification in Firestore AND automatically dispatch Web Push to all saved devices
+  app.post('/api/notifications/create', async (req, res) => {
     try {
       const authUser = await verifyStrictFirebaseIdToken(req);
       if (!authUser.valid || !authUser.uid) {
-        return res.status(401).json({ sent: false, error: 'Sign in required to send a test notification.' });
+        return res.status(401).json({ ok: false, error: 'Authentication required.' });
       }
-      const userId = authUser.uid;
-      const adminDb = getServerFirestore();
 
-      const tokenEntries = new Map<string, string>(); // token -> subcollectionDocId (if any)
-      const memMap = userFcmTokensStore.get(userId);
-      if (memMap) {
-        for (const [tId, entry] of memMap.entries()) {
-          if (entry.token && !entry.token.startsWith('fcm_web_')) {
-            tokenEntries.set(entry.token, tId);
-          }
-        }
+      const recipientId = sanitizeServerString(req.body?.recipientId || req.body?.recipientUid || '', 128);
+      if (!recipientId || recipientId === authUser.uid) {
+        return res.status(400).json({ ok: false, error: 'Valid recipientId different from actor is required.' });
       }
+
+      const type = sanitizeServerString(req.body?.type || 'system', 40) || 'system';
+      const title = sanitizeServerString(req.body?.title || 'WaveLink', 120) || 'WaveLink';
+      const body = sanitizeServerString(req.body?.body || '', 300);
+      const entityId = sanitizeServerString(req.body?.entityId || '', 160);
+      const actionUrl = sanitizeServerString(req.body?.actionUrl || req.body?.url || '', 300);
+      const actorName = await resolveVerifiedSenderName(authUser);
+      const notifId = `notif_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const nowIso = new Date().toISOString();
+
+      const adminDb = getServerFirestore();
+      const docPayload = {
+        id: notifId,
+        recipientId,
+        actorId: authUser.uid,
+        actorName,
+        type,
+        title,
+        body,
+        ...(entityId ? { entityId } : {}),
+        read: false,
+        createdAt: nowIso,
+      };
 
       if (adminDb) {
-        try {
-          const tokSnap = await adminDb.collection(`users/${userId}/fcmTokens`).get();
-          tokSnap.forEach((d) => {
-            const dData = d.data();
-            const tok =
-              dData && typeof dData.token === 'string' && dData.token.trim()
-                ? dData.token.trim()
-                : d.id;
-            if (tok && !tok.startsWith('fcm_web_')) {
-              tokenEntries.set(tok, d.id);
-            }
-          });
-        } catch (readErr: any) {
-          console.warn('[WaveLink Test Push Read Notice]:', readErr?.message || readErr);
+        await adminDb.collection('notifications').doc(notifId).set(docPayload).catch(() => {});
+      } else {
+        const restUrl = getFirestoreRestDocUrl('notifications', notifId);
+        if (restUrl) {
+          await fetch(restUrl, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authUser.rawIdToken}`,
+            },
+            body: JSON.stringify({ fields: toFirestoreRestValue(docPayload).mapValue.fields }),
+          }).catch(() => {});
         }
       }
 
-      const tokens = Array.from(tokenEntries.keys());
-      if (tokens.length === 0) {
-        return res.json({ sent: false, reason: 'no_tokens', totalTokens: 0, successCount: 0 });
-      }
-      if (!ensureFirebaseAdminInitialized()) {
-        return res.status(503).json({
-          sent: false,
-          error: 'Firebase Admin SDK credentials are not initialized on this server.'
-        });
-      }
-
-      const multicastResult = await getAdminMessaging(getAdminApp()).sendEachForMulticast({
-        tokens,
+      const pushResult = await dispatchWebPushToUser({
+        recipientUid: recipientId,
+        type,
+        title,
+        body,
+        url: actionUrl || (entityId ? `/?postId=${encodeURIComponent(entityId)}` : '/'),
+        entityId,
         data: {
-          type: 'test',
-          title: 'WaveLink Test Notification',
-          body: 'Real background push notifications are working on this device.',
-          icon: '/pwa-192x192.png',
-          url: '/?tab=settings',
-          entityId: 'test'
+          type,
+          actorName,
+          senderUid: authUser.uid,
+          ...(entityId ? { entityId } : {}),
         },
-        webpush: {
-          headers: { Urgency: 'high', TTL: '300' },
-          fcmOptions: { link: '/?tab=settings' }
-        }
-      });
-
-      const invalidTokens: string[] = [];
-      multicastResult.responses.forEach((resp, idx) => {
-        if (!resp.success && resp.error) {
-          const code = resp.error.code || '';
-          if (
-            code === 'messaging/registration-token-not-registered' ||
-            code === 'messaging/invalid-registration-token' ||
-            code === 'messaging/invalid-argument'
-          ) {
-            const badTok = tokens[idx];
-            if (badTok) invalidTokens.push(badTok);
-          }
-        }
-      });
-
-      if (invalidTokens.length > 0) {
-        for (const badTok of invalidTokens) {
-          const docId = tokenEntries.get(badTok) || badTok;
-          if (docId) {
-            userFcmTokensStore.get(userId)?.delete(docId);
-            if (adminDb) {
-              adminDb.doc(`users/${userId}/fcmTokens/${docId}`).delete().catch(() => {});
-            }
-          }
-        }
-      }
+        bearerToken: authUser.rawIdToken,
+        req,
+      } as any);
 
       return res.json({
-        sent: multicastResult.successCount > 0,
-        successCount: multicastResult.successCount,
-        totalTokens: tokens.length,
-        invalidRemovedCount: invalidTokens.length
+        ok: true,
+        id: notifId,
+        recipients: pushResult.sentCount,
+        attempted: pushResult.attemptedCount,
       });
     } catch (err: any) {
-      console.error('[WaveLink Test Push Error]:', err?.message || err);
-      return res.status(500).json({ sent: false, error: 'Could not dispatch test push notification.' });
+      console.error('[WaveLink Notification Create Error]:', err);
+      return res.status(500).json({ ok: false, error: err?.message || 'Failed to create notification.' });
     }
   });
 
-  // Server-only push notification dispatch using Firebase Admin SDK
+  // Server-only push notification dispatch powered by native Web Push (VAPID)
   app.post('/api/notifications/send-push', async (req, res) => {
     try {
       const authUser = await verifyStrictFirebaseIdToken(req);
@@ -8395,22 +8877,11 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         return res.status(401).json({ error: 'Authentication required to trigger push notifications' });
       }
 
-      // Cross-user push notifications are sent strictly by Firebase Cloud Functions triggers.
-      const requestedRecipient = String(req.body?.recipientId || '').trim();
-      if (requestedRecipient && requestedRecipient !== authUser.uid) {
-        return res.status(403).json({
-          sent: false,
-          skippedReason: 'cloud_functions_only',
-          error: 'Cross-user notifications are handled exclusively by Firebase Cloud Functions.'
-        });
-      }
-
-      // Server-side rate limit on push dispatches per actor
       const nowMs = Date.now();
       const rateEntry = pushDispatchRateBuckets.get(authUser.uid);
       if (!rateEntry || nowMs > rateEntry.resetAt) {
         pushDispatchRateBuckets.set(authUser.uid, { count: 1, resetAt: nowMs + 60_000 });
-      } else if (rateEntry.count >= 25) {
+      } else if (rateEntry.count >= 30) {
         return res.status(429).json({
           sent: false,
           skippedReason: 'rate_limited',
@@ -8420,220 +8891,74 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         rateEntry.count += 1;
       }
 
-      const recipientId = requestedRecipient;
-      const actorId = String(req.body?.actorId || authUser.uid).trim();
-      const actorName = String(req.body?.actorName || 'WaveLink Member').trim();
-      const type = String(req.body?.type || 'system').trim();
-      const rawTitle = String(req.body?.title || 'WaveLink').trim();
-      const rawBody = String(req.body?.body || '').trim();
-      const entityId = String(req.body?.entityId || '').trim();
+      const recipientId = sanitizeServerString(
+        req.body?.recipientId || req.body?.recipientUid || '',
+        128
+      );
+      const actorId = sanitizeServerString(req.body?.actorId || authUser.uid, 128);
+      const actorName = await resolveVerifiedSenderName(authUser);
+      const type = sanitizeServerString(req.body?.type || 'system', 40) || 'system';
+      const rawTitle = sanitizeServerString(req.body?.title || actorName || 'WaveLink', 120);
+      const rawBody = sanitizeServerString(req.body?.body || '', 200);
+      const entityId = sanitizeServerString(req.body?.entityId || '', 160);
+      const conversationId = sanitizeServerString(req.body?.conversationId || '', 160);
 
       if (!recipientId || recipientId === actorId) {
         return res.json({ sent: false, skippedReason: 'self_or_missing_recipient' });
       }
 
-      const adminDb = getServerFirestore();
-
-      // 1. Load recipient's notification settings (from Firestore via Admin SDK if available, else synced store, else client-provided snapshot)
-      let settings: ServerNotificationSettings =
-        userNotificationSettingsStore.get(recipientId) || {
-          ...DEFAULT_SERVER_NOTIFICATION_SETTINGS,
-          ...(req.body?.recipientSettings || {}),
-        };
-
-      if (adminDb) {
-        try {
-          const [userSnap, settingsSnap] = await Promise.all([
-            adminDb.doc(`users/${recipientId}`).get(),
-            adminDb.doc(`users/${recipientId}/settings/notifications`).get(),
-          ]);
-          const userData = userSnap.data();
-          const subSettings = settingsSnap.exists ? settingsSnap.data() : null;
-          if (userData?.notificationSettings || subSettings) {
-            settings = {
-              ...DEFAULT_SERVER_NOTIFICATION_SETTINGS,
-              ...(userData?.notificationSettings || {}),
-              ...(subSettings || {}),
-            };
-            userNotificationSettingsStore.set(recipientId, settings);
-          }
-        } catch {
-          // fallback to in-memory settings
-        }
+      const isIncomingCall = type === 'incoming_call' || type === 'call';
+      const appOrigin = resolvePublicAppOrigin(req);
+      let launchUrl = `${appOrigin}/`;
+      if (isIncomingCall && entityId) {
+        launchUrl = `${appOrigin}/?callAction=answer&openCall=${encodeURIComponent(
+          entityId
+        )}&callId=${encodeURIComponent(entityId)}&callerId=${encodeURIComponent(authUser.uid)}`;
+      } else if (type === 'message' && (conversationId || entityId)) {
+        const cid = conversationId || entityId;
+        launchUrl = `${appOrigin}/?openChat=${encodeURIComponent(
+          cid
+        )}&tab=chat&channelId=${encodeURIComponent(cid)}&senderUid=${encodeURIComponent(
+          authUser.uid
+        )}`;
+      } else if (type === 'announcement') {
+        launchUrl = `${appOrigin}/?tab=announcements`;
+      } else if (entityId) {
+        launchUrl = `${appOrigin}/?postId=${encodeURIComponent(entityId)}`;
       }
 
-      // 2. Enforce Master Switch & Category Toggles on the server
-      const categoryCheck = isCategoryAllowedBySettings(type, settings);
-      if (!categoryCheck.allowed) {
-        return res.json({
-          sent: false,
-          skippedReason: `disabled_${categoryCheck.category}`,
-        });
-      }
-
-      // 3. Enforce Quiet Hours on the server (default 21:00–07:00; live incoming calls still ring if calls switch is on)
-      const isIncomingCallType = type === 'incoming_call' || type === 'call';
-      if (!isIncomingCallType && isWithinQuietHours(settings)) {
-        return res.json({
-          sent: false,
-          skippedReason: 'quiet_hours_active',
-        });
-      }
-
-      // 3b. Enforce calm daily push cap (max 2 non-call push notifications per recipient per day)
-      const dailyKey = `${recipientId}_${new Date().toISOString().slice(0, 10)}`;
-      const dailyCap = Math.min(
-        MAX_DAILY_PUSH_ALERTS,
-        Math.max(1, Number(settings.dailyPushCap || MAX_DAILY_PUSH_ALERTS))
-      );
-      const sentToday = dailyPushSentBuckets.get(dailyKey) || 0;
-      if (!isIncomingCallType && sentToday >= dailyCap) {
-        return res.json({
-          sent: false,
-          skippedReason: 'daily_push_cap_reached',
-        });
-      }
-      if (!isIncomingCallType) {
-        dailyPushSentBuckets.set(dailyKey, sentToday + 1);
-      }
-
-      // 4. Format privacy-preserving notification title & short preview body
-      const { title, body } = formatPrivacySafeNotificationPayload({
+      const result = await dispatchWebPushToUser({
+        recipientUid: recipientId,
         type,
         title: rawTitle,
         body: rawBody,
-        actorName,
-        settings,
+        url: launchUrl,
+        tag: entityId ? `${type}_${entityId}` : `${type}_${authUser.uid}`,
+        requireInteraction: isIncomingCall,
+        actions: isIncomingCall
+          ? [
+              { action: 'answer_call', title: 'Answer' },
+              { action: 'decline_call', title: 'Decline' },
+            ]
+          : [],
+        data: {
+          type,
+          actorName,
+          actorId,
+          senderUid: authUser.uid,
+          entityId,
+          ...(isIncomingCall ? { callId: entityId } : {}),
+          ...(conversationId ? { conversationId } : {}),
+        },
+        bearerToken: authUser.rawIdToken,
+        req,
       });
 
-      // 5. Gather recipient's FCM tokens from Firestore and server store
-      const tokenEntries = new Map<string, string>(); // tokenId -> token
-      const memMap = userFcmTokensStore.get(recipientId);
-      if (memMap) {
-        for (const [tId, entry] of memMap.entries()) {
-          if (entry.token) tokenEntries.set(tId, entry.token);
-        }
-      }
-      if (Array.isArray(req.body?.recipientTokens)) {
-        for (const item of req.body.recipientTokens) {
-          if (item?.tokenId && item?.token) {
-            tokenEntries.set(String(item.tokenId), String(item.token));
-          }
-        }
-      }
-      if (adminDb) {
-        try {
-          const tokSnap = await adminDb.collection(`users/${recipientId}/fcmTokens`).get();
-          tokSnap.forEach((d) => {
-            const data = d.data();
-            if (data?.token) {
-              tokenEntries.set(d.id, String(data.token));
-            }
-          });
-        } catch {
-          // ignore if Admin SDK lacks Firestore read credentials in local preview
-        }
-      }
-
-      if (tokenEntries.size === 0) {
-        return res.json({
-          sent: false,
-          skippedReason: 'no_registered_tokens',
-          sanitizedPreview: { title, body },
-        });
-      }
-
-      // Filter real FCM registration tokens vs preview simulation tokens
-      const realTokenList: Array<{ tokenId: string; token: string }> = [];
-      for (const [tokenId, token] of tokenEntries.entries()) {
-        if (!token.startsWith('fcm_web_')) {
-          realTokenList.push({ tokenId, token });
-        }
-      }
-
-      const invalidTokenIds: string[] = [];
-      let successCount = 0;
-
-      if (realTokenList.length > 0 && ensureFirebaseAdminInitialized()) {
-        try {
-          const isIncomingCall = type === 'incoming_call' || type === 'call';
-          const multicastResult = await getAdminMessaging(getAdminApp()).sendEachForMulticast({
-            tokens: realTokenList.map((t) => t.token),
-            notification: {
-              title,
-              body,
-            },
-            data: {
-              type,
-              title,
-              body,
-              actorId,
-              actorName,
-              entityId,
-              callId: isIncomingCall ? entityId : '',
-              url: '/',
-            },
-            webpush: {
-              headers: {
-                Urgency: isIncomingCall ? 'high' : 'normal',
-              },
-              notification: {
-                title,
-                body,
-                icon: '/pwa-192x192.png',
-                badge: '/pwa-192x192.png',
-                requireInteraction: isIncomingCall,
-                ...(isIncomingCall
-                  ? {
-                      actions: [
-                        { action: 'answer_call', title: '📞 Answer' },
-                        { action: 'decline_call', title: '✕ Decline' },
-                      ],
-                    }
-                  : {}),
-              },
-              fcmOptions: {
-                link: '/',
-              },
-            },
-          });
-
-          successCount = multicastResult.successCount;
-
-          // Delete any invalid or unregistered tokens from Firestore and server memory
-          multicastResult.responses.forEach((resp, idx: number) => {
-            if (!resp.success && resp.error) {
-              const errCode = resp.error.code || '';
-              if (
-                errCode === 'messaging/registration-token-not-registered' ||
-                errCode === 'messaging/invalid-registration-token' ||
-                errCode === 'messaging/invalid-argument'
-              ) {
-                const badEntry = realTokenList[idx];
-                if (badEntry) {
-                  invalidTokenIds.push(badEntry.tokenId);
-                  userFcmTokensStore.get(recipientId)?.delete(badEntry.tokenId);
-                  if (adminDb) {
-                    adminDb
-                      .doc(`users/${recipientId}/fcmTokens/${badEntry.tokenId}`)
-                      .delete()
-                      .catch(() => {});
-                  }
-                }
-              }
-            }
-          });
-        } catch (fcmErr: any) {
-          console.warn('[WaveLink Server FCM Send Notice]:', fcmErr?.message || fcmErr);
-        }
-      }
-
       return res.json({
-        sent: true,
-        successCount,
-        totalTokens: tokenEntries.size,
-        invalidTokenIds,
-        sanitizedPreview: { title, body },
+        sent: result.sentCount > 0,
+        successCount: result.sentCount,
+        totalDevices: result.attemptedCount,
+        ...(result.skippedReason ? { skippedReason: result.skippedReason } : {}),
       });
     } catch (err: any) {
       console.error('[WaveLink Push Dispatch Error]:', err?.message || err);
@@ -9630,16 +9955,27 @@ Return JSON matching the schema:
         for (const pDoc of partSnap.docs) {
           const pUid = pDoc.id;
           if (await canSendChallengeNotification(adminDb, pUid)) {
+            const notifTitle = `${title} ends in less than 24 hours!`;
+            const notifBody = `Final hours to submit your entry or get votes in ${challengeData.hashtag || title}.`;
             await adminDb.collection('notifications').add({
               recipientId: pUid,
               actorId: challengeData.createdBy || 'system',
               actorName: 'WaveLink Challenges',
               type: 'challenge_reminder_24h',
-              title: `${title} ends in less than 24 hours!`,
-              body: `Final hours to submit your entry or get votes in ${challengeData.hashtag || title}.`,
+              title: notifTitle,
+              body: notifBody,
               entityId: challengeRef.id,
               read: false,
               createdAt: nowIso,
+            });
+            void dispatchWebPushToUser({
+              recipientUid: pUid,
+              type: 'challenge_reminder',
+              title: notifTitle,
+              body: notifBody,
+              url: '/?tab=challenges',
+              tag: `challenge_24h_${challengeRef.id}`,
+              data: { type: 'challenge_reminder', entityId: challengeRef.id },
             });
           }
         }
@@ -9914,16 +10250,28 @@ Return JSON matching the schema:
           for (const fDoc of followersSnap.docs) {
             const followerId = String(fDoc.data()?.followerId || '');
             if (followerId && followerId !== caller.uid && (await canSendChallengeNotification(adminDb, followerId))) {
+              const notifTitle = `New Challenge: ${rawTitle}`;
+              const notifBody = `Join ${hashtag} to win ${prizeLabel}!`;
               await adminDb.collection('notifications').add({
                 recipientId: followerId,
                 actorId: caller.uid,
                 actorName,
                 type: 'challenge_new',
-                title: `New Challenge: ${rawTitle}`,
-                body: `Join ${hashtag} to win ${prizeLabel}!`,
+                title: notifTitle,
+                body: notifBody,
                 entityId: challengeId,
                 read: false,
                 createdAt: nowIso,
+              });
+              void dispatchWebPushToUser({
+                recipientUid: followerId,
+                type: 'challenge',
+                title: notifTitle,
+                body: notifBody,
+                url: '/?tab=challenges',
+                tag: `challenge_new_${challengeId}`,
+                data: { type: 'challenge', entityId: challengeId, actorName },
+                req,
               });
             }
           }
@@ -10081,17 +10429,29 @@ Return JSON matching the schema:
       // Send "You joined" confirmation notification (respecting user notification settings)
       if (await canSendChallengeNotification(adminDb, authUser.uid)) {
         const challengeTitle = String(challengeData.title || challengeData.theme || 'Challenge');
+        const notifTitle = `You joined ${challengeTitle}!`;
+        const notifBody = `Post your entry with ${challengeData.hashtag || '#WaveChallenge'} before the deadline to compete for ${challengeData.prizeLabel || 'the prize'}.`;
         await adminDb.collection('notifications').add({
           recipientId: authUser.uid,
           actorId: challengeData.createdBy || authUser.uid,
           actorName: 'WaveLink Challenges',
           type: 'challenge_joined',
-          title: `You joined ${challengeTitle}!`,
-          body: `Post your entry with ${challengeData.hashtag || '#WaveChallenge'} before the deadline to compete for ${challengeData.prizeLabel || 'the prize'}.`,
+          title: notifTitle,
+          body: notifBody,
           entityId: challengeId,
           read: false,
           createdAt: nowIso,
         }).catch(() => {});
+        void dispatchWebPushToUser({
+          recipientUid: authUser.uid,
+          type: 'challenge',
+          title: notifTitle,
+          body: notifBody,
+          url: '/?tab=challenges',
+          tag: `challenge_joined_${challengeId}`,
+          data: { type: 'challenge', entityId: challengeId },
+          req,
+        });
       }
 
       return res.json({
@@ -10425,17 +10785,29 @@ Return JSON matching the schema:
 
       if (isNewParticipant && (await canSendChallengeNotification(adminDb, authUser.uid))) {
         const challengeTitle = String(challengeData.title || challengeData.theme || 'Challenge');
+        const notifTitle = `You entered ${challengeTitle}!`;
+        const notifBody = `Your entry is live in ${challengeData.hashtag || challengeTitle}. Share it to collect votes!`;
         await adminDb.collection('notifications').add({
           recipientId: authUser.uid,
           actorId: challengeData.createdBy || authUser.uid,
           actorName: 'WaveLink Challenges',
           type: 'challenge_joined',
-          title: `You entered ${challengeTitle}!`,
-          body: `Your entry is live in ${challengeData.hashtag || challengeTitle}. Share it to collect votes!`,
+          title: notifTitle,
+          body: notifBody,
           entityId: challengeId,
           read: false,
           createdAt: nowIso,
         }).catch(() => {});
+        void dispatchWebPushToUser({
+          recipientUid: authUser.uid,
+          type: 'challenge',
+          title: notifTitle,
+          body: notifBody,
+          url: '/?tab=challenges',
+          tag: `challenge_entered_${challengeId}`,
+          data: { type: 'challenge', entityId: challengeId },
+          req,
+        });
       }
 
       // Update user's aggregate challengeStats on /users/{uid} (non-blocking)
@@ -10653,16 +11025,19 @@ Return JSON matching the schema:
         try {
           const groupedNotifId = `chvote_${challengeId}_${entryId}`;
           const notifRef = adminDb.collection('notifications').doc(groupedNotifId);
+          const notifTitle =
+            nextEntryVotes > 1
+              ? `Your entry in ${challengeTitle} now has ${nextEntryVotes} votes!`
+              : `Someone voted on your entry in ${challengeTitle}!`;
+          const notifBody = 'Keep sharing your entry with friends to climb the leaderboard.';
           await notifRef.set(
             {
               recipientId: entryOwnerUid,
               actorId: authUser.uid,
               actorName: authUser.email ? authUser.email.split('@')[0] : 'Someone',
               type: 'challenge_vote',
-              title: nextEntryVotes > 1
-                ? `Your entry in ${challengeTitle} now has ${nextEntryVotes} votes!`
-                : `Someone voted on your entry in ${challengeTitle}!`,
-              body: `Keep sharing your entry with friends to climb the leaderboard.`,
+              title: notifTitle,
+              body: notifBody,
               entityId: challengeId,
               entryId,
               votesCount: nextEntryVotes,
@@ -10672,6 +11047,17 @@ Return JSON matching the schema:
             },
             { merge: true }
           );
+          void dispatchWebPushToUser({
+            recipientUid: entryOwnerUid,
+            type: 'challenge',
+            title: notifTitle,
+            body: notifBody,
+            url: '/?tab=challenges',
+            tag: `challenge_vote_${entryId}`,
+            data: { type: 'challenge', entityId: challengeId, entryId },
+            bearerToken: authUser.rawIdToken,
+            req,
+          });
         } catch {
           // non-blocking notification
         }
@@ -11544,16 +11930,28 @@ Return JSON matching the schema:
             w.prizePointsAwarded > 0
               ? `${w.prizePointsAwarded.toLocaleString()} WavePoints and the "${resolvedBadgeName}" badge`
               : `the "${resolvedBadgeName}" badge`;
+          const notifTitle = `You won ${placeLabel(w.placement)} in ${challengeTitle}!`;
+          const notifBody = `Congratulations! You earned ${prizeText} for ${challengeHashtag || challengeTitle}.`;
           await adminDb.collection('notifications').add({
             recipientId: w.uid,
             actorId: caller.uid,
             actorName: 'WaveLink Challenges',
             type: 'challenge_won',
-            title: `You won ${placeLabel(w.placement)} in ${challengeTitle}!`,
-            body: `Congratulations! You earned ${prizeText} for ${challengeHashtag || challengeTitle}.`,
+            title: notifTitle,
+            body: notifBody,
             entityId: challengeId,
             read: false,
             createdAt: nowIso,
+          });
+          void dispatchWebPushToUser({
+            recipientUid: w.uid,
+            type: 'challenge',
+            title: notifTitle,
+            body: notifBody,
+            url: '/?tab=challenges',
+            tag: `challenge_won_${challengeId}`,
+            data: { type: 'challenge', entityId: challengeId },
+            req,
           });
         }
       }
@@ -12231,6 +12629,8 @@ Return JSON matching the schema:
       }
       if (adminDb) {
         const notifId = `sec_login_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const notifTitle = `New sign-in on ${deviceName}`;
+        const notifBody = `New sign-in detected (${platform}). Tap Security Center → "This wasn't me" if you don't recognize this device.`;
         await adminDb
           .collection('notifications')
           .doc(notifId)
@@ -12240,12 +12640,23 @@ Return JSON matching the schema:
             actorId: caller.uid,
             actorName: 'WaveLink Security',
             type: 'system',
-            title: `New sign-in on ${deviceName}`,
-            body: `New sign-in detected (${platform}). Tap Security Center → "This wasn't me" if you don't recognize this device.`,
+            title: notifTitle,
+            body: notifBody,
             read: false,
             createdAt: nowIso,
           })
           .catch(() => {});
+        void dispatchWebPushToUser({
+          recipientUid: caller.uid,
+          type: 'system',
+          title: notifTitle,
+          body: notifBody,
+          url: '/?tab=settings',
+          tag: `sec_login_${caller.uid}`,
+          bearerToken: caller.rawIdToken,
+          preserveExactText: true,
+          req,
+        });
       }
     }
 
@@ -12629,8 +13040,35 @@ Return JSON matching the schema:
             createdAt: nowIso,
           })
           .catch(() => {}),
+        adminDb
+          .collection('notifications')
+          .doc(`pro_ver_${Date.now()}_${targetUserId.slice(0, 6)}`)
+          .set({
+            recipientId: targetUserId,
+            actorId: caller.uid,
+            actorName: 'WaveLink Pro',
+            type: 'payment_verified',
+            title: 'WaveLink Pro Activated!',
+            body: `Your WaveLink Pro (${planType}) verification was approved and is active until ${new Date(proExpiresAt).toLocaleDateString()}.`,
+            entityId: requestId,
+            read: false,
+            createdAt: nowIso,
+          })
+          .catch(() => {}),
       ]);
     }
+
+    void dispatchWebPushToUser({
+      recipientUid: targetUserId,
+      type: 'payment_verified',
+      title: 'WaveLink Pro Activated!',
+      body: `Your WaveLink Pro (${planType}) verification was approved!`,
+      url: '/?tab=settings',
+      tag: `pro_verified_${requestId}`,
+      bearerToken: caller.rawIdToken,
+      preserveExactText: true,
+      req,
+    });
 
     return res.json({
       success: true,
@@ -12782,6 +13220,8 @@ Return JSON matching the schema:
       if (shouldAutoHide) {
         // Notify content author when content is auto-hidden pending review
         if (resolvedAuthorId && resolvedAuthorId !== caller.uid && resolvedAuthorId !== 'wavelink_support_bot') {
+          const notifTitle = 'Content hidden pending review';
+          const notifBody = `Your ${targetType} was temporarily hidden after community reports. If you believe this is a mistake, you can submit an appeal in Settings.`;
           await adminDb
             .collection('notifications')
             .doc(`notif_autohide_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
@@ -12790,13 +13230,24 @@ Return JSON matching the schema:
               actorId: 'wavelink_moderation',
               actorName: 'WaveLink Safety',
               type: 'system',
-              title: 'Content hidden pending review',
-              body: `Your ${targetType} was temporarily hidden after community reports. If you believe this is a mistake, you can submit an appeal in Settings.`,
+              title: notifTitle,
+              body: notifBody,
               entityId: targetId,
               read: false,
               createdAt: nowIso,
             })
             .catch(() => {});
+          void dispatchWebPushToUser({
+            recipientUid: resolvedAuthorId,
+            type: 'system',
+            title: notifTitle,
+            body: notifBody,
+            url: '/?tab=settings',
+            tag: `autohide_${targetId}`,
+            bearerToken: caller.rawIdToken,
+            preserveExactText: true,
+            req,
+          });
         }
 
         await adminDb
@@ -13066,6 +13517,8 @@ Return JSON matching the schema:
           .catch(() => {});
       }
       if (targetUserId && targetUserId !== 'wavelink_support_bot') {
+        const notifTitle = 'Content removed';
+        const notifBody = `Your ${targetType} was removed for violating WaveLink Community Guidelines (${reason}). You may appeal in Settings.`;
         await adminDb
           .collection('notifications')
           .doc(`notif_removed_${nowMs}_${Math.random().toString(36).slice(2, 6)}`)
@@ -13074,13 +13527,24 @@ Return JSON matching the schema:
             actorId: caller.uid,
             actorName: 'WaveLink Moderation',
             type: 'system',
-            title: 'Content removed',
-            body: `Your ${targetType} was removed for violating WaveLink Community Guidelines (${reason}). You may appeal in Settings.`,
+            title: notifTitle,
+            body: notifBody,
             entityId: targetId || reportId,
             read: false,
             createdAt: nowIso,
           })
           .catch(() => {});
+        void dispatchWebPushToUser({
+          recipientUid: targetUserId,
+          type: 'system',
+          title: notifTitle,
+          body: notifBody,
+          url: '/?tab=settings',
+          tag: `mod_removed_${targetId || reportId}`,
+          bearerToken: caller.rawIdToken,
+          preserveExactText: true,
+          req,
+        });
       }
       await adminDb
         .collection('adminAuditLogs')
@@ -13243,6 +13707,18 @@ Return JSON matching the schema:
         })
         .catch(() => {}),
     ]);
+
+    void dispatchWebPushToUser({
+      recipientUid: targetUserId,
+      type: 'system',
+      title: notifTitle,
+      body: notifBody,
+      url: '/?tab=settings',
+      tag: `strike_${nextStrikeNumber}_${targetUserId}`,
+      bearerToken: caller.rawIdToken,
+      preserveExactText: true,
+      req,
+    });
 
     return res.json({
       success: true,
@@ -13420,6 +13896,11 @@ Return JSON matching the schema:
       }
 
       if (data?.userId) {
+        const notifTitle = status === 'approved' ? 'Your appeal was approved' : 'Update on your appeal';
+        const notifBody =
+          status === 'approved'
+            ? `Your appeal was approved and your restriction/content has been restored.${resolutionNote ? ` Note: ${resolutionNote}` : ''}`
+            : `Your appeal was reviewed and could not be approved at this time.${resolutionNote ? ` Note: ${resolutionNote}` : ''}`;
         await adminDb
           .collection('notifications')
           .doc(`notif_appeal_rev_${Date.now()}`)
@@ -13428,16 +13909,24 @@ Return JSON matching the schema:
             actorId: caller.uid,
             actorName: 'WaveLink Safety',
             type: 'system',
-            title: status === 'approved' ? 'Your appeal was approved' : 'Update on your appeal',
-            body:
-              status === 'approved'
-                ? `Your appeal was approved and your restriction/content has been restored.${resolutionNote ? ` Note: ${resolutionNote}` : ''}`
-                : `Your appeal was reviewed and could not be approved at this time.${resolutionNote ? ` Note: ${resolutionNote}` : ''}`,
+            title: notifTitle,
+            body: notifBody,
             entityId: appealId,
             read: false,
             createdAt: nowIso,
           })
           .catch(() => {});
+        void dispatchWebPushToUser({
+          recipientUid: data.userId,
+          type: 'system',
+          title: notifTitle,
+          body: notifBody,
+          url: '/?tab=settings',
+          tag: `appeal_${appealId}`,
+          bearerToken: caller.rawIdToken,
+          preserveExactText: true,
+          req,
+        });
       }
 
       await adminDb
@@ -13531,6 +14020,8 @@ Return JSON matching the schema:
     }
 
     const adminDb = getServerFirestore();
+    const notifTitle = `Ticket Confirmed (${confirmationReference})`;
+    const notifBody = `We received "${subject}". Track its live status in Support → My Tickets.`;
     if (adminDb) {
       const notifId = `tck_conf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       await adminDb
@@ -13542,14 +14033,26 @@ Return JSON matching the schema:
           actorId: 'wavelink_support_bot',
           actorName: 'WaveLink Support',
           type: 'system',
-          title: `Ticket Confirmed (${confirmationReference})`,
-          body: `We received "${subject}". Track its live status in Support → My Tickets.`,
+          title: notifTitle,
+          body: notifBody,
           entityId: ticketId,
           read: false,
           createdAt: nowIso,
         })
         .catch(() => {});
     }
+
+    void dispatchWebPushToUser({
+      recipientUid: caller.uid,
+      type: 'system',
+      title: notifTitle,
+      body: notifBody,
+      url: '/?tab=settings',
+      tag: `ticket_${ticketId}`,
+      bearerToken: caller.rawIdToken,
+      preserveExactText: true,
+      req,
+    });
 
     return res.json({
       success: true,
@@ -13795,6 +14298,18 @@ Return JSON matching the schema:
         read: false,
         createdAt: nowIso,
       });
+
+      if (typeof link.parentUid === 'string' && link.parentUid) {
+        void dispatchWebPushToUser({
+          recipientUid: link.parentUid,
+          type: 'system',
+          title: `Parent Alert: ${safeTitle}`,
+          body: safeSummary,
+          url: '/?tab=settings',
+          tag: `parental_${alertId}`,
+          preserveExactText: true,
+        });
+      }
 
       let emailed = false;
       const shouldEmail =

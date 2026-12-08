@@ -279,6 +279,37 @@ service cloud.firestore {
       );
     }
 
+    function isValidPushSubscriptionEntry(entry) {
+      return entry is map &&
+        ('endpoint' in entry) && entry.endpoint is string && entry.endpoint.size() >= 16 && entry.endpoint.size() <= 1024 &&
+        entry.endpoint.matches('^https://.*') &&
+        ('keys' in entry) && entry.keys is map &&
+        ('p256dh' in entry.keys) && entry.keys.p256dh is string && entry.keys.p256dh.size() >= 16 && entry.keys.p256dh.size() <= 512 &&
+        ('auth' in entry.keys) && entry.keys.auth is string && entry.keys.auth.size() >= 8 && entry.keys.auth.size() <= 256 &&
+        (!('expirationTime' in entry) || entry.expirationTime == null || entry.expirationTime is number) &&
+        (!('deviceId' in entry) || entry.deviceId == null || (entry.deviceId is string && entry.deviceId.size() <= 128)) &&
+        (!('deviceName' in entry) || entry.deviceName == null || (entry.deviceName is string && entry.deviceName.size() <= 120)) &&
+        (!('platform' in entry) || entry.platform == null || (entry.platform is string && entry.platform.size() <= 80)) &&
+        (!('updatedAt' in entry) || entry.updatedAt == null || (entry.updatedAt is string && entry.updatedAt.size() <= 64));
+    }
+
+    function isValidPushSubscriptionsArray(arr) {
+      return arr == null || (
+        arr is list &&
+        arr.size() <= 10 &&
+        (arr.size() < 1 || isValidPushSubscriptionEntry(arr[0])) &&
+        (arr.size() < 2 || isValidPushSubscriptionEntry(arr[1])) &&
+        (arr.size() < 3 || isValidPushSubscriptionEntry(arr[2])) &&
+        (arr.size() < 4 || isValidPushSubscriptionEntry(arr[3])) &&
+        (arr.size() < 5 || isValidPushSubscriptionEntry(arr[4])) &&
+        (arr.size() < 6 || isValidPushSubscriptionEntry(arr[5])) &&
+        (arr.size() < 7 || isValidPushSubscriptionEntry(arr[6])) &&
+        (arr.size() < 8 || isValidPushSubscriptionEntry(arr[7])) &&
+        (arr.size() < 9 || isValidPushSubscriptionEntry(arr[8])) &&
+        (arr.size() < 10 || isValidPushSubscriptionEntry(arr[9]))
+      );
+    }
+
     function isValidPrivacySettings(p) {
       return p == null || (
         p is map &&
@@ -349,6 +380,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'lastSeenUpdateAt', 64) &&
         (!('chatThemes' in data) || data.chatThemes == null || (data.chatThemes is map && data.chatThemes.size() <= 200)) &&
         (!('fcmTokens' in data) || isValidFcmTokensArray(data.fcmTokens)) &&
+        (!('pushSubscriptions' in data) || isValidPushSubscriptionsArray(data.pushSubscriptions)) &&
         isValidStringList(data, 'mutedChannelIds', 200) &&
         isValidStringList(data, 'followingIds', 500) &&
         isValidStringList(data, 'contactIds', 500) &&
@@ -419,6 +451,7 @@ service cloud.firestore {
         (!changed.hasAny(['lastSeenUpdateAt']) || isValidOptionalString(data, 'lastSeenUpdateAt', 64)) &&
         (!changed.hasAny(['chatThemes']) || !('chatThemes' in data) || data.chatThemes == null || (data.chatThemes is map && data.chatThemes.size() <= 200)) &&
         (!changed.hasAny(['fcmTokens']) || !('fcmTokens' in data) || isValidFcmTokensArray(data.fcmTokens)) &&
+        (!changed.hasAny(['pushSubscriptions']) || !('pushSubscriptions' in data) || isValidPushSubscriptionsArray(data.pushSubscriptions)) &&
         (!changed.hasAny(['mutedChannelIds']) || isValidStringList(data, 'mutedChannelIds', 200)) &&
         (!changed.hasAny(['followingIds']) || isValidStringList(data, 'followingIds', 500)) &&
         (!changed.hasAny(['contactIds']) || isValidStringList(data, 'contactIds', 500)) &&
@@ -706,6 +739,14 @@ service cloud.firestore {
       let changed = incoming.diff(resource.data).affectedKeys();
       return isOwner(userId) &&
         changed.hasOnly(['appearanceTheme', 'customThemeMix', 'savedThemeMixes', 'chatThemes', 'updatedAt']) &&
+        isValidUserProfileUpdatePayload(incoming, changed);
+    }
+
+    function isSafePushSubscriptionOnlyUserUpdate(userId) {
+      let incoming = request.resource.data;
+      let changed = incoming.diff(resource.data).affectedKeys();
+      return isOwner(userId) &&
+        changed.hasOnly(['pushSubscriptions', 'updatedAt']) &&
         isValidUserProfileUpdatePayload(incoming, changed);
     }
 
@@ -1026,7 +1067,7 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isSignedIn();
       allow create: if isValidId(userId) && (isSafeUserProfileCreate(userId) || isOwnerBootstrapProfile(userId));
-      allow update: if isValidId(userId) && (isSafeThemeOnlyUserUpdate(userId) || isSafeUserProfileUpdate(userId) || isSafeUserProgressionUpdate(userId) || isAdminModerationUserUpdate() || isAdminUsernameRecoveryUpdate(userId));
+      allow update: if isValidId(userId) && (isSafePushSubscriptionOnlyUserUpdate(userId) || isSafeThemeOnlyUserUpdate(userId) || isSafeUserProfileUpdate(userId) || isSafeUserProgressionUpdate(userId) || isAdminModerationUserUpdate() || isAdminUsernameRecoveryUpdate(userId));
       allow delete: if isSuperAdmin() || (isValidId(userId) && isOwner(userId));
 
       // Device FCM Push Notification Tokens — strictly private to the user

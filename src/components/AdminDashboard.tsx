@@ -777,24 +777,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     }
     setPushHealth({
       status: 'testing',
-      summary: 'Checking Notification API, Service Worker, and /users/{uid}/fcmTokens rules...'
+      summary: 'Checking Notification API, Service Worker, VAPID key, and user pushSubscriptions...'
     });
     try {
       const swSupported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
       const notifSupported = typeof window !== 'undefined' && 'Notification' in window;
       const perm = notifSupported ? Notification.permission : 'unsupported';
-      const tokensSnap = await getDocs(query(collection(db, 'users', activeUid, 'fcmTokens'), limit(5)));
+      const [userSnap, vapidResp] = await Promise.all([
+        getDoc(doc(db, 'users', activeUid)),
+        apiFetch('/api/push/vapid-public-key').then((r) => r.json()).catch(() => null),
+      ]);
+      const subs =
+        userSnap.exists() && Array.isArray(userSnap.data()?.pushSubscriptions)
+          ? userSnap.data()!.pushSubscriptions
+          : [];
+      const vapidOk = Boolean(vapidResp?.ok && vapidResp?.publicKey);
       setPushHealth({
-        status: 'healthy',
-        summary: `Healthy — fcmTokens subcollection readable (${tokensSnap.size} device token${tokensSnap.size === 1 ? '' : 's'})`,
+        status: vapidOk ? 'healthy' : 'error',
+        summary: vapidOk
+          ? `Healthy — ${subs.length} saved device subscription${subs.length === 1 ? '' : 's'} & VAPID active`
+          : 'VAPID public key endpoint did not respond',
         detail: `ServiceWorker: ${swSupported ? 'active' : 'unavailable'} • Notification permission: ${perm}`,
         checkedAt: new Date().toLocaleTimeString(),
       });
     } catch (err: any) {
       setPushHealth({
         status: 'error',
-        summary: 'Failed — fcmTokens rule check error',
-        detail: err?.message || 'Could not read /users/{uid}/fcmTokens.',
+        summary: 'Failed — Web Push health check error',
+        detail: err?.message || 'Could not inspect user pushSubscriptions.',
         checkedAt: new Date().toLocaleTimeString(),
       });
     }
@@ -3858,10 +3868,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                 },
                 {
                   id: 'push',
-                  title: '3. Push Notifications & FCM Tokens',
+                  title: '3. Web Push & Saved Devices',
                   state: pushHealth,
                   onRun: handleTestPushNotificationsHealth,
-                  btnLabel: 'Test Push',
+                  btnLabel: 'Check Push',
                 },
                 {
                   id: 'cloudinary',
