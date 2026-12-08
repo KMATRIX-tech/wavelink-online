@@ -4,6 +4,7 @@ process.on('unhandledRejection', (err) => console.error('Rejected:', err));
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
+import * as webpush from 'web-push';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
 import { createServer as createHttpServer } from 'http';
@@ -40,6 +41,21 @@ import {
 } from './src/utils/contentModeration.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+let vapidPublicKey =
+  process.env.VAPID_PUBLIC_KEY ||
+  'BBN1_PmlbKtbKoCuaWQgiBn_zeGgzb416SxAK3cvqgHrE5JjnmB7mzVlCPvVJ3v9ddlgN6TcN_QOr1sTFm__WUw';
+let vapidPrivateKey =
+  process.env.VAPID_PRIVATE_KEY || 'XW-FvPtpCqTs_MpmxMFjdHHvUUW0-2nBwFIUZVNubwE';
+const vapidSubject = process.env.VAPID_SUBJECT || 'mailto:support@wavelink.app';
+
+try {
+  webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+  console.log('[WaveLink VAPID] VAPID details configured successfully.');
+} catch (e) {
+  console.error('[WaveLink VAPID] Failed to set VAPID details:', e);
+}
+
 const VIDEO_STORAGE_DIR = '/tmp/wavelink_videos';
 let CLOUDFLARE_MEDIA_DIR = path.join(__dirname, 'uploads', 'cloudflare_media');
 try {
@@ -7935,70 +7951,68 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
   // Fast public health check for Render keep-alive pings and Notification Doctor
   app.get(['/health', '/api/health'], (_req, res) => {
-    const restKey = String(process.env.ONESIGNAL_REST_API_KEY || '').trim();
-    const appId = String(
-      process.env.VITE_ONESIGNAL_APP_ID || process.env.ONESIGNAL_APP_ID || ''
-    ).trim();
-    const missingEnvVars: string[] = [];
-    if (!restKey) missingEnvVars.push('ONESIGNAL_REST_API_KEY');
-    if (!appId) missingEnvVars.push('VITE_ONESIGNAL_APP_ID');
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       status: 'ok',
       ok: true,
       service: 'wavelink-notify',
-      onesignalConfigured: Boolean(restKey && appId),
-      onesignalAppIdConfigured: Boolean(appId),
-      missingEnvVars,
+      vapidConfigured: Boolean(vapidPublicKey),
       timestamp: new Date().toISOString(),
     });
   });
 
   /**
+   * GET /api/push/vapid-public-key
+   * Returns VAPID public key for native browser push subscription
+   */
+  app.get('/api/push/vapid-public-key', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      publicKey: vapidPublicKey,
+    });
+  });
+
+  /**
+   * POST /api/push/subscribe
+   * Stores device push subscription endpoint in Firestore for the authenticated user
+   */
+  app.post('/api/push/subscribe', async (req, res) => {
+    try {
+      const authUser = await verifyStrictFirebaseIdToken(req);
+      if (!authUser.valid || !authUser.uid) {
+        return res.status(401).json({ ok: false, error: authUser.error || 'Unauthorized' });
+      }
+      const subscription = req.body?.subscription;
+      if (!subscription || !subscription.endpoint) {
+        return res.status(400).json({ ok: false, error: 'Invalid push subscription object.' });
+      }
+      const db = getAdminFirestore();
+      const subId = Buffer.from(subscription.endpoint).toString('base64').replace(/[/+=]/g, '_').slice(0, 120);
+      await db.collection('pushSubscriptions').doc(`${authUser.uid}_${subId}`).set({
+        userId: authUser.uid,
+        subscription,
+        updatedAt: new Date().toISOString(),
+      }, { merge: true });
+      return res.json({ ok: true, success: true });
+    } catch (err: any) {
+      console.error('[WaveLink Push Subscribe Error]:', err);
+      return res.status(500).json({ ok: false, error: err?.message || 'Failed to save subscription.' });
+    }
+  });
+
+  /**
    * POST /api/notify
-   * Sends Web Push via OneSignal REST API.
-   * - Explicitly checks ONESIGNAL_REST_API_KEY and VITE_ONESIGNAL_APP_ID and returns 500 naming missing variables (never 503)
-   * - Verifies caller's Firebase ID token (RS256 against Google certs or Admin SDK)
-   * - Completely ignores any title/body/text sent by the client
-   * - Builds fixed body text and verified sender title on the server
-   * - Rate-limits per sender, per recipient, and per (sender, recipient) pair
-   * - Logs full response status and body from https://api.onesignal.com/notifications and forwards { ok: false, status, error: details }
+   * Sends native Web Push via web-push library using stored device subscriptions.
    */
   app.post('/api/notify', async (req, res) => {
     try {
-      const oneSignalApiKey = String(process.env.ONESIGNAL_REST_API_KEY || '').trim();
-      const oneSignalAppId = String(
-        process.env.VITE_ONESIGNAL_APP_ID || process.env.ONESIGNAL_APP_ID || ''
-      ).trim();
-
-      if (!oneSignalApiKey || !oneSignalAppId) {
-        const missingVars: string[] = [];
-        if (!oneSignalApiKey) missingVars.push('ONESIGNAL_REST_API_KEY');
-        if (!oneSignalAppId) missingVars.push('VITE_ONESIGNAL_APP_ID');
-        const missingErrorDetail =
-          missingVars.length === 2
-            ? 'Server is missing required environment variables: ONESIGNAL_REST_API_KEY and VITE_ONESIGNAL_APP_ID.'
-            : `Server is missing required environment variable: ${missingVars[0]}.`;
-        console.error('[WaveLink OneSignal /api/notify] Missing env var(s):', {
-          status: 500,
-          missingVars,
-          error: missingErrorDetail,
-        });
-        return res.status(500).json({
-          ok: false,
-          status: 500,
-          error: missingErrorDetail,
-          missingEnvVars: missingVars,
-        });
-      }
-
       const authUser = await verifyStrictFirebaseIdToken(req);
       if (!authUser.valid || !authUser.uid) {
-        const authErr = authUser.error || 'Unauthorized: valid Firebase ID token required.';
         return res.status(401).json({
           ok: false,
           status: 401,
-          error: authErr,
+          error: authUser.error || 'Unauthorized: valid Firebase ID token required.',
         });
       }
 
@@ -8025,27 +8039,10 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       }
 
       const rawConversationId = String(req.body?.conversationId || '').trim();
-      if (rawConversationId && !/^[a-zA-Z0-9_:-]{1,160}$/.test(rawConversationId)) {
-        return res.status(400).json({
-          ok: false,
-          status: 400,
-          error: 'Invalid conversationId.',
-        });
-      }
-
       const rawCallId = String(req.body?.callId || '').trim();
-      if (rawCallId && !/^[a-zA-Z0-9_:-]{1,128}$/.test(rawCallId)) {
-        return res.status(400).json({
-          ok: false,
-          status: 400,
-          error: 'Invalid callId.',
-        });
-      }
-
       const callType: 'voice' | 'video' =
         String(req.body?.callType || '').trim().toLowerCase() === 'voice' ? 'voice' : 'video';
 
-      // Self-test can ONLY target self; regular chat/call notifications cannot target self
       if (notifyType === 'test' && recipientUid !== authUser.uid) {
         return res.status(403).json({
           ok: false,
@@ -8061,11 +8058,11 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         });
       }
 
-      // Per-sender, per-recipient, and per-pair sliding-window rate limits
+      // Rate limit checks
       const senderMinLimit = notifyType === 'test' ? 5 : notifyType === 'call' ? 6 : 20;
       const senderChecks = [
-        checkSlidingWindowLimit(`os:s:1m:${notifyType}:${authUser.uid}`, senderMinLimit, 60_000),
-        checkSlidingWindowLimit(`os:s:1h:${authUser.uid}`, 120, 3600_000),
+        checkSlidingWindowLimit(`push:s:1m:${notifyType}:${authUser.uid}`, senderMinLimit, 60_000),
+        checkSlidingWindowLimit(`push:s:1h:${authUser.uid}`, 120, 3600_000),
       ];
       for (const c of senderChecks) {
         if (!c.allowed) {
@@ -8079,52 +8076,13 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         }
       }
 
-      if (notifyType !== 'test') {
-        const recipientMinCheck = checkSlidingWindowLimit(`os:r:1m:${recipientUid}`, 15, 60_000);
-        if (!recipientMinCheck.allowed) {
-          res.setHeader('Retry-After', String(recipientMinCheck.retryAfterSec));
-          return res.status(429).json({
-            ok: false,
-            status: 429,
-            error: `Recipient rate limit exceeded. Try again in ${recipientMinCheck.retryAfterSec}s.`,
-            retryAfterSec: recipientMinCheck.retryAfterSec,
-          });
-        }
-        const recipientHourCheck = checkSlidingWindowLimit(`os:r:1h:${recipientUid}`, 80, 3600_000);
-        if (!recipientHourCheck.allowed) {
-          res.setHeader('Retry-After', String(recipientHourCheck.retryAfterSec));
-          return res.status(429).json({
-            ok: false,
-            status: 429,
-            error: `Recipient hourly push limit reached. Try again later.`,
-            retryAfterSec: recipientHourCheck.retryAfterSec,
-          });
-        }
-        const pairMax = notifyType === 'call' ? 3 : 6;
-        const pairCheck = checkSlidingWindowLimit(
-          `os:p:1m:${notifyType}:${authUser.uid}:${recipientUid}`,
-          pairMax,
-          60_000
-        );
-        if (!pairCheck.allowed) {
-          res.setHeader('Retry-After', String(pairCheck.retryAfterSec));
-          return res.status(429).json({
-            ok: false,
-            status: 429,
-            error: `Too many ${notifyType} alerts to this recipient. Wait ${pairCheck.retryAfterSec}s.`,
-            retryAfterSec: pairCheck.retryAfterSec,
-          });
-        }
-      }
-
-      // Build title and fixed body STRICTLY on the server (ignore all client text)
       const verifiedSenderName = await resolveVerifiedSenderName(authUser);
       const fixedBodyByType: Record<typeof notifyType, string> = {
         message: 'New message',
         photo: 'Sent a photo',
         voice: 'Voice note',
         call: 'Incoming call',
-        test: 'Real server push delivered via OneSignal',
+        test: 'Real server push delivered via Web Push',
       };
 
       const title =
@@ -8154,20 +8112,12 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         )}&senderUid=${encodeURIComponent(authUser.uid)}`;
       }
 
-      const oneSignalPayload: Record<string, any> = {
-        app_id: oneSignalAppId,
-        target_channel: 'push',
-        isAnyWeb: true,
-        priority: 10,
-        include_aliases: {
-          external_id: [recipientUid],
-        },
-        headings: { en: title },
-        contents: { en: body },
+      const payloadObj = {
+        title,
+        body,
         url: launchUrl,
-        chrome_web_icon: `${appOrigin}/pwa-192x192.png`,
-        chrome_web_badge: `${appOrigin}/pwa-192x192.png`,
-        firefox_icon: `${appOrigin}/pwa-192x192.png`,
+        icon: `${appOrigin}/pwa-192x192.png`,
+        badge: `${appOrigin}/pwa-192x192.png`,
         data: {
           type: notifyType,
           conversationId: effectiveConversationId,
@@ -8181,128 +8131,47 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         },
       };
 
-      if (notifyType === 'message' || notifyType === 'photo' || notifyType === 'voice') {
-        // Merge notifications from the same conversation into one OS notification
-        oneSignalPayload.web_push_topic = buildSafeWebPushTopic('chat', effectiveConversationId);
-        oneSignalPayload.ttl = 86400;
-      } else if (notifyType === 'call') {
-        // High-priority call push with 30-second TTL and Answer action button
-        oneSignalPayload.priority = 10;
-        oneSignalPayload.ttl = 30;
-        oneSignalPayload.web_push_topic = buildSafeWebPushTopic(
-          'call',
-          rawCallId || effectiveConversationId
-        );
-        oneSignalPayload.web_buttons = [
-          {
-            id: 'answer_call',
-            text: 'Answer',
-            url: launchUrl,
-          },
-        ];
-      } else {
-        oneSignalPayload.ttl = 300;
-      }
-
-      // OneSignal REST API v16 uses `Authorization: Key <REST_API_KEY>`
-      const authHeaderValue = oneSignalApiKey.startsWith('Key ') || oneSignalApiKey.startsWith('Basic ')
-        ? oneSignalApiKey
-        : `Key ${oneSignalApiKey}`;
-
-      const osResponse = await fetch('https://api.onesignal.com/notifications', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          Authorization: authHeaderValue,
-        },
-        body: JSON.stringify(oneSignalPayload),
-      });
-
-      const osRawBody = await osResponse.text().catch(() => '');
-      let osJson: any = {};
-      try {
-        osJson = osRawBody ? JSON.parse(osRawBody) : {};
-      } catch {
-        osJson = { rawBody: osRawBody };
-      }
-
-      console.log(
-        '[WaveLink OneSignal /api/notify] Full response from https://api.onesignal.com/notifications:',
-        {
-          type: notifyType,
-          recipientUid,
-          status: osResponse.status,
-          statusText: osResponse.statusText,
-          body: osRawBody,
-          parsedBody: osJson,
-        }
-      );
-
-      const extractOneSignalErrors = (bodyObj: any, rawStr: string): string[] => {
-        if (Array.isArray(bodyObj?.errors)) {
-          return bodyObj.errors.map((e: any) => (typeof e === 'string' ? e : JSON.stringify(e)));
-        }
-        if (bodyObj?.errors && typeof bodyObj.errors === 'object') {
-          return [JSON.stringify(bodyObj.errors)];
-        }
-        if (typeof bodyObj?.error === 'string' && bodyObj.error.trim()) {
-          return [bodyObj.error.trim()];
-        }
-        if (rawStr && rawStr.trim()) {
-          return [rawStr.trim()];
-        }
-        return [];
-      };
-
-      const osErrors = extractOneSignalErrors(osJson, osRawBody);
-
-      if (!osResponse.ok) {
-        const details =
-          osErrors.join('; ') ||
-          osRawBody ||
-          `OneSignal API error (HTTP ${osResponse.status} ${osResponse.statusText || ''}).`.trim();
-        const forwardStatus =
-          osResponse.status >= 400 && osResponse.status < 600 ? osResponse.status : 500;
-        return res.status(forwardStatus).json({
-          ok: false,
-          status: osResponse.status,
-          error: details,
-          errors: osErrors,
-          upstreamBody: osJson,
-        });
-      }
-
-      const osId = typeof osJson?.id === 'string' ? osJson.id : '';
-
-      // OneSignal returns 200 with empty id & errors when recipient has no active push subscription
-      if (!osId && osErrors.length > 0) {
-        const details = osErrors.join('; ');
+      const db = getAdminFirestore();
+      const subsSnap = await db.collection('pushSubscriptions').where('userId', '==', recipientUid).get();
+      if (subsSnap.empty) {
         return res.status(200).json({
-          ok: false,
-          status: osResponse.status,
-          id: '',
+          ok: true,
           recipients: 0,
-          errors: osErrors,
-          error: details,
-          upstreamBody: osJson,
+          message: 'No active push subscriptions found for recipient.'
         });
+      }
+
+      let sentCount = 0;
+      const payloadString = JSON.stringify(payloadObj);
+
+      for (const docSnap of subsSnap.docs) {
+        const data = docSnap.data();
+        const sub = data.subscription;
+        if (!sub || !sub.endpoint) continue;
+        try {
+          await webpush.sendNotification(sub, payloadString);
+          sentCount++;
+        } catch (pushErr: any) {
+          const statusCode = pushErr?.statusCode;
+          if (statusCode === 410 || statusCode === 404 || (pushErr?.body && String(pushErr.body).includes('NotRegistered'))) {
+            await docSnap.ref.delete().catch(() => {});
+          }
+          console.error('[WaveLink Web Push Send Error]:', pushErr?.message || pushErr);
+        }
       }
 
       return res.status(200).json({
         ok: true,
-        status: osResponse.status,
-        id: osId,
-        recipients: typeof osJson?.recipients === 'number' ? osJson.recipients : undefined,
-        errors: osErrors.length > 0 ? osErrors : undefined,
+        recipients: sentCount,
       });
     } catch (err: any) {
       const details =
-        err?.stack || err?.message || String(err) || 'Failed to send push notification via OneSignal.';
-      console.error('[WaveLink OneSignal /api/notify Error]:', details);
+        err?.stack || err?.message || String(err) || 'Failed to send push notification.';
+      console.error('[WaveLink Web Push /api/notify Error]:', details);
       return res.status(500).json({
         ok: false,
         status: 500,
-        error: err?.message || String(err) || 'Failed to send push notification via OneSignal.',
+        error: err?.message || String(err) || 'Failed to send push notification.',
         detail: details,
       });
     }

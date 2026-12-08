@@ -66,10 +66,9 @@ if ('serviceWorker' in navigator) {
   });
 
   window.addEventListener('load', () => {
-    const oneSignalAppId = String((import.meta as any)?.env?.VITE_ONESIGNAL_APP_ID || '').trim();
-    const targetSwUrl = oneSignalAppId ? '/OneSignalSDKWorker.js' : '/firebase-messaging-sw.js';
+    const targetSwUrl = '/sw.js';
 
-    // Clean up any legacy /sw.js, old /push/onesignal/ scoped workers, or standalone conflicting root SWs
+    // Clean up any legacy OneSignal workers or conflicting root SWs
     navigator.serviceWorker
       .getRegistrations()
       .then((registrations) =>
@@ -81,15 +80,10 @@ if ('serviceWorker' in navigator) {
               reg.installing?.scriptURL ||
               '';
             const scopeUrl = reg.scope || '';
-            const isLegacySw = scriptUrl.endsWith('/sw.js');
-            const isOldScopedOneSignalSw =
-              scriptUrl.toLowerCase().includes('onesignalsdk') &&
-              scopeUrl.includes('/push/onesignal/');
-            const isConflictingStandaloneSw = oneSignalAppId
-              ? scriptUrl.endsWith('/firebase-messaging-sw.js')
-              : scriptUrl.toLowerCase().includes('onesignalsdk');
+            const isOneSignalSw = scriptUrl.toLowerCase().includes('onesignal');
+            const isConflictingSw = scriptUrl.endsWith('/firebase-messaging-sw.js');
 
-            if (isLegacySw || isOldScopedOneSignalSw || isConflictingStandaloneSw) {
+            if (isOneSignalSw || isConflictingSw) {
               return reg.unregister().catch(() => false);
             }
             return Promise.resolve(false);
