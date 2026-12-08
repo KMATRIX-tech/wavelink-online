@@ -5,22 +5,130 @@ export const DATA_SAVED_BYTES_KEY = 'wavelink_data_saved_bytes_v1';
 
 const recordedSessionSavingsKeys = new Set<string>();
 
+export type VideoQualityTier = '360p' | '480p' | '720p';
+
+export interface AdaptiveVideoQualityProfile {
+  tier: VideoQualityTier;
+  maxShortSide: number;
+  maxLongSide: number;
+  bitrateBps: number;
+  cloudinaryTransform: string;
+  posterWidth: number;
+  isSlowConnection: boolean;
+  networkLabel: string;
+}
+
+function getNetworkConnection(): any {
+  if (typeof navigator === 'undefined') return undefined;
+  return (
+    (navigator as any).connection ||
+    (navigator as any).mozConnection ||
+    (navigator as any).webkitConnection
+  );
+}
+
 /**
  * Checks whether the browser/phone reports cellular mobile data or a slow connection
  */
 export function isMobileDataOrSlowConnection(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
+  const conn = getNetworkConnection();
   if (!conn) return false;
   if (conn.saveData === true) return true;
   if (conn.type === 'cellular' || conn.type === 'wimax') return true;
   const eff = String(conn.effectiveType || '').toLowerCase();
   if (eff === 'slow-2g' || eff === '2g' || eff === '3g') return true;
+  const downlink =
+    typeof conn.downlink === 'number' && Number.isFinite(conn.downlink) && conn.downlink > 0
+      ? conn.downlink
+      : null;
+  if (downlink !== null && downlink < 4) return true;
   return false;
 }
 
 /**
- * Reads current Data Saver (720p) state from localStorage.
+ * Computes an adaptive video quality profile from live browser Network Information API
+ * and the user's Data Saver toggle.
+ * - Never forces 1080p playback/loading by default (caps fast connections at 720p).
+ * - Caps slower/cellular/Data Saver connections at 480p, and very weak/Save-Data links at 360p.
+ */
+export function getAdaptiveVideoQualityProfile(
+  dataSaverOn: boolean = isDataSaverEnabled()
+): AdaptiveVideoQualityProfile {
+  const conn = getNetworkConnection();
+  const saveData = Boolean(conn?.saveData);
+  const effectiveType = String(conn?.effectiveType || '').toLowerCase();
+  const connType = String(conn?.type || '').toLowerCase();
+  const downlink =
+    typeof conn?.downlink === 'number' && Number.isFinite(conn.downlink) && conn.downlink > 0
+      ? conn.downlink
+      : null;
+  const isMobileDevice =
+    typeof navigator !== 'undefined' &&
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+
+  // Very slow / Save-Data connections -> cap at 360p
+  if (
+    saveData ||
+    effectiveType === 'slow-2g' ||
+    effectiveType === '2g' ||
+    (downlink !== null && downlink < 1.2)
+  ) {
+    return {
+      tier: '360p',
+      maxShortSide: 360,
+      maxLongSide: 640,
+      bitrateBps: 650_000,
+      cloudinaryTransform: 'q_auto:low,w_640,c_limit,br_650k,f_mp4',
+      posterWidth: 480,
+      isSlowConnection: true,
+      networkLabel: saveData
+        ? 'Save Data (360p)'
+        : effectiveType
+        ? `${effectiveType.toUpperCase()} (360p)`
+        : 'Low Speed (360p)'
+    };
+  }
+
+  // Slower connections, 3G, cellular, moderate downlink (< 4 Mbps), Data Saver ON, or mobile without NetworkInformation -> cap at 480p
+  if (
+    dataSaverOn ||
+    effectiveType === '3g' ||
+    connType === 'cellular' ||
+    connType === 'wimax' ||
+    (downlink !== null && downlink < 4) ||
+    (!conn && isMobileDevice)
+  ) {
+    return {
+      tier: '480p',
+      maxShortSide: 480,
+      maxLongSide: 854,
+      bitrateBps: 1_100_000,
+      cloudinaryTransform: 'q_auto:eco,w_854,c_limit,br_1100k,f_mp4',
+      posterWidth: 640,
+      isSlowConnection: true,
+      networkLabel: dataSaverOn
+        ? 'Data Saver (480p)'
+        : effectiveType === '3g'
+        ? '3G (480p)'
+        : 'Adaptive (480p)'
+    };
+  }
+
+  // Fast WiFi / strong 4G+ desktop or high-downlink connection -> cap at crisp 720p (never 1080p)
+  return {
+    tier: '720p',
+    maxShortSide: 720,
+    maxLongSide: 1280,
+    bitrateBps: 2_000_000,
+    cloudinaryTransform: 'q_auto:good,w_1280,c_limit,br_2000k,f_mp4',
+    posterWidth: 854,
+    isSlowConnection: false,
+    networkLabel: 'Adaptive HD (720p)'
+  };
+}
+
+/**
+ * Reads current Data Saver state from localStorage.
  * Strict opt-in only: default is OFF unless the user explicitly turns on Data Saver in Settings.
  */
 export function isDataSaverEnabled(): boolean {
@@ -182,10 +290,18 @@ export function shouldBlockVideoAutoplay(dataSaverOn: boolean = isDataSaverEnabl
   return Boolean(dataSaverOn);
 }
 
+const CLOUDINARY_VIDEO_TRANSFORM_TOKEN_RE = /^(?:q|w|h|c|br|f|vc|ac|af|fps|eo|so|fl|du|ar|dpr|e)_[^/]+$/i;
+
+function isCloudinaryVideoTransformSegment(segment: string): boolean {
+  if (!segment || /^v\d+$/i.test(segment)) return false;
+  const parts = segment.split(',').filter(Boolean);
+  return parts.length > 0 && parts.every((part) => CLOUDINARY_VIDEO_TRANSFORM_TOKEN_RE.test(part));
+}
+
 /**
- * Transforms a video URL:
- * - When Data Saver is OFF (default): returns original resolution up to 1080p untouched.
- * - When "Data saver (720p)" is ON: caps Cloudinary stream at 720p (~2 Mbps, q_auto:good) without side-effects during render.
+ * Transforms a Cloudinary video URL adaptively based on network conditions and Data Saver:
+ * - Never forces 1080p playback/loading by default.
+ * - Caps at 480p (or 360p on very weak/Save-Data links) on slower connections, and 720p max on fast connections.
  */
 export function getOptimizedVideoUrl(
   rawUrl?: string | null,
@@ -195,24 +311,39 @@ export function getOptimizedVideoUrl(
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
-  if (!dataSaverOn) return trimmed;
 
-  // Transform Cloudinary video URLs to 720p good bitrate when Data saver (720p) is enabled
-  if (trimmed.includes('res.cloudinary.com') && trimmed.includes('/video/upload/')) {
-    if (!trimmed.includes('w_1280') && !trimmed.includes('q_auto')) {
-      return trimmed.replace(
-        '/video/upload/',
-        '/video/upload/q_auto:good,w_1280,c_limit,br_2000k,f_mp4/'
-      );
-    }
+  const uploadMarker = '/video/upload/';
+  if (!trimmed.includes('res.cloudinary.com') || !trimmed.includes(uploadMarker)) {
+    return trimmed;
   }
-  return trimmed;
+
+  // Leave video poster frame URLs untouched
+  if (/\.(jpe?g|png|webp|gif)(\?.*)?$/i.test(trimmed)) {
+    return trimmed;
+  }
+
+  const idx = trimmed.indexOf(uploadMarker);
+  const prefix = trimmed.slice(0, idx + uploadMarker.length);
+  const rest = trimmed.slice(idx + uploadMarker.length);
+  if (!rest) return trimmed;
+
+  const segments = rest.split('/');
+  if (segments.some((seg) => isCloudinaryVideoTransformSegment(seg) && /(?:^|,)so_/.test(seg))) {
+    return trimmed;
+  }
+
+  while (segments.length > 1 && isCloudinaryVideoTransformSegment(segments[0])) {
+    segments.shift();
+  }
+
+  const profile = getAdaptiveVideoQualityProfile(dataSaverOn);
+  return `${prefix}${profile.cloudinaryTransform}/${segments.join('/')}`;
 }
 
 /**
  * Returns sharp high-resolution image URLs:
- * - When Data Saver is OFF (default): returns the full sharp image URL untouched (up to 1920px / 1080p retina).
- * - When "Data saver (720p)" is ON: uses 1080px with q_auto:good so photos stay crisp and never blurry.
+ * - When Data Saver is OFF (default): returns the full sharp image URL untouched (up to 1920px).
+ * - When Data Saver is ON: uses 1080px with q_auto:good so photos stay crisp and never blurry.
  */
 export function getOptimizedImagePreviewUrl(
   rawUrl?: string | null,
@@ -250,14 +381,29 @@ export function getOptimizedImagePreviewUrl(
 }
 
 /**
- * React hook for reading and toggling Data Saver + live estimated bytes saved
+ * React hook for reading and toggling Data Saver + live adaptive video quality + estimated bytes saved
  */
 export function useDataSaver() {
   const [dataSaver, setDataSaverState] = useState<boolean>(() => isDataSaverEnabled());
   const [savedBytes, setSavedBytes] = useState<number>(() => getEstimatedDataSavedBytes());
   const [isMobileData, setIsMobileData] = useState<boolean>(() => isMobileDataOrSlowConnection());
+  const [qualityProfile, setQualityProfile] = useState<AdaptiveVideoQualityProfile>(() =>
+    getAdaptiveVideoQualityProfile(isDataSaverEnabled())
+  );
 
   useEffect(() => {
+    const refreshNetworkProfile = (saverEnabled: boolean) => {
+      setIsMobileData(isMobileDataOrSlowConnection());
+      const nextProfile = getAdaptiveVideoQualityProfile(saverEnabled);
+      setQualityProfile((prev) =>
+        prev.tier === nextProfile.tier &&
+        prev.networkLabel === nextProfile.networkLabel &&
+        prev.isSlowConnection === nextProfile.isSlowConnection
+          ? prev
+          : nextProfile
+      );
+    };
+
     const handleSaverChange = (e: Event) => {
       const detail = (e as CustomEvent<{ enabled: boolean }>).detail;
       const next =
@@ -265,6 +411,7 @@ export function useDataSaver() {
           ? detail.enabled
           : isDataSaverEnabled();
       setDataSaverState((prev) => (prev !== next ? next : prev));
+      refreshNetworkProfile(next);
     };
 
     const handleBytesChange = (e: Event) => {
@@ -277,12 +424,13 @@ export function useDataSaver() {
     };
 
     const handleConnChange = () => {
-      setIsMobileData(isMobileDataOrSlowConnection());
+      refreshNetworkProfile(isDataSaverEnabled());
     };
 
     window.addEventListener('wavelink:data-saver-changed', handleSaverChange);
     window.addEventListener('wavelink:data-saved-updated', handleBytesChange);
-    const conn = (navigator as any)?.connection;
+    window.addEventListener('online', handleConnChange);
+    const conn = getNetworkConnection();
     if (conn && typeof conn.addEventListener === 'function') {
       conn.addEventListener('change', handleConnChange);
     }
@@ -290,6 +438,7 @@ export function useDataSaver() {
     return () => {
       window.removeEventListener('wavelink:data-saver-changed', handleSaverChange);
       window.removeEventListener('wavelink:data-saved-updated', handleBytesChange);
+      window.removeEventListener('online', handleConnChange);
       if (conn && typeof conn.removeEventListener === 'function') {
         conn.removeEventListener('change', handleConnChange);
       }
@@ -300,6 +449,7 @@ export function useDataSaver() {
     const target = typeof next === 'boolean' ? next : !dataSaver;
     setDataSaverPreference(target);
     setDataSaverState(target);
+    setQualityProfile(getAdaptiveVideoQualityProfile(target));
   };
 
   const currentLang: 'en' | 'sw' =
@@ -315,6 +465,11 @@ export function useDataSaver() {
     estimatedSavedBytes: savedBytes,
     formattedSaved: formatDataSaved(savedBytes, currentLang),
     isMobileData,
-    blockAutoplay: shouldBlockVideoAutoplay(dataSaver)
+    blockAutoplay: shouldBlockVideoAutoplay(dataSaver),
+    qualityProfile,
+    qualityTier: qualityProfile.tier,
+    maxVideoHeight: qualityProfile.maxShortSide,
+    networkLabel: qualityProfile.networkLabel
   };
 }
+

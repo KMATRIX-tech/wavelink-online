@@ -186,81 +186,8 @@ interface AuthenticatedAppProps {
   currentUser: FirebaseUser;
 }
 
-const loadedCustomBgUrls = new Set<string>();
-
-function CustomAppBackgroundLayer({ hidden }: { hidden: boolean }) {
-  const { isCustomBackgroundActive, activeCustomBackground, reportCustomBgLoadError, isLiteMode } = useTheme();
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return false;
-    }
-    return window.matchMedia('(max-width: 767px)').matches;
-  });
-  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(max-width: 767px)');
-    const syncViewport = () => setIsMobileViewport(mq.matches);
-    syncViewport();
-    mq.addEventListener?.('change', syncViewport);
-    return () => {
-      mq.removeEventListener?.('change', syncViewport);
-    };
-  }, []);
-
-  if (hidden || isLiteMode || !isCustomBackgroundActive || !activeCustomBackground?.url) {
-    return null;
-  }
-
-  const resolvedUrl = isMobileViewport
-    ? activeCustomBackground.mobileUrl || activeCustomBackground.url
-    : activeCustomBackground.url;
-  const placeholderUrl = getCloudinaryTinyPlaceholderUrl(resolvedUrl);
-  const blurPx = Math.max(0, Math.min(12, Math.round(activeCustomBackground.blur ?? 0)));
-  const darkenOpacity = Math.max(0, Math.min(70, Math.round(activeCustomBackground.darken ?? 25))) / 100;
-  const isLoaded = loadedCustomBgUrls.has(resolvedUrl) || loadedUrl === resolvedUrl;
-
-  return (
-    <div className="wavelink-custom-bg-layer" aria-hidden="true">
-      {placeholderUrl && placeholderUrl !== resolvedUrl && (
-        <img
-          src={placeholderUrl}
-          alt=""
-          decoding="async"
-          className="wavelink-custom-bg-placeholder"
-        />
-      )}
-      <img
-        key={resolvedUrl}
-        src={resolvedUrl}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        onLoad={() => {
-          loadedCustomBgUrls.add(resolvedUrl);
-          setLoadedUrl(resolvedUrl);
-        }}
-        onError={() => {
-          reportCustomBgLoadError(resolvedUrl);
-        }}
-        className={`wavelink-custom-bg-img ${isLoaded ? 'wavelink-custom-bg-img--loaded' : ''}`}
-        style={{
-          filter: blurPx > 0 ? `blur(${blurPx}px)` : undefined,
-          transform: blurPx > 0 ? 'scale(1.06)' : undefined
-        }}
-      />
-      <div
-        className="wavelink-custom-bg-scrim"
-        style={{ backgroundColor: `rgba(2, 6, 23, ${darkenOpacity})` }}
-      />
-    </div>
-  );
-}
-
 function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   const { userProfile, isAdmin, showGlobalToast, updateUserProfile, signOut } = useAuth();
-  const { appearanceTheme, setAppearanceTheme } = useTheme();
   const { setLanguage, language, t } = useLanguage();
 
   const readChatIdFromUrl = (): string => {
@@ -2294,11 +2221,8 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   }
 
   return (
-    <div className="wavelink-app-shell bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased transition-colors duration-300">
-      {/* Pro Custom App Background Layer & Global Banners (isolated so a banner hiccup never crashes the app) */}
-      <ErrorBoundary fallback={null} pageName="App Background">
-        <CustomAppBackgroundLayer hidden={Boolean(activeCall || incomingCall)} />
-      </ErrorBoundary>
+    <div className="wavelink-app-shell bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased">
+      {/* Global Banners (isolated so a banner hiccup never crashes the app) */}
 
       <ErrorBoundary fallback={null} pageName="App Banners">
         {/* Global Offline Connectivity Banner */}

@@ -27,11 +27,9 @@ import {
   ChevronRight,
   Trophy,
   Bell,
-  Palette,
   HelpCircle
 } from 'lucide-react';
 import { useSimpleMode } from '../context/SimpleModeContext';
-import { useTheme, APPEARANCE_THEMES } from '../context/ThemeContext';
 import { inviteFriends } from '../utils/share.js';
 import { Avatar } from './Avatar';
 
@@ -61,7 +59,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const { currentUser, userProfile, isAdmin, isSuperAdmin, isSubAdmin, isSupportHelper, isStaff, isProEffective, adminCheckFailedReason, signOut } = useAuth();
   const { t, language } = useLanguage();
   const { isSimpleMode } = useSimpleMode();
-  const { appearanceTheme, setAppearanceTheme } = useTheme();
   const { currency, countryMeta, patternFrame, formatPrice } = useAfricanRegion(userProfile);
   const activeFrameClass =
     KANGA_PATTERN_FRAMES.find((f) => f.id === patternFrame)?.cssClass || '';
@@ -401,50 +398,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
         )}
-
-        {/* Theme / Appearance Quick Shortcut */}
-        <div className="relative group/nav">
-          <button
-            type="button"
-            onClick={() => {
-              const available = APPEARANCE_THEMES.filter((th) => !th.proOnly || isProUser);
-              const idx = available.findIndex((th) => th.id === appearanceTheme);
-              const nextTheme = available[(idx + 1) % available.length] || APPEARANCE_THEMES[0];
-              setAppearanceTheme(nextTheme.id);
-            }}
-            title={
-              language === 'sw'
-                ? 'Badilisha Mandhari / Rangi'
-                : 'Switch Theme / Appearance'
-            }
-            aria-label="Switch Theme / Appearance"
-            className={`w-full min-h-[44px] flex items-center rounded-2xl text-sm font-bold text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition-all duration-150 mt-1 border border-[var(--border-hairline)] bg-[var(--bg-subtle)] cursor-pointer ${
-              collapsedMode ? 'justify-center px-0 py-2.5' : 'justify-between px-3.5 py-2.5'
-            }`}
-          >
-            <div className={`flex items-center ${collapsedMode ? 'justify-center' : 'gap-3 min-w-0'}`}>
-              <span className="text-[var(--accent-primary)] shrink-0">
-                <Palette size={18} />
-              </span>
-              {!collapsedMode && (
-                <span className="truncate">
-                  {language === 'sw' ? 'Mandhari' : 'Theme'}
-                </span>
-              )}
-            </div>
-            {!collapsedMode && (
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-hairline)] truncate max-w-[92px]">
-                {APPEARANCE_THEMES.find((th) => th.id === appearanceTheme)?.emoji || '🌊'}{' '}
-                {APPEARANCE_THEMES.find((th) => th.id === appearanceTheme)?.name.split(' ')[0] || 'Ocean'}
-              </span>
-            )}
-          </button>
-          {collapsedMode && (
-            <div className="pointer-events-none opacity-0 group-hover/nav:opacity-100 transition-opacity duration-150 fixed left-[76px] z-50 px-2.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold whitespace-nowrap shadow-lg -translate-y-9">
-              Theme
-            </div>
-          )}
-        </div>
 
         {/* Help Quick Button (opens 5 short answers) */}
         <div className="relative group/nav">

@@ -61,6 +61,7 @@ import {
 import { cleanCaption } from '../utils/cleanCaption';
 import { useBackCloseLayer } from '../utils/scrollAndBack';
 import {
+  getOptimizedVideoUrl,
   isLiteModeActive,
   isMobileDataOrSlowConnection,
   isNearVertical9By16,
@@ -387,6 +388,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   onReport,
   registerActiveTogglePlay
 }) => {
+  const { enabled: isDataSaverOn, qualityTier } = useDataSaver();
   const initialResolvedVideo = resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl || '');
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
     if (
@@ -396,7 +398,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
         initialResolvedVideo.startsWith('/api/') ||
         initialResolvedVideo.startsWith('blob:'))
     ) {
-      return initialResolvedVideo;
+      return getOptimizedVideoUrl(initialResolvedVideo, isDataSaverOn) || initialResolvedVideo;
     }
     return null;
   });
@@ -444,7 +446,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
         directVideo.startsWith('/api/') ||
         directVideo.startsWith('blob:'))
     ) {
-      setResolvedSrc(directVideo);
+      setResolvedSrc(getOptimizedVideoUrl(directVideo, isDataSaverOn) || directVideo);
       return;
     }
 
@@ -453,7 +455,8 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
       .then((url) => {
         if (!mounted) return;
         if (url) {
-          setResolvedSrc(resolveMediaDisplayUrl(url));
+          const normalized = resolveMediaDisplayUrl(url);
+          setResolvedSrc(getOptimizedVideoUrl(normalized, isDataSaverOn) || normalized);
         } else {
           setHasVideoError(true);
         }
@@ -464,7 +467,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     return () => {
       mounted = false;
     };
-  }, [shouldMountVideo, post.id, post.videoUrl, post.mediaUrl, post.hasVideoChunks, videoRetryNonce]);
+  }, [shouldMountVideo, post.id, post.videoUrl, post.mediaUrl, post.hasVideoChunks, videoRetryNonce, isDataSaverOn, qualityTier]);
 
   useEffect(() => {
     if (mainVideoRef.current) {

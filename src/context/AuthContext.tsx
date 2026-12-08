@@ -55,8 +55,26 @@ import {
   buildExplicitPlaceholderUsername,
   readPendingChosenUsername,
   savePendingChosenUsername,
-  claimUsernameInTransaction
+  claimUsernameInTransaction,
+  isAuthTokenOrPermissionError
 } from '../utils/usernameTransaction';
+
+export class AuthReauthRequiredError extends Error {
+  public readonly requiresReauth = true;
+  public readonly code = 'auth/reauth-required';
+  constructor(message = 'REAUTH_REQUIRED: Please confirm your sign-in session to save these changes.') {
+    super(message);
+    this.name = 'AuthReauthRequiredError';
+  }
+}
+
+export function isReauthRequiredError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof AuthReauthRequiredError || (err as any)?.requiresReauth === true) {
+    return true;
+  }
+  return isAuthTokenOrPermissionError(err);
+}
 import {
   UserProfile,
   PointTransaction,
@@ -343,6 +361,7 @@ interface AuthContextType {
   quickSignIn: (email: string, pass: string, displayName?: string, username?: string) => Promise<void>;
   authenticateSeamlessly: (email: string, pass: string) => Promise<void>;
   signOut: () => Promise<void>;
+  reauthenticateSession: (currentPassword?: string) => Promise<void>;
   changeUserPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   sendPasswordReset: (email?: string) => Promise<void>;
   updateUserProfile: (data: {
@@ -2077,10 +2096,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     sensitiveContentFilter?: boolean;
     mutedUserIds?: string[];
   }) => {
-    if (!currentUser) return;
+    const activeUser = auth.currentUser || currentUser;
+    if (!activeUser?.uid) {
+      throw new AuthReauthRequiredError('REAUTH_REQUIRED: Your session has signed out. Please sign in again.');
+    }
     const previousProfileSnapshot = userProfile;
+    let claimedUsernameMeta: { username: string; usernameLower: string; previousUsername?: string } | null = null;
     try {
-      const userRef = doc(db, 'users', currentUser.uid);
+      const userRef = doc(db, 'users', activeUser.uid);
+
+      // Ensure Firebase Auth token is loaded before performing Firestore mutations
+      try {
+        await activeUser.getIdToken(false);
+      } catch {
+        try {
+          await activeUser.getIdToken(true);
+        } catch {
+          throw new AuthReauthRequiredError();
+        }
+      }
 
       // Instant 0ms optimistic patch for synchronous profile fields (followingIds, appearanceTheme, etc.)
       const optimisticSyncFields: Partial<UserProfile> = {};
@@ -2095,7 +2129,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUserProfile((prev) => {
           if (!prev) return null;
           const nextProfile = { ...prev, ...optimisticSyncFields } as UserProfile;
-          setCachedUserProfile(currentUser.uid, nextProfile);
+          setCachedUserProfile(activeUser.uid, nextProfile);
           return nextProfile;
         });
       }
@@ -2119,17 +2153,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
         if (nextLower && (nextLower !== currentLower || currentIsPlaceholder)) {
           const claimRes = await claimUsernameInTransaction({
-            uid: currentUser.uid,
+            uid: activeUser.uid,
             rawUsername: nextLower,
             displayName: data.displayName !== undefined ? sanitizeUserText(data.displayName, 80) : undefined,
             enforceCooldown: true
           });
           if (!claimRes.success) {
+            if (claimRes.requiresReauth || claimRes.errorCode === 'REAUTH_REQUIRED') {
+              throw new AuthReauthRequiredError(claimRes.error || 'Please confirm your sign-in session to save your username.');
+            }
             throw new Error(claimRes.error || 'Could not update username.');
           }
-          updatePayload.username = claimRes.username;
-          updatePayload.usernameLower = claimRes.usernameLower;
-          updatePayload.usernameIsPlaceholder = false;
+          // Already atomically written inside claimUsernameInTransaction; keep out of second setDoc
+          // so Firestore rules never see a post-transaction standalone username field write.
+          claimedUsernameMeta = {
+            username: claimRes.username,
+            usernameLower: claimRes.usernameLower,
+            previousUsername: claimRes.previousUsername
+          };
         }
       }
       if (data.bio !== undefined) updatePayload.bio = sanitizeUserText(data.bio, 280);
@@ -2142,7 +2183,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             targetMaxBytes: 240 * 1024
           });
         }
-        updatePayload.photoURL = sanitizeAvatarUrlForFirestore(nextPhotoUrl, currentUser.uid);
+        updatePayload.photoURL = sanitizeAvatarUrlForFirestore(nextPhotoUrl, activeUser.uid);
       }
       if (data.proBorderEffect !== undefined) updatePayload.proBorderEffect = data.proBorderEffect;
       if (data.proAccentColor !== undefined) updatePayload.proAccentColor = data.proAccentColor;
@@ -2176,7 +2217,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       if (data.notificationSettings !== undefined) {
         updatePayload.notificationSettings = data.notificationSettings;
-        syncNotificationSettingsToServer(currentUser.uid, data.notificationSettings).catch(() => {});
+        syncNotificationSettingsToServer(activeUser.uid, data.notificationSettings).catch(() => {});
       }
       if (data.mutedChannelIds !== undefined && Array.isArray(data.mutedChannelIds)) {
         updatePayload.mutedChannelIds = data.mutedChannelIds
@@ -2197,6 +2238,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updatePayload.sensitiveContentFilter = lockedUnder18
           ? true
           : Boolean(data.sensitiveContentFilter);
+      } else if (userProfile?.isUnder18 || userProfile?.privacySettings?.isTeenAccount) {
+        if (userProfile?.sensitiveContentFilter !== true) {
+          updatePayload.sensitiveContentFilter = true;
+        }
+        if (userProfile?.privacySettings?.showPublicViewCounts === true && !updatePayload.privacySettings) {
+          updatePayload.privacySettings = {
+            ...userProfile.privacySettings,
+            showPublicViewCounts: false
+          };
+        }
       }
       if (data.contactIds !== undefined && Array.isArray(data.contactIds)) {
         updatePayload.contactIds = Array.from(
@@ -2369,8 +2420,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
             return {
               ...hl,
-              coverUrl: sanitizeAvatarUrlForFirestore(coverUrl, currentUser.uid),
-              mediaUrl: sanitizeAvatarUrlForFirestore(mediaUrl || coverUrl, currentUser.uid)
+              coverUrl: sanitizeAvatarUrlForFirestore(coverUrl, activeUser.uid),
+              mediaUrl: sanitizeAvatarUrlForFirestore(mediaUrl || coverUrl, activeUser.uid)
             };
           })
         );
@@ -2476,42 +2527,135 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const sanitized = cleanFirestoreData(updatePayload);
-      if (
+      const hasOtherFieldsBesidesUpdatedAt = Object.keys(sanitized).some((k) => k !== 'updatedAt');
+      const useUpdateDocFirst =
         data.chatThemes !== undefined ||
         data.customBackground !== undefined ||
         data.customBackgroundHistory !== undefined ||
         data.customThemeMix !== undefined ||
-        data.savedThemeMixes !== undefined
-      ) {
-        try {
-          await updateDoc(userRef, sanitized);
-        } catch {
+        data.savedThemeMixes !== undefined;
+
+      const writeProfileDoc = async () => {
+        if (useUpdateDocFirst) {
+          try {
+            await updateDoc(userRef, sanitized);
+          } catch (err) {
+            if (isAuthTokenOrPermissionError(err)) throw err;
+            await setDoc(userRef, sanitized, { merge: true });
+          }
+        } else {
           await setDoc(userRef, sanitized, { merge: true });
         }
-      } else {
-        await setDoc(userRef, sanitized, { merge: true });
+      };
+
+      if (hasOtherFieldsBesidesUpdatedAt || !claimedUsernameMeta) {
+        try {
+          await writeProfileDoc();
+        } catch (writeErr) {
+          if (isAuthTokenOrPermissionError(writeErr)) {
+            await activeUser.getIdToken(true);
+            await writeProfileDoc();
+          } else {
+            throw writeErr;
+          }
+        }
       }
 
       if (updatePayload.displayName || updatePayload.photoURL) {
-        await fbUpdateProfile(currentUser, {
-          displayName: updatePayload.displayName || currentUser.displayName,
-          photoURL: updatePayload.photoURL || currentUser.photoURL,
-        });
+        try {
+          await fbUpdateProfile(activeUser, {
+            displayName: updatePayload.displayName || activeUser.displayName,
+            photoURL: updatePayload.photoURL || activeUser.photoURL,
+          });
+        } catch (authProfileErr) {
+          if (isAuthTokenOrPermissionError(authProfileErr)) {
+            try {
+              await activeUser.getIdToken(true);
+              await fbUpdateProfile(activeUser, {
+                displayName: updatePayload.displayName || activeUser.displayName,
+                photoURL: updatePayload.photoURL || activeUser.photoURL,
+              });
+            } catch {
+              // Non-fatal: Firestore profile document already saved cleanly
+            }
+          }
+        }
       }
+
+      const localMerged = {
+        ...sanitized,
+        ...(claimedUsernameMeta
+          ? {
+              username: claimedUsernameMeta.username,
+              usernameLower: claimedUsernameMeta.usernameLower,
+              usernameIsPlaceholder: false
+            }
+          : {})
+      };
 
       setUserProfile((prev) => {
         if (!prev) return null;
-        const nextProfile = { ...prev, ...sanitized } as UserProfile;
-        setCachedUserProfile(currentUser.uid, nextProfile);
+        const nextProfile = { ...prev, ...localMerged } as UserProfile;
+        setCachedUserProfile(activeUser.uid, nextProfile);
         return nextProfile;
       });
     } catch (error) {
       if (previousProfileSnapshot) {
         setUserProfile(previousProfileSnapshot);
-        setCachedUserProfile(currentUser.uid, previousProfileSnapshot);
+        setCachedUserProfile(activeUser.uid, previousProfileSnapshot);
       }
-      handleFirestoreError(error, OperationType.UPDATE, `users/${currentUser.uid}`);
+      if (isReauthRequiredError(error)) {
+        throw error instanceof AuthReauthRequiredError
+          ? error
+          : new AuthReauthRequiredError();
+      }
+      handleFirestoreError(error, OperationType.UPDATE, `users/${activeUser.uid}`);
     }
+  };
+
+  const reauthenticateSession = async (currentPassword?: string): Promise<void> => {
+    const activeUser = auth.currentUser;
+    if (!activeUser) {
+      const googleProvider = new GoogleAuthProvider();
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
+      const res = await signInWithPopup(auth, googleProvider);
+      await res.user.getIdToken(true);
+      return;
+    }
+
+    const email = activeUser.email || '';
+    const hasPasswordProvider = activeUser.providerData.some((p) => p.providerId === 'password');
+    const hasGoogleProvider = activeUser.providerData.some((p) => p.providerId === 'google.com');
+
+    if (currentPassword && currentPassword.trim() && email && hasPasswordProvider) {
+      try {
+        const credential = EmailAuthProvider.credential(email, currentPassword.trim());
+        await reauthenticateWithCredential(activeUser, credential);
+        await activeUser.getIdToken(true);
+        return;
+      } catch (err: any) {
+        const code = err?.code || '';
+        if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+          throw new Error('Incorrect password. Please check your password and try again.');
+        }
+        throw new Error(getFriendlyAuthErrorMessage(err) || 'Could not confirm your password.');
+      }
+    }
+
+    if (hasGoogleProvider && (!hasPasswordProvider || !currentPassword)) {
+      const googleProvider = new GoogleAuthProvider();
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
+      await reauthenticateWithPopup(activeUser, googleProvider);
+      await activeUser.getIdToken(true);
+      return;
+    }
+
+    if (hasPasswordProvider) {
+      throw new AuthReauthRequiredError('Please enter your current password to confirm your account and save.');
+    }
+
+    await activeUser.reload().catch(() => {});
+    await activeUser.getIdToken(true);
   };
 
   const toggleBlockUser = async (targetUserId: string): Promise<boolean> => {
@@ -3068,6 +3212,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       quickSignIn,
       authenticateSeamlessly,
       signOut,
+      reauthenticateSession,
       changeUserPassword,
       sendPasswordReset,
       updateUserProfile,

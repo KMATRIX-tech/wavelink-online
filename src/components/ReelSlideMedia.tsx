@@ -62,7 +62,7 @@ export const ReelSlideMedia: React.FC<ReelSlideMediaProps> = ({
   registerVideoActions
 }) => {
   const { currentUser, userProfile } = useAuth();
-  const { enabled: isDataSaverOn } = useDataSaver();
+  const { enabled: isDataSaverOn, qualityTier } = useDataSaver();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -147,7 +147,7 @@ export const ReelSlideMedia: React.FC<ReelSlideMediaProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [hasVideo, isActive, isNextSlide, post.id, post.videoUrl, post.hasVideoChunks, isDataSaverOn]);
+  }, [hasVideo, isActive, isNextSlide, post.id, post.videoUrl, post.hasVideoChunks, isDataSaverOn, qualityTier]);
 
   // Sync muted and volume state with video element
   useEffect(() => {

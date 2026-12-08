@@ -180,6 +180,15 @@ export const OnboardingFlowModal: React.FC<OnboardingFlowModalProps> = ({
         rawUsername: raw,
         enforceCooldown: false,
       });
+      if (!res.success) {
+        setAvailability('invalid');
+        setAvailabilityMsg(
+          res.requiresReauth
+            ? 'Please confirm your sign-in session, then try claiming your username again.'
+            : res.error || 'Could not save username. Try another or Skip.'
+        );
+        return;
+      }
       emitAppToast(`Username ${res.username} reserved!`, 'success');
       setStep(1);
     } catch (err: any) {
@@ -501,7 +510,7 @@ export const OnboardingFlowModal: React.FC<OnboardingFlowModalProps> = ({
                     Create &amp; Share (+)
                   </p>
                   <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                    Tap the + button in the bottom bar to publish crisp 1080p videos, photos, and Sparks in their true aspect ratio.
+                    Tap the + button in the bottom bar to publish crisp adaptive HD videos, photos, and Sparks in their true aspect ratio.
                   </p>
                 </div>
               </div>

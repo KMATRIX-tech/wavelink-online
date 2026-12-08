@@ -80,54 +80,8 @@
   --focus-ring: var(--accent-primary, #2563EB);
   --skeleton-base: rgba(148, 163, 184, 0.2);
   --skeleton-highlight: rgba(148, 163, 184, 0.34);
-}
-
-/* Dark Theme WCAG AA Contrast Calibration (Midnight, Neon, Camo, Racing, Galaxy) */
-html[data-theme-mode="dark"] {
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.32);
-  --shadow-md: 0 10px 24px rgba(0, 0, 0, 0.42);
-  --shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.52);
-  --shadow-xl: 0 24px 56px rgba(0, 0, 0, 0.64);
-
-  --status-success: #34D399;
-  --status-success-bg: rgba(16, 185, 129, 0.18);
-  --status-warning: #FBBF24;
-  --status-warning-bg: rgba(245, 158, 11, 0.18);
-  --status-danger: #FB7185;
-  --status-danger-bg: rgba(244, 63, 94, 0.18);
-  --status-info: #60A5FA;
-  --status-info-bg: rgba(59, 130, 246, 0.2);
-
-  --skeleton-base: rgba(148, 163, 184, 0.14);
-  --skeleton-highlight: rgba(148, 163, 184, 0.26);
-}
-
-/* Contrast hardening on specific themes so secondary text is always >= 4.5:1 */
-html[data-theme="ocean"],
-html[data-theme="classic"],
-html[data-theme="zanzibar"],
-html[data-theme="river"] {
+  /* Contrast hardening so secondary text is always >= 4.5:1 */
   --text-secondary: #334155;
-}
-
-html[data-theme="midnight"] {
-  --text-secondary: #CBD5E1;
-}
-
-html[data-theme="sunset"],
-html[data-theme="savanna"],
-html[data-theme="kilimanjaro"],
-html[data-theme="sunrise"] {
-  --text-secondary: #6B3424;
-}
-
-html[data-theme="flowers"] {
-  --text-secondary: #5B3B6B;
-}
-
-html[data-theme="camo"] {
-  --text-secondary: #C8D6C3;
 }
 
 /* ============================================================================
@@ -325,10 +279,6 @@ html[data-lite-mode="true"] {
   --bg-surface: #FFFFFF;
 }
 
-html[data-lite-mode="true"][data-theme-mode="dark"] {
-  --bg-surface: #111827;
-}
-
 html[data-lite-mode="true"] *,
 html[data-lite-mode="true"] *::before,
 html[data-lite-mode="true"] *::after {
@@ -346,8 +296,7 @@ html[data-lite-mode="true"] body {
   background-color: var(--bg-canvas) !important;
 }
 
-html[data-lite-mode="true"] .wavelink-feed-vivid-bg,
-html[data-lite-mode="true"] .wavelink-custom-bg-layer {
+html[data-lite-mode="true"] .wavelink-feed-vivid-bg {
   display: none !important;
 }
 

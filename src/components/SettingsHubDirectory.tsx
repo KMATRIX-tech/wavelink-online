@@ -94,12 +94,12 @@ export function getSettingsGroupsMeta(isSw: boolean): SettingsGroupMeta[] {
     },
     {
       id: 'appearance',
-      title: isSw ? 'Muonekano na Mandhari' : 'Appearance and themes',
+      title: isSw ? 'Muonekano na Lugha' : 'Display & Regional Style',
       subtitle: isSw
-        ? 'Mandhari, Lite Mode, Hali Rahisi na Kanga'
-        : 'Themes, Lite Mode, Simple Mode & Kanga accents',
-      icon: <Palette size={17} />,
-      iconBg: 'bg-purple-500/15 text-purple-600',
+        ? 'Lite Mode, Hali Rahisi, lugha, nchi na Kanga'
+        : 'Lite Mode, Simple Mode, language, country & Kanga',
+      icon: <Compass size={17} />,
+      iconBg: 'bg-teal-500/15 text-[#0D9488]',
     },
     {
       id: 'name_style',
@@ -261,11 +261,11 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
     emitAppToast(
       next
         ? isSw
-          ? 'Data Saver (720p) imewashwa'
-          : 'Data Saver enabled (autoplay paused) — saved'
+          ? 'Data Saver (480p) imewashwa'
+          : 'Data Saver enabled (480p cap, autoplay paused) — saved'
         : isSw
-        ? 'Data Saver imezimwa (1080p HD)'
-        : 'Data Saver off (videos autoplay automatically) — saved',
+        ? 'Data Saver imezimwa (ubora wa mtandao)'
+        : 'Data Saver off (adaptive HD autoplay) — saved',
       'success'
     );
   };
@@ -546,15 +546,15 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         },
       },
 
-      // 4. Appearance & Themes
+      // 4. Display, Language & Kanga Pattern
       {
         id: 'appearance_themes',
         group: 'appearance',
-        title: isSw ? 'Mandhari na Rangi (Themes)' : 'Themes, Wallpaper & Region',
-        subtitle: 'Switch between 9 free themes, custom wallpaper, country & currency',
-        keywords: 'theme dark light ocean sunset midnight flowers camo background color appearance',
-        icon: <Palette size={16} />,
-        iconBg: 'bg-purple-500/15 text-purple-600',
+        title: isSw ? 'Lugha za Afrika, Nchi na Sarafu' : 'Languages, Country & Currency',
+        subtitle: 'Switch Swahili/English, pick your country flag & local currency (TZS/KES/UGX)',
+        keywords: 'language swahili english country region currency kanga kitenge display',
+        icon: <Compass size={16} />,
+        iconBg: 'bg-teal-500/15 text-[#0D9488]',
         kind: 'link',
         onClick: () => onSelectSection('appearance'),
       },
@@ -623,14 +623,14 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       {
         id: 'data_saver_toggle',
         group: 'data',
-        title: 'Data Saver (Strict Opt-In)',
+        title: 'Data Saver & Adaptive Video',
         subtitle: isDataSaverOn
-          ? `ON — Videos show "Data Saver • Tap to play" & stream at 720p • Saved: ${formattedSaved}`
-          : `OFF (Default) — Videos autoplay automatically in 1080p HD • Saved: ${formattedSaved}`,
-        keywords: 'data saver 720p video quality bandwidth cellular mobile storage autoplay',
+          ? `ON — Videos cap at 480p with tap-to-play • Saved: ${formattedSaved}`
+          : `OFF (Default) — Adaptive playback (480p on slower links, up to 720p HD) • Saved: ${formattedSaved}`,
+        keywords: 'data saver 480p 720p adaptive video quality bandwidth cellular mobile storage autoplay',
         icon: <Zap size={16} />,
         iconBg: 'bg-teal-500/15 text-[#0D9488]',
-        badge: isDataSaverOn ? 'ON (720p)' : 'OFF (Autoplay)',
+        badge: isDataSaverOn ? 'ON (480p)' : 'Adaptive',
         kind: 'toggle',
         checked: isDataSaverOn,
         onToggle: handleToggleData,

@@ -27,6 +27,7 @@ import {
 import { validateAndModerateText } from '../services/moderationService';
 import { useBottomSheetLock } from '../utils/sheetLock';
 import { useBackCloseLayer } from '../utils/scrollAndBack';
+import { getOptimizedVideoUrl, useDataSaver } from '../services/dataSaverService';
 
 interface SparkViewerModalProps {
   sparks: Spark[];
@@ -125,9 +126,11 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
     return true;
   });
 
+  const { enabled: isDataSaverOn, qualityTier } = useDataSaver();
   const [isVideoBuffering, setIsVideoBuffering] = useState(false);
   const [resolvedVideoUrl, setResolvedVideoUrl] = useState<string | null>(null);
   const [preloadedNextVideoUrl, setPreloadedNextVideoUrl] = useState<string | null>(null);
+  const preloadedNextSparkIdRef = useRef<string | null>(null);
 
   // Menus & Bottom Sheets
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -281,11 +284,12 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
 
     if (currentSpark.mediaType === 'video') {
       if (
-        nextSpark &&
-         preloadedNextVideoUrl &&
-        currentSpark.mediaUrl === preloadedNextVideoUrl
+        preloadedNextVideoUrl &&
+        preloadedNextSparkIdRef.current === currentSpark.id
       ) {
-        setResolvedVideoUrl(preloadedNextVideoUrl);
+        setResolvedVideoUrl(
+          getOptimizedVideoUrl(preloadedNextVideoUrl, isDataSaverOn) || preloadedNextVideoUrl
+        );
         setIsVideoBuffering(false);
       } else {
         setIsVideoBuffering(true);
@@ -296,7 +300,10 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
           'sparks'
         ).then((url) => {
           if (!isMounted) return;
-          setResolvedVideoUrl(url || currentSpark.mediaUrl || null);
+          const candidate = url || currentSpark.mediaUrl || null;
+          setResolvedVideoUrl(
+            candidate ? getOptimizedVideoUrl(candidate, isDataSaverOn) || candidate : null
+          );
         });
       }
     } else {
@@ -307,11 +314,12 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [currentSpark?.id]);
+  }, [currentSpark?.id, isDataSaverOn, qualityTier]);
 
   // Preload ONLY the next Spark (sparks[currentIndex + 1])
   useEffect(() => {
     setPreloadedNextVideoUrl(null);
+    preloadedNextSparkIdRef.current = null;
     if (!nextSpark) return;
 
     let cancelled = false;
@@ -327,7 +335,8 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
       )
         .then((url) => {
           if (!cancelled && url) {
-            setPreloadedNextVideoUrl(url);
+            preloadedNextSparkIdRef.current = nextSpark.id;
+            setPreloadedNextVideoUrl(getOptimizedVideoUrl(url, isDataSaverOn) || url);
           }
         })
         .catch(() => {});
@@ -336,7 +345,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [nextSpark?.id]);
+  }, [nextSpark?.id, isDataSaverOn, qualityTier]);
 
   // Autoplay video with remembered mute preference (falls back to muted if browser blocks unmuted autoplay)
   useEffect(() => {

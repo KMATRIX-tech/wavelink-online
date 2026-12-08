@@ -8,13 +8,34 @@ import {
   limit,
   runTransaction
 } from 'firebase/firestore';
-import { db, cleanFirestoreData } from '../firebase';
+import { auth, db, cleanFirestoreData } from '../firebase';
 import { checkTextModerationLocal } from './contentModeration';
 
 export const USERNAME_COOLDOWN_DAYS = 30;
 export const USERNAME_COOLDOWN_MS = USERNAME_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
 
 const PENDING_SIGNUP_USERNAME_STORAGE_KEY = 'wavelink_pending_chosen_username_v1';
+
+export function isAuthTokenOrPermissionError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    code.includes('permission-denied') ||
+    code.includes('unauthenticated') ||
+    code.includes('requires-recent-login') ||
+    code.includes('user-token-expired') ||
+    code.includes('id-token-expired') ||
+    code.includes('invalid-user-token') ||
+    msg.includes('permission-denied') ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('unauthenticated') ||
+    msg.includes('requires-recent-login') ||
+    msg.includes('token-expired') ||
+    msg.includes('user-token-expired') ||
+    msg.includes('id-token-expired') ||
+    msg.includes('reauth_required')
+  );
+}
 
 export interface PendingChosenUsernameRecord {
   username: string;
@@ -375,6 +396,8 @@ export async function claimUsernameInTransaction(params: {
   username: string;
   usernameLower: string;
   previousUsername?: string;
+  requiresReauth?: boolean;
+  errorCode?: string;
   error?: string;
 }> {
   const {
@@ -392,8 +415,40 @@ export async function claimUsernameInTransaction(params: {
       success: false,
       username: '',
       usernameLower: '',
-      error: 'User must be signed in to claim a username.'
+      requiresReauth: true,
+      errorCode: 'REAUTH_REQUIRED',
+      error: 'Please sign in to save your username.'
     };
+  }
+
+  const activeUser = auth.currentUser;
+  if (!activeUser || activeUser.uid !== uid) {
+    return {
+      success: false,
+      username: '',
+      usernameLower: '',
+      requiresReauth: true,
+      errorCode: 'REAUTH_REQUIRED',
+      error: 'Your sign-in session expired. Please confirm your sign-in and try again.'
+    };
+  }
+
+  // Ensure Firebase Auth has an active token before touching Firestore
+  try {
+    await activeUser.getIdToken(false);
+  } catch {
+    try {
+      await activeUser.getIdToken(true);
+    } catch {
+      return {
+        success: false,
+        username: '',
+        usernameLower: '',
+        requiresReauth: true,
+        errorCode: 'REAUTH_REQUIRED',
+        error: 'Your sign-in session expired. Please confirm your sign-in and try again.'
+      };
+    }
   }
 
   const validation = validateChosenUsername(rawUsername);
@@ -432,9 +487,9 @@ export async function claimUsernameInTransaction(params: {
 
   const userRef = doc(db, 'users', uid);
   const newReservationRef = doc(db, 'usernames', cleanLower);
-  const nowIso = new Date().toISOString();
 
-  try {
+  const runAttempt = async (): Promise<{ previousUsername: string }> => {
+    const nowIso = new Date().toISOString();
     let previousUsername = '';
 
     await runTransaction(db, async (tx) => {
@@ -519,6 +574,23 @@ export async function claimUsernameInTransaction(params: {
         tx.delete(oldReservationRef);
       }
 
+      // Preserve teen safety rule invariants if the existing document is an under-18 account
+      const existingIsTeen = Boolean(
+        existingUserData?.isUnder18 || existingUserData?.privacySettings?.isTeenAccount
+      );
+      const teenSafetyPatch: Record<string, any> = {};
+      if (existingIsTeen) {
+        if (existingUserData?.sensitiveContentFilter !== true) {
+          teenSafetyPatch.sensitiveContentFilter = true;
+        }
+        if (existingUserData?.privacySettings?.showPublicViewCounts === true) {
+          teenSafetyPatch.privacySettings = {
+            ...existingUserData.privacySettings,
+            showPublicViewCounts: false
+          };
+        }
+      }
+
       // 7. Create or merge /users/{uid} with the chosen username & reservation metadata
       const isChangingUsername = existingLower !== cleanLower || wasPlaceholder;
       const userPayload = cleanFirestoreData({
@@ -526,6 +598,7 @@ export async function claimUsernameInTransaction(params: {
         ...(email ? { email: email.trim().toLowerCase() } : {}),
         ...(displayName ? { displayName: displayName.trim() } : {}),
         ...additionalUserFields,
+        ...teenSafetyPatch,
         username: formatted,
         usernameLower: cleanLower,
         usernameIsPlaceholder: false,
@@ -541,13 +614,30 @@ export async function claimUsernameInTransaction(params: {
       tx.set(userRef, userPayload, { merge: true });
     });
 
+    return { previousUsername };
+  };
+
+  try {
+    let result: { previousUsername: string };
+    try {
+      result = await runAttempt();
+    } catch (firstErr: any) {
+      if (isAuthTokenOrPermissionError(firstErr)) {
+        // Force-refresh Firebase ID token and retry transaction once transparently
+        await activeUser.getIdToken(true);
+        result = await runAttempt();
+      } else {
+        throw firstErr;
+      }
+    }
+
     clearPendingChosenUsername();
 
     return {
       success: true,
       username: formatted,
       usernameLower: cleanLower,
-      previousUsername
+      previousUsername: result.previousUsername
     };
   } catch (err: any) {
     const msg = String(err?.message || '');
@@ -566,6 +656,16 @@ export async function claimUsernameInTransaction(params: {
         username: formatted,
         usernameLower: cleanLower,
         error: `Real usernames can only be changed once every 30 days. You can change yours again in ${days} day(s).`
+      };
+    }
+    if (isAuthTokenOrPermissionError(err)) {
+      return {
+        success: false,
+        username: formatted,
+        usernameLower: cleanLower,
+        requiresReauth: true,
+        errorCode: 'REAUTH_REQUIRED',
+        error: 'Please confirm your sign-in session to save your username.'
       };
     }
     return {

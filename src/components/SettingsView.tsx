@@ -1,5 +1,5 @@
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
-import { useAuth, DAILY_REWARD_SCHEDULE, getLocalDateKey } from '../context/AuthContext';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth, DAILY_REWARD_SCHEDULE, getLocalDateKey, isReauthRequiredError } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useSimpleMode } from '../context/SimpleModeContext';
@@ -45,7 +45,6 @@ import {
   Mail,
   MessageCircle,
   MessageSquare,
-  Palette,
   PhoneCall,
   RotateCcw,
   Save,
@@ -175,10 +174,6 @@ import { getSettingsGroupsMeta, type SettingsGroupId } from './SettingsHubDirect
 const LazyProfileNameStylePanel = lazyWithRetry(
   () => import('./ProfileNameStylePanel').then((m) => ({ default: m.ProfileNameStylePanel })),
   'profile-name-style'
-);
-const LazyThemePickerPanel = lazyWithRetry(
-  () => import('./ThemePickerPanel').then((m) => ({ default: m.ThemePickerPanel })),
-  'profile-appearance-themes'
 );
 const LazyCreatorAnalyticsView = lazyWithRetry(
   () => import('./CreatorAnalyticsView').then((m) => ({ default: m.CreatorAnalyticsView })),
@@ -404,7 +399,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     sendVerificationEmail,
     toggleBlockUser,
     deleteMyAccount,
-    signOut
+    signOut,
+    reauthenticateSession
   } = useAuth();
   const { appearanceTheme } = useTheme();
   const { language, setLanguage, t } = useLanguage();
@@ -823,17 +819,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [selectedLegalDoc, setSelectedLegalDoc] = useState<LegalDocType | null>(null);
   const [isDailyRewardModalOpen, setIsDailyRewardModalOpen] = useState(false);
 
-  // Profile form state
+  // Profile form state (synced safely from userProfile unless edited locally)
   const [displayName, setDisplayName] = useState(userProfile?.displayName || currentUser?.displayName || '');
   const [username, setUsername] = useState(
     userProfile?.username || (currentUser?.email ? `@${currentUser.email.split('@')[0]}` : '@waver')
   );
   const [bio, setBio] = useState(userProfile?.bio || '');
   const [photoURL, setPhotoURL] = useState(userProfile?.photoURL || currentUser?.photoURL || '');
+  const dirtyProfileFieldsRef = useRef<{
+    displayName: boolean;
+    username: boolean;
+    bio: boolean;
+    photoURL: boolean;
+  }>({ displayName: false, username: false, bio: false, photoURL: false });
+
+  useEffect(() => {
+    if (!userProfile) return;
+    if (!dirtyProfileFieldsRef.current.displayName) {
+      setDisplayName(userProfile.displayName || currentUser?.displayName || '');
+    }
+    if (!dirtyProfileFieldsRef.current.username && userProfile.username) {
+      setUsername(userProfile.username);
+    }
+    if (!dirtyProfileFieldsRef.current.bio) {
+      setBio(userProfile.bio || '');
+    }
+    if (!dirtyProfileFieldsRef.current.photoURL) {
+      setPhotoURL(userProfile.photoURL || currentUser?.photoURL || '');
+    }
+  }, [
+    userProfile?.id,
+    userProfile?.displayName,
+    userProfile?.username,
+    userProfile?.bio,
+    userProfile?.photoURL,
+    currentUser?.displayName,
+    currentUser?.photoURL
+  ]);
 
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
+  const [profileNeedsReauth, setProfileNeedsReauth] = useState(false);
+  const [reauthPassword, setReauthPassword] = useState('');
+  const [reauthError, setReauthError] = useState<string | null>(null);
+  const [isReauthenticating, setIsReauthenticating] = useState(false);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [avatarUploadProgress, setAvatarUploadProgress] = useState(0);
   const [avatarUploadError, setAvatarUploadError] = useState<{
@@ -1050,6 +1080,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setIsSaving(true);
     setSaveSuccess(false);
     setProfileSaveError(null);
+    setProfileNeedsReauth(false);
+    setReauthError(null);
 
     try {
       const trimmedDisplayName = displayName.trim();
@@ -1079,20 +1111,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         bio: trimmedBio,
         photoURL: safeAvatar
       });
+      dirtyProfileFieldsRef.current = {
+        displayName: false,
+        username: false,
+        bio: false,
+        photoURL: false
+      };
+      setReauthPassword('');
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (err: any) {
       console.error('Failed to update profile:', err);
-      setProfileSaveError(
-        sanitizeUserFacingError(
-          err,
-          'We could not save your profile changes. Please check your internet connection and tap Try again.'
-        )
-      );
+      if (isReauthRequiredError(err)) {
+        setProfileNeedsReauth(true);
+        setProfileSaveError(
+          'Your sign-in session needs a quick confirmation before saving profile changes.'
+        );
+      } else {
+        setProfileSaveError(
+          sanitizeUserFacingError(
+            err,
+            'We could not save your profile changes. Please check your internet connection and tap Try again.'
+          )
+        );
+      }
     } finally {
       setIsSaving(false);
     }
   };
+
+  const handleConfirmReauthAndSave = async () => {
+    setIsReauthenticating(true);
+    setReauthError(null);
+    try {
+      await reauthenticateSession(reauthPassword || undefined);
+      setProfileNeedsReauth(false);
+      setReauthPassword('');
+      await saveProfileChanges();
+    } catch (err: any) {
+      setReauthError(
+        sanitizeUserFacingError(
+          err,
+          'Could not verify your account right now. Please try again.'
+        )
+      );
+    } finally {
+      setIsReauthenticating(false);
+    }
+  };
+
+  const hasPasswordProviderForProfile = Boolean(
+    currentUser?.providerData?.some((p) => p.providerId === 'password')
+  );
+  const hasGoogleProviderForProfile = Boolean(
+    currentUser?.providerData?.some((p) => p.providerId === 'google.com')
+  );
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1865,35 +1938,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           onUpdateProfile={updateUserProfile}
           onOpenPro={() => {}}
         />
-      )}
-
-      {/* =====================================================================
-          SECTION: APPEARANCE (THEMES & BACKGROUNDS)
-      ===================================================================== */}
-      {activeSettingsSub === 'appearance' && (
-        <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-4 sm:p-6 shadow-xs space-y-5">
-          <div className="flex items-center justify-between flex-wrap gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-blue-500/15 text-[#2563EB] border border-blue-500/25 flex items-center justify-center shrink-0">
-                <Palette size={20} />
-              </div>
-              <div>
-                <h2 className="font-extrabold text-[var(--text-primary)] text-base sm:text-lg">
-                  {language === 'sw'
-                    ? 'Muonekano na Mandhari (Themes & Backgrounds)'
-                    : 'Appearance • Themes & Backgrounds'}
-                </h2>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  {language === 'sw'
-                    ? 'Chagua muonekano wowote bure. Hakikisha moja kwa moja kabla ya kuhifadhi.'
-                    : 'Anyone can pick any theme for free. Tap to live-preview across the app before saving.'}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <LazyThemePickerPanel onOpenUpgradePro={() => {}} />
-        </div>
       )}
 
       {/* =====================================================================
@@ -3627,17 +3671,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
 
             {profileSaveError && (
-              <div className="p-3.5 rounded-2xl bg-rose-500/12 border border-rose-500/30 text-rose-600 dark:text-rose-300 text-xs flex items-center justify-between gap-3 flex-wrap">
-                <span className="font-semibold">{profileSaveError}</span>
-                <button
-                  type="button"
-                  onClick={() => saveProfileChanges()}
-                  disabled={isSaving}
-                  className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <RotateCcw size={13} />
-                  <span>Try again</span>
-                </button>
+              <div className="p-3.5 rounded-2xl bg-rose-500/12 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-3">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <span className="font-semibold flex-1 min-w-0">{profileSaveError}</span>
+                  {!profileNeedsReauth && (
+                    <button
+                      type="button"
+                      onClick={() => saveProfileChanges()}
+                      disabled={isSaving}
+                      className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <RotateCcw size={13} />
+                      <span>Try again</span>
+                    </button>
+                  )}
+                </div>
+
+                {profileNeedsReauth && (
+                  <div className="pt-2 border-t border-rose-500/20 space-y-2.5">
+                    {hasPasswordProviderForProfile && (
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="password"
+                          value={reauthPassword}
+                          onChange={(e) => setReauthPassword(e.target.value)}
+                          placeholder="Enter your current password to confirm"
+                          className="flex-1 min-h-[2.75rem] px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleConfirmReauthAndSave}
+                          disabled={isReauthenticating || !reauthPassword.trim()}
+                          className="min-h-[2.75rem] px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-extrabold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                        >
+                          <KeyRound size={13} />
+                          <span>{isReauthenticating ? 'Verifying...' : 'Confirm & Save'}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {(hasGoogleProviderForProfile || !hasPasswordProviderForProfile) && (
+                      <button
+                        type="button"
+                        onClick={handleConfirmReauthAndSave}
+                        disabled={isReauthenticating}
+                        className="min-h-[2.75rem] px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                      >
+                        <KeyRound size={13} />
+                        <span>
+                          {isReauthenticating
+                            ? 'Confirming session...'
+                            : hasGoogleProviderForProfile
+                            ? 'Confirm with Google & Save'
+                            : 'Refresh Session & Save'}
+                        </span>
+                      </button>
+                    )}
+
+                    {reauthError && (
+                      <p className="text-[11px] font-bold text-rose-600">{reauthError}</p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -3721,7 +3816,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="text"
                     required
                     value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
+                    onChange={(e) => {
+                      dirtyProfileFieldsRef.current.displayName = true;
+                      setDisplayName(e.target.value);
+                    }}
                     maxLength={80}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
                   />
@@ -3737,7 +3835,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="text"
                       required
                       value={username.startsWith('@') ? username.substring(1) : username}
-                      onChange={(e) => setUsername(`@${e.target.value.replace(/[^a-zA-Z0-9_]/g, '')}`)}
+                      onChange={(e) => {
+                        dirtyProfileFieldsRef.current.username = true;
+                        setUsername(`@${e.target.value.replace(/[^a-zA-Z0-9_.]/g, '')}`);
+                      }}
                       maxLength={35}
                       className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-sm font-mono text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
                     />
@@ -3752,7 +3853,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <textarea
                   rows={3}
                   value={bio}
-                  onChange={(e) => setBio(e.target.value)}
+                  onChange={(e) => {
+                    dirtyProfileFieldsRef.current.bio = true;
+                    setBio(e.target.value);
+                  }}
                   maxLength={280}
                   placeholder="Share a short greeting with the community..."
                   className="w-full p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#2563EB] resize-none"

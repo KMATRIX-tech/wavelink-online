@@ -2,18 +2,14 @@
 @import "./styles/tokens.css";
 
 /* ============================================================================
-   WAVELINK THEME ENGINE: 9 SELECTABLE THEMES & BACKGROUNDS
-   CSS Variables + Gradients + Lightweight Inline SVG Patterns
+   WAVELINK CORE DESIGN PALETTE (Ocean Waves Light Default)
+   Custom themes remain active inside individual Chat / Messaging threads.
    ============================================================================ */
 
-/* 1. Ocean Waves (WaveLink Default — Brand Blue #2563EB & Teal #0D9488) */
 :root,
-html[data-theme="ocean"],
-html[data-theme="classic"],
-html[data-theme="zanzibar"],
-html[data-theme="river"] {
+html[data-theme="ocean"] {
   --bg-canvas: #F0F7FF;
-  --bg-surface: rgba(255, 255, 255, 0.9);
+  --bg-surface: rgba(255, 255, 255, 0.92);
   --bg-subtle: #E6F2FE;
   --text-primary: #0F172A;
   --text-secondary: #475569;
@@ -23,165 +19,8 @@ html[data-theme="river"] {
   --accent-highlight: #F59E0B;
   --nav-bg: rgba(15, 23, 42, 0.92);
   --nav-text: #F8FAFC;
-  --theme-bg-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='60' viewBox='0 0 120 60'%3E%3Cpath d='M0 30 Q 30 12, 60 30 T 120 30' fill='none' stroke='%232563EB' stroke-width='1.5' stroke-opacity='0.08'/%3E%3Cpath d='M0 46 Q 30 28, 60 46 T 120 46' fill='none' stroke='%230D9488' stroke-width='1.5' stroke-opacity='0.07'/%3E%3C/svg%3E"),
-    linear-gradient(160deg, #EAF4FF 0%, #F4FBFF 48%, #ECFEFF 100%);
-  --theme-bg-size: 120px 60px, 100% 100%;
-}
-
-/* 2. Hearts (Pastel Pink with Floating Hearts) */
-html[data-theme="hearts"] {
-  --bg-canvas: #FFF1F5;
-  --bg-surface: rgba(255, 255, 255, 0.9);
-  --bg-subtle: #FFE4EC;
-  --text-primary: #3B0A1E;
-  --text-secondary: #831843;
-  --border-hairline: rgba(225, 29, 72, 0.16);
-  --accent-primary: #E11D48;
-  --accent-secondary: #EC4899;
-  --accent-highlight: #F43F5E;
-  --nav-bg: rgba(59, 10, 30, 0.92);
-  --nav-text: #FFF1F5;
-  --theme-bg-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80' viewBox='0 0 80 80'%3E%3Cpath d='M24 22c-3-4-9-4-12 0-3 4 0 9 12 16 12-7 15-12 12-16-3-4-9-4-12 0z' fill='%23F43F5E' fill-opacity='0.09'/%3E%3Cpath d='M62 54c-2-2.5-6-2.5-8 0-2 2.5 0 6 8 10.5 8-4.5 10-8 8-10.5-2-2.5-6-2.5-8 0z' fill='%23EC4899' fill-opacity='0.08'/%3E%3C/svg%3E"),
-    linear-gradient(155deg, #FFE4EC 0%, #FFF1F5 50%, #FDF2F8 100%);
-  --theme-bg-size: 80px 80px, 100% 100%;
-}
-
-/* 3. Midnight Black (Carbon / Dark) */
-html[data-theme="midnight"] {
-  --bg-canvas: #090D16;
-  --bg-surface: rgba(19, 27, 46, 0.88);
-  --bg-subtle: #1A243B;
-  --text-primary: #F8FAFC;
-  --text-secondary: #94A3B8;
-  --border-hairline: rgba(148, 163, 184, 0.18);
-  --accent-primary: #3B82F6;
-  --accent-secondary: #14B8A6;
-  --accent-highlight: #F59E0B;
-  --nav-bg: rgba(9, 13, 22, 0.95);
-  --nav-text: #F8FAFC;
-  --theme-bg-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M0 14h14V0H0v14zm14 14h14V14H14v14z' fill='%233B82F6' fill-opacity='0.04'/%3E%3C/svg%3E"),
-    linear-gradient(160deg, #090D16 0%, #0F172A 55%, #111827 100%);
-  --theme-bg-size: 28px 28px, 100% 100%;
-}
-
-/* 4. Neon Gaming (Cyber Dark with Electric Cyan & Magenta Grid) */
-html[data-theme="neon"] {
-  --bg-canvas: #070913;
-  --bg-surface: rgba(19, 22, 43, 0.88);
-  --bg-subtle: #1C203E;
-  --text-primary: #F0FDFA;
-  --text-secondary: #A5B4FC;
-  --border-hairline: rgba(6, 182, 212, 0.26);
-  --accent-primary: #06B6D4;
-  --accent-secondary: #EC4899;
-  --accent-highlight: #22D3EE;
-  --nav-bg: rgba(7, 9, 19, 0.95);
-  --nav-text: #ECFEFF;
-  --theme-bg-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48' viewBox='0 0 48 48'%3E%3Cpath d='M48 0H0v48' fill='none' stroke='%2306B6D4' stroke-width='1' stroke-opacity='0.11'/%3E%3Ccircle cx='24' cy='24' r='1.5' fill='%23EC4899' fill-opacity='0.18'/%3E%3C/svg%3E"),
-    linear-gradient(150deg, #070913 0%, #140F35 55%, #072238 100%);
-  --theme-bg-size: 48px 48px, 100% 100%;
-}
-
-/* 5. Camo (Tactical Woodland Olive & Sand) */
-html[data-theme="camo"] {
-  --bg-canvas: #141E15;
-  --bg-surface: rgba(30, 45, 32, 0.9);
-  --bg-subtle: #283B2A;
-  --text-primary: #F4F7F2;
-  --text-secondary: #BCC9B7;
-  --border-hairline: rgba(134, 239, 172, 0.18);
-  --accent-primary: #22C55E;
-  --accent-secondary: #D97706;
-  --accent-highlight: #EAB308;
-  --nav-bg: rgba(15, 24, 16, 0.95);
-  --nav-text: #F4F7F2;
-  --theme-bg-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cpath d='M18 28c14-10 38-6 44 8s-12 28-28 24S4 38 18 28zm64 42c16-8 32 4 26 18s-26 18-38 8-4-18 12-26z' fill='%2322C55E' fill-opacity='0.06'/%3E%3Cpath d='M70 16c12-4 28 6 22 16s-24 12-30 2 0-14 8-18z' fill='%23D97706' fill-opacity='0.05'/%3E%3C/svg%3E"),
-    linear-gradient(160deg, #141E15 0%, #1F2E20 55%, #273524 100%);
-  --theme-bg-size: 120px 120px, 100% 100%;
-}
-
-/* 6. Sunset (Warm Peach, Coral & Golden Amber Horizon) */
-html[data-theme="sunset"],
-html[data-theme="savanna"],
-html[data-theme="kilimanjaro"],
-html[data-theme="sunrise"] {
-  --bg-canvas: #FFF6F1;
-  --bg-surface: rgba(255, 255, 255, 0.9);
-  --bg-subtle: #FDECE3;
-  --text-primary: #27130C;
-  --text-secondary: #7C4738;
-  --border-hairline: rgba(234, 88, 12, 0.16);
-  --accent-primary: #EA580C;
-  --accent-secondary: #E11D48;
-  --accent-highlight: #F59E0B;
-  --nav-bg: rgba(39, 19, 12, 0.92);
-  --nav-text: #FFF7ED;
-  --theme-bg-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='28' fill='none' stroke='%23EA580C' stroke-width='1.2' stroke-opacity='0.07'/%3E%3Ccircle cx='50' cy='50' r='14' fill='%23F59E0B' fill-opacity='0.05'/%3E%3C/svg%3E"),
-    linear-gradient(155deg, #FFEDD5 0%, #FFF1F2 50%, #FEF3C7 100%);
-  --theme-bg-size: 100px 100px, 100% 100%;
-}
-
-/* 7. Flowers (Botanical Blossom Petals & Soft Sage) */
-html[data-theme="flowers"] {
-  --bg-canvas: #FDF8FF;
-  --bg-surface: rgba(255, 255, 255, 0.9);
-  --bg-subtle: #F7ECFC;
-  --text-primary: #23182B;
-  --text-secondary: #6B4C7B;
-  --border-hairline: rgba(219, 39, 119, 0.15);
-  --accent-primary: #DB2777;
-  --accent-secondary: #0D9488;
-  --accent-highlight: #A855F7;
-  --nav-bg: rgba(35, 24, 43, 0.92);
-  --nav-text: #FDF8FF;
-  --theme-bg-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='84' height='84' viewBox='0 0 84 84'%3E%3Cg fill='%23DB2777' fill-opacity='0.08'%3E%3Ccircle cx='42' cy='30' r='6'/%3E%3Ccircle cx='54' cy='42' r='6'/%3E%3Ccircle cx='42' cy='54' r='6'/%3E%3Ccircle cx='30' cy='42' r='6'/%3E%3C/g%3E%3Ccircle cx='42' cy='42' r='4' fill='%23F59E0B' fill-opacity='0.14'/%3E%3C/svg%3E"),
-    linear-gradient(155deg, #FCE7F3 0%, #FAF5FF 50%, #ECFDF5 100%);
-  --theme-bg-size: 84px 84px, 100% 100%;
-}
-
-/* 8. Racing (Motorsport Asphalt, Checkered Flag & Nitro Crimson) */
-html[data-theme="racing"] {
-  --bg-canvas: #0C0D12;
-  --bg-surface: rgba(24, 26, 36, 0.9);
-  --bg-subtle: #232634;
-  --text-primary: #F8FAFC;
-  --text-secondary: #CBD5E1;
-  --border-hairline: rgba(239, 68, 68, 0.25);
-  --accent-primary: #EF4444;
-  --accent-secondary: #F59E0B;
-  --accent-highlight: #EF4444;
-  --nav-bg: rgba(12, 13, 18, 0.95);
-  --nav-text: #F8FAFC;
-  --theme-bg-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40' viewBox='0 0 40 40'%3E%3Cpath d='M0 40L40 0M-10 10L10 -10M30 50L50 30' stroke='%23EF4444' stroke-width='1.5' stroke-opacity='0.08'/%3E%3Crect x='0' y='0' width='8' height='8' fill='%23FFFFFF' fill-opacity='0.03'/%3E%3Crect x='8' y='8' width='8' height='8' fill='%23FFFFFF' fill-opacity='0.03'/%3E%3C/svg%3E"),
-    linear-gradient(155deg, #0C0D12 0%, #1A1116 55%, #121521 100%);
-  --theme-bg-size: 40px 40px, 100% 100%;
-}
-
-/* 9. Galaxy (Deep Space Starfield & Cosmic Nebula) */
-html[data-theme="galaxy"] {
-  --bg-canvas: #08071B;
-  --bg-surface: rgba(22, 19, 54, 0.88);
-  --bg-subtle: #211D4E;
-  --text-primary: #F5F3FF;
-  --text-secondary: #C4B5FD;
-  --border-hairline: rgba(139, 92, 246, 0.26);
-  --accent-primary: #8B5CF6;
-  --accent-secondary: #06B6D4;
-  --accent-highlight: #F472B6;
-  --nav-bg: rgba(8, 7, 27, 0.95);
-  --nav-text: #F5F3FF;
-  --theme-bg-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='90' viewBox='0 0 90 90'%3E%3Ccircle cx='18' cy='22' r='1.3' fill='%23FFFFFF' fill-opacity='0.35'/%3E%3Ccircle cx='72' cy='16' r='1' fill='%2322D3EE' fill-opacity='0.35'/%3E%3Ccircle cx='54' cy='64' r='1.5' fill='%23C4B5FD' fill-opacity='0.35'/%3E%3Ccircle cx='26' cy='74' r='1' fill='%23F472B6' fill-opacity='0.3'/%3E%3C/svg%3E"),
-    linear-gradient(155deg, #08071B 0%, #1E1B4B 52%, #2E1045 100%);
-  --theme-bg-size: 90px 90px, 100% 100%;
+  --theme-bg-image: linear-gradient(160deg, #EAF4FF 0%, #F4FBFF 48%, #ECFEFF 100%);
+  --theme-bg-size: 100% 100%;
 }
 
 /* Subtle, tasteful East African Kanga & Kitenge geometric textile accents */
@@ -256,18 +95,6 @@ html[data-theme="galaxy"] {
   box-shadow: 0 0 0 2px #FEFCE8, 0 4px 12px rgba(21, 128, 61, 0.2);
 }
 
-@keyframes wavelink-pattern-float {
-  0% {
-    background-position: 0px 0px, 0% 0%;
-  }
-  50% {
-    background-position: 24px -18px, 0% 0%;
-  }
-  100% {
-    background-position: 0px 0px, 0% 0%;
-  }
-}
-
 @layer base {
   *,
   *::before,
@@ -291,13 +118,6 @@ html[data-theme="galaxy"] {
     max-width: 100%;
     min-height: 100dvh;
     overflow-x: hidden;
-  }
-
-  html[data-theme-mode="dark"] {
-    color-scheme: dark;
-  }
-
-  html:not([data-theme-mode="dark"]) {
     color-scheme: light;
   }
 
@@ -321,84 +141,6 @@ html[data-theme="galaxy"] {
   code, pre, .font-mono {
     font-family: 'JetBrains Mono', monospace;
   }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .wavelink-app-shell {
-    animation: wavelink-pattern-float 28s ease-in-out infinite;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wavelink-app-shell {
-    animation: none !important;
-  }
-}
-
-/* ============================================================================
-   DARK THEME READABILITY & GLASSY CARD CONTRAST ENGINE
-   Ensures every card, header, chat bubble, and input stays readable on dark themes
-   (Midnight Black, Neon Gaming, Camo, Racing, Galaxy)
-   ============================================================================ */
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-white,
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-\[\#FFFFFF\],
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-\[\#ffffff\],
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-white\/95,
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-white\/90 {
-  background-color: var(--bg-surface) !important;
-  color: var(--text-primary) !important;
-  border-color: var(--border-hairline) !important;
-}
-
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-\[\#FAF7F2\],
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-\[\#F5F1EA\],
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-\[\#F8FAFC\],
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-\[\#f8fafc\],
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-stone-50,
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-stone-100,
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-slate-50,
-html[data-theme-mode="dark"] .wavelink-app-shell .bg-slate-100 {
-  background-color: var(--bg-subtle) !important;
-  color: var(--text-primary) !important;
-  border-color: var(--border-hairline) !important;
-}
-
-html[data-theme-mode="dark"] .wavelink-app-shell .text-\[\#1C1917\],
-html[data-theme-mode="dark"] .wavelink-app-shell .text-\[\#1e293b\],
-html[data-theme-mode="dark"] .wavelink-app-shell .text-\[\#0F172A\],
-html[data-theme-mode="dark"] .wavelink-app-shell .text-stone-900,
-html[data-theme-mode="dark"] .wavelink-app-shell .text-stone-800,
-html[data-theme-mode="dark"] .wavelink-app-shell .text-slate-900,
-html[data-theme-mode="dark"] .wavelink-app-shell .text-slate-800 {
-  color: var(--text-primary) !important;
-}
-
-html[data-theme-mode="dark"] .wavelink-app-shell .text-\[\#57534E\],
-html[data-theme-mode="dark"] .wavelink-app-shell .text-\[\#78716C\],
-html[data-theme-mode="dark"] .wavelink-app-shell .text-stone-700,
-html[data-theme-mode="dark"] .wavelink-app-shell .text-stone-600,
-html[data-theme-mode="dark"] .wavelink-app-shell .text-stone-500,
-html[data-theme-mode="dark"] .wavelink-app-shell .text-slate-600,
-html[data-theme-mode="dark"] .wavelink-app-shell .text-slate-500 {
-  color: var(--text-secondary) !important;
-}
-
-html[data-theme-mode="dark"] .wavelink-app-shell .border-\[\#EFECE6\],
-html[data-theme-mode="dark"] .wavelink-app-shell .border-\[\#E7E2DA\],
-html[data-theme-mode="dark"] .wavelink-app-shell .border-\[\#D6D3CD\],
-html[data-theme-mode="dark"] .wavelink-app-shell .border-stone-100,
-html[data-theme-mode="dark"] .wavelink-app-shell .border-stone-200,
-html[data-theme-mode="dark"] .wavelink-app-shell .border-slate-100,
-html[data-theme-mode="dark"] .wavelink-app-shell .border-slate-200 {
-  border-color: var(--border-hairline) !important;
-}
-
-html[data-theme-mode="dark"] .wavelink-app-shell input,
-html[data-theme-mode="dark"] .wavelink-app-shell textarea,
-html[data-theme-mode="dark"] .wavelink-app-shell select {
-  background-color: var(--bg-subtle) !important;
-  color: var(--text-primary) !important;
-  border-color: var(--border-hairline) !important;
 }
 
 /* Rounded Glassy Cards across Mobile & Desktop
@@ -4094,21 +3836,6 @@ html.wl-lite .wavelink-profile-slide-screen {
     inset 0 1px 0 0 rgba(255, 255, 255, 0.92);
 }
 
-html[data-theme-mode="dark"] .wavelink-glass-post-card {
-  background:
-    linear-gradient(
-      150deg,
-      rgba(255, 255, 255, 0.16) 0%,
-      rgba(255, 255, 255, 0.10) 55%,
-      rgba(15, 23, 42, 0.58) 100%
-    );
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  box-shadow:
-    0 22px 48px -14px rgba(2, 6, 23, 0.56),
-    0 6px 18px -6px rgba(13, 148, 136, 0.16),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.36);
-}
-
 /* Floating media frame (28px+ radius) that floats above the card */
 .wavelink-glass-media-frame {
   position: relative;
@@ -4200,19 +3927,6 @@ html[data-theme-mode="dark"] .wavelink-glass-post-card {
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
 }
 
-html[data-theme-mode="dark"] .wavelink-glass-action-pill {
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.15) 0%,
-    rgba(255, 255, 255, 0.08) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  color: #F8FAFC;
-  box-shadow:
-    0 8px 20px -6px rgba(2, 6, 23, 0.42),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.30);
-}
-
 .wavelink-glass-action-pill:active {
   transform: scale(0.96);
 }
@@ -4230,16 +3944,6 @@ html[data-theme-mode="dark"] .wavelink-glass-action-pill {
     inset 0 1px 0 0 rgba(255, 255, 255, 0.45) !important;
 }
 
-html[data-theme-mode="dark"] .wavelink-glass-action-pill--heart-active {
-  background: linear-gradient(
-    135deg,
-    rgba(244, 63, 94, 0.28) 0%,
-    rgba(225, 29, 72, 0.18) 100%
-  ) !important;
-  border-color: rgba(251, 113, 133, 0.52) !important;
-  color: #FDA4AF !important;
-}
-
 /* Small glass chips for hashtags (#tag) and mentions (@user) */
 .wavelink-glass-chip {
   background: linear-gradient(
@@ -4251,17 +3955,6 @@ html[data-theme-mode="dark"] .wavelink-glass-action-pill--heart-active {
   color: var(--accent-primary, #1D4ED8);
   box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.65);
   transition: transform 160ms ease, opacity 160ms ease;
-}
-
-html[data-theme-mode="dark"] .wavelink-glass-chip {
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0.09) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  color: #BAE6FD;
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.28);
 }
 
 .wavelink-glass-chip:active {
@@ -4279,18 +3972,6 @@ html[data-theme-mode="dark"] .wavelink-glass-chip {
   box-shadow:
     0 10px 24px -8px rgba(15, 23, 42, 0.12),
     inset 0 1px 0 0 rgba(255, 255, 255, 0.85);
-}
-
-html[data-theme-mode="dark"] .wavelink-glass-music-pill {
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.15) 0%,
-    rgba(15, 23, 42, 0.52) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  box-shadow:
-    0 12px 28px -8px rgba(2, 6, 23, 0.48),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.32);
 }
 
 .wavelink-glass-music-pill--playing {
@@ -4410,16 +4091,9 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
    Profile pages, and Feed completely untouched.
    ============================================================================ */
 @media (max-width: 767px) {
-  /* Ensure app shell creates an isolated stacking context so z-index: -1 theme backgrounds sit behind all UI */
+  /* Ensure app shell creates an isolated stacking context */
   .wavelink-app-shell {
     isolation: isolate;
-  }
-
-  .wavelink-custom-bg-layer {
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
   }
 
   /* Mobile Chat List Screen: Collapsible Top Section (Chat title + New Group, Search, Chats | People | Groups tabs)
@@ -4559,18 +4233,6 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     transition: background 250ms ease, background-color 250ms ease;
   }
 
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen .wavelink-mobile-chat-theme-bg {
-    background-color: var(--bg-canvas);
-    background-image:
-      radial-gradient(120% 75% at 14% 10%, color-mix(in srgb, var(--accent-primary) 22%, transparent) 0%, transparent 58%),
-      radial-gradient(110% 80% at 88% 22%, color-mix(in srgb, var(--accent-secondary) 18%, transparent) 0%, transparent 56%),
-      radial-gradient(95% 65% at 24% 78%, color-mix(in srgb, var(--bg-subtle) 70%, transparent) 0%, transparent 62%),
-      radial-gradient(105% 70% at 82% 88%, color-mix(in srgb, var(--accent-primary) 16%, transparent) 0%, transparent 60%),
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cpath d='M18 68c16-14 40-14 54 0 12-10 34-10 46 2 14-8 34-6 44 6' fill='none' stroke='%23ffffff' stroke-opacity='0.05' stroke-width='18' stroke-linecap='round'/%3E%3Cpath d='M-10 142c20-16 48-16 64 0 14-12 38-12 52 2 16-10 40-8 54 4' fill='none' stroke='%23ffffff' stroke-opacity='0.04' stroke-width='20' stroke-linecap='round'/%3E%3C/svg%3E"),
-      linear-gradient(175deg, var(--bg-canvas) 0%, color-mix(in srgb, var(--bg-subtle) 62%, var(--bg-canvas)) 55%, var(--bg-canvas) 100%);
-    background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 240px 240px, 100% 100%;
-  }
-
   /* 2. Chat Header Card — always visible right below global top bar, never overlapped */
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-header {
     margin: 0.375rem 0.625rem 0.25rem;
@@ -4587,15 +4249,6 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     position: relative;
     z-index: 35;
     transition: background 200ms ease, border-color 200ms ease, color 200ms ease, box-shadow 200ms ease;
-  }
-
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen .wavelink-mobile-convo-header {
-    background: color-mix(in srgb, var(--bg-surface) 92%, #ffffff 8%);
-    border-color: var(--border-hairline);
-    color: var(--text-primary);
-    box-shadow:
-      0 14px 32px -12px rgba(2, 6, 23, 0.65),
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-call-group {
@@ -4672,11 +4325,6 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.14);
   }
 
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen .wavelink-mobile-convo-date-pill {
-    background: color-mix(in srgb, var(--bg-surface) 85%, #ffffff 10%);
-    color: var(--text-primary);
-  }
-
   .wavelink-mobile-conversation-screen .wavelink-convo-bubble--received {
     background: color-mix(in srgb, #ffffff 95%, var(--bg-subtle)) !important;
     color: #0F172A !important;
@@ -4684,12 +4332,6 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     border-radius: 1.375rem 1.375rem 1.375rem 0.375rem !important;
     padding: 0.6875rem 0.9375rem !important;
     box-shadow: 0 6px 18px -8px rgba(15, 23, 42, 0.14);
-  }
-
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen .wavelink-convo-bubble--received {
-    background: color-mix(in srgb, #f8fafc 92%, var(--bg-subtle) 8%) !important;
-    color: #0F172A !important;
-    border: 1px solid rgba(255, 255, 255, 0.28) !important;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-convo-bubble--received .wavelink-convo-bubble-text {
@@ -4795,11 +4437,6 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
   }
 
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen .wavelink-mobile-convo-dock {
-    background: color-mix(in srgb, var(--bg-surface) 90%, #ffffff 10%);
-    box-shadow: 0 16px 36px -12px rgba(2, 6, 23, 0.65);
-  }
-
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-dock-btn {
     width: 48px;
     height: 48px;
@@ -4838,11 +4475,6 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     border: 1px solid var(--border-hairline);
     box-shadow: 0 10px 26px -10px rgba(15, 23, 42, 0.18);
     transition: border-color 200ms ease, box-shadow 200ms ease;
-  }
-
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen .wavelink-mobile-convo-field {
-    background: color-mix(in srgb, var(--bg-surface) 92%, #ffffff 8%);
-    box-shadow: 0 12px 30px -10px rgba(2, 6, 23, 0.55);
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-field:focus-within {
@@ -4890,8 +4522,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
   }
 
   /* Mobile (< 768px) Per-Chat Theme Overrides — Applied to fixed z-index -1 background layer */
-  .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-chat-theme-bg,
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-chat-theme-bg {
+  .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-chat-theme-bg {
     background-color: var(--chat-bg-color, var(--bg-canvas)) !important;
     background-image: var(--chat-bg-image, none) !important;
     background-size: var(--chat-bg-size, 100% 100%) !important;
@@ -4899,8 +4530,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     background-position: var(--chat-bg-position, center center) !important;
   }
 
-  .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-header,
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-header {
+  .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-header {
     background: var(--chat-header-bg, var(--bg-surface)) !important;
     border-color: var(--chat-header-border, var(--border-hairline)) !important;
     color: var(--chat-header-text, var(--text-primary)) !important;
@@ -4936,15 +4566,13 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     border-color: var(--chat-header-border, var(--border-hairline)) !important;
   }
 
-  .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-date-pill,
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-date-pill {
+  .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-date-pill {
     background: var(--chat-date-bg, var(--bg-surface)) !important;
     color: var(--chat-date-text, var(--text-primary)) !important;
     border-color: var(--chat-header-border, var(--border-hairline)) !important;
   }
 
-  .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-convo-bubble--received,
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-convo-bubble--received {
+  .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-convo-bubble--received {
     background: var(--chat-received-bg, #ffffff) !important;
     color: var(--chat-received-text, #0F172A) !important;
     border-color: var(--chat-received-border, rgba(15, 23, 42, 0.10)) !important;
@@ -4976,9 +4604,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
   }
 
   .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-dock,
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-dock,
-  .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-field,
-  html[data-theme-mode="dark"] .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-field {
+  .wavelink-mobile-conversation-screen[data-chat-themed="true"] .wavelink-mobile-convo-field {
     background: var(--chat-input-bg, var(--bg-surface)) !important;
     border-color: var(--chat-input-border, var(--border-hairline)) !important;
     transition: background 250ms ease, border-color 250ms ease;
@@ -5119,257 +4745,14 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
   .wavelink-chat-theme-sheet,
   .wavelink-chat-center-col,
   .wavelink-mobile-conversation-screen,
-  .wavelink-mobile-chat-theme-bg,
-  .wavelink-custom-bg-img,
-  .wavelink-custom-bg-scrim {
+  .wavelink-mobile-chat-theme-bg {
     animation: none !important;
     transition: none !important;
   }
 }
 
-/* ============================================================================
-   CUSTOM APP BACKGROUND ENGINE (PRO USERS ONLY)
-   - Fixed non-scrolling full-bleed backdrop layer behind UI (z-index: 0)
-   - Smooth 250ms fade-in + tiny blurred Cloudinary placeholder
-   - Extends existing theme CSS variables for automatic light/dark contrast
-   - Soft semi-transparent blurred glass on cards, chat bubbles, nav, & popups
-   - Leaves call screens and per-chat themed conversations completely untouched
-   ============================================================================ */
-
-.wavelink-custom-bg-layer {
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
-  background-color: var(--bg-canvas);
-}
-
-.wavelink-custom-bg-placeholder,
-.wavelink-custom-bg-img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center center;
-  pointer-events: none;
-  user-select: none;
-}
-
-.wavelink-custom-bg-placeholder {
-  filter: blur(18px);
-  transform: scale(1.08);
-}
-
-.wavelink-custom-bg-img {
-  opacity: 0;
-  transition: opacity 250ms ease;
-  will-change: opacity;
-}
-
-.wavelink-custom-bg-img--loaded {
-  opacity: 1;
-}
-
-.wavelink-custom-bg-scrim {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  transition: background-color 250ms ease;
-}
-
-/* Automatic readable contrast variables over custom photo background */
-html[data-has-custom-bg="true"][data-custom-bg-contrast="light"] {
-  --bg-canvas: transparent;
-  --bg-surface: rgba(255, 255, 255, 0.78);
-  --bg-subtle: rgba(248, 250, 252, 0.72);
-  --text-primary: #0F172A;
-  --text-secondary: #334155;
-  --border-hairline: rgba(15, 23, 42, 0.14);
-  --nav-bg: rgba(255, 255, 255, 0.84);
-  --nav-text: #0F172A;
-}
-
-html[data-has-custom-bg="true"][data-custom-bg-contrast="dark"] {
-  --bg-canvas: transparent;
-  --bg-surface: rgba(15, 23, 42, 0.72);
-  --bg-subtle: rgba(30, 41, 59, 0.72);
-  --text-primary: #F8FAFC;
-  --text-secondary: #CBD5E1;
-  --border-hairline: rgba(255, 255, 255, 0.20);
-  --nav-bg: rgba(9, 13, 22, 0.82);
-  --nav-text: #F8FAFC;
-}
-
-/* Transparent shell & canvas containers so custom background shines through cleanly */
-html[data-has-custom-bg="true"],
-html[data-has-custom-bg="true"] body,
-html[data-has-custom-bg="true"] #root,
-html[data-has-custom-bg="true"] .wavelink-app-shell {
-  background-color: transparent !important;
-  background-image: none !important;
-  animation: none !important;
-}
-
-html[data-has-custom-bg="true"] .wavelink-body-workspace {
-  position: relative;
-  z-index: 1;
-}
-
-html[data-has-custom-bg="true"] .wavelink-chat-left-col,
-html[data-has-custom-bg="true"] .wavelink-chat-shell,
-html[data-has-custom-bg="true"] .wavelink-chat-center-col:not([data-chat-themed="true"]),
-html[data-has-custom-bg="true"] .wavelink-chat-center-col:not([data-chat-themed="true"]) .wavelink-chat-messages-list {
-  background-color: transparent !important;
-  background-image: none !important;
-}
-
-/* Soft semi-transparent glass surfaces for cards & modals over photo */
-html[data-has-custom-bg="true"][data-custom-bg-contrast="light"] .wavelink-app-shell .wavelink-glass-post-card {
-  background: rgba(255, 255, 255, 0.78);
-  border-color: rgba(255, 255, 255, 0.68);
-  box-shadow:
-    0 16px 36px -14px rgba(15, 23, 42, 0.16),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.85);
-}
-
-html[data-has-custom-bg="true"][data-custom-bg-contrast="dark"] .wavelink-app-shell .wavelink-glass-post-card {
-  background: rgba(15, 23, 42, 0.72);
-  border-color: rgba(255, 255, 255, 0.18);
-  box-shadow:
-    0 18px 42px -14px rgba(2, 6, 23, 0.58),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
-}
-
-html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-app-shell .wavelink-glass-post-card,
-html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-app-shell [role="dialog"]:not(.wavelink-incoming-call-overlay):not(.wavelink-call-overlay) > div,
-html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-chat-center-col:not([data-chat-themed="true"]) .wavelink-desktop-convo-header,
-html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-chat-center-col:not([data-chat-themed="true"]) .wavelink-chat-input-bar,
-html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-chat-center-col:not([data-chat-themed="true"]) .wavelink-convo-bubble--received {
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-}
-
-html[data-has-custom-bg="true"] .wavelink-chat-center-col:not([data-chat-themed="true"]) .wavelink-convo-bubble--received {
-  background: var(--bg-surface) !important;
-  color: var(--text-primary) !important;
-  border-color: var(--border-hairline) !important;
-}
-
-/* Mobile-only (< 768px) custom background integration */
+/* Eliminate glitchy stacked blur effects on mobile in Settings & Security Center */
 @media (max-width: 767px) {
-  html[data-has-custom-bg="true"] .wavelink-mobile-conversation-screen:not([data-chat-themed="true"]) .wavelink-mobile-chat-theme-bg {
-    background-color: transparent !important;
-    background-image: none !important;
-  }
-
-  html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-mobile-conversation-screen:not([data-chat-themed="true"]) .wavelink-mobile-convo-header,
-  html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-mobile-conversation-screen:not([data-chat-themed="true"]) .wavelink-mobile-convo-dock,
-  html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-mobile-conversation-screen:not([data-chat-themed="true"]) .wavelink-mobile-convo-date-pill,
-  html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-mobile-bottom-nav nav {
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-  }
-
-  html[data-has-custom-bg="true"] .wavelink-mobile-conversation-screen:not([data-chat-themed="true"]) .wavelink-mobile-convo-header {
-    background: var(--bg-surface) !important;
-    border-color: var(--border-hairline) !important;
-  }
-
-  html[data-has-custom-bg="true"] .wavelink-mobile-conversation-screen:not([data-chat-themed="true"]) .wavelink-convo-bubble--received {
-    background: var(--bg-surface) !important;
-    color: var(--text-primary) !important;
-    border-color: var(--border-hairline) !important;
-  }
-
-  html[data-has-custom-bg="true"] .wavelink-mobile-conversation-screen:not([data-chat-themed="true"]) .wavelink-convo-bubble--received .wavelink-convo-bubble-text {
-    color: var(--text-primary) !important;
-  }
-}
-
-/* Desktop-only (>= 1024px) custom background integration */
-@media (min-width: 1024px) {
-  html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-desktop-sidebar > div,
-  html[data-has-custom-bg="true"]:not([data-lite-mode="true"]):not([data-battery-saver="true"]) .wavelink-right-panel > * {
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-  }
-
-  html[data-has-custom-bg="true"] .wavelink-chat-left-col {
-    background: color-mix(in srgb, var(--bg-surface) 72%, transparent) !important;
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-  }
-}
-
-/* ============================================================================
-   MIX YOUR OWN THEME ENGINE (Font, Card Style, Corner Roundness, Bubbles, Nav)
-   ============================================================================ */
-html[data-has-theme-mix="true"] body,
-html[data-has-theme-mix="true"] .wavelink-app-shell {
-  font-family: var(--mix-font-family, 'Plus Jakarta Sans', sans-serif);
-}
-
-/* Corner roundness across feed, chat, profile & create cards */
-html[data-has-theme-mix="true"] .wavelink-glass-post-card {
-  border-radius: var(--mix-card-radius, 24px) !important;
-}
-
-/* Card style: solid */
-html[data-has-theme-mix="true"][data-card-style="solid"]:not([data-has-custom-bg="true"]) .wavelink-glass-post-card {
-  background: var(--bg-surface) !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  border: 1px solid var(--border-hairline) !important;
-}
-
-/* Card style: outline */
-html[data-has-theme-mix="true"][data-card-style="outline"]:not([data-has-custom-bg="true"]) .wavelink-glass-post-card {
-  background: color-mix(in srgb, var(--bg-surface) 42%, transparent) !important;
-  border: 1.5px solid color-mix(in srgb, var(--accent-primary) 55%, var(--border-hairline)) !important;
-  box-shadow: none !important;
-}
-
-/* Chat bubble style customization */
-html[data-has-theme-mix="true"] .wavelink-convo-bubble--sent {
-  background: var(--accent-primary) !important;
-  color: var(--accent-contrast-text, #FFFFFF) !important;
-}
-
-html[data-has-theme-mix="true"][data-chat-bubble-style="rounded"] .wavelink-convo-bubble {
-  border-radius: 26px !important;
-}
-
-html[data-has-theme-mix="true"][data-chat-bubble-style="minimal"] .wavelink-convo-bubble {
-  border-radius: 8px !important;
-  box-shadow: none !important;
-}
-
-html[data-has-theme-mix="true"][data-chat-bubble-style="glass"] .wavelink-convo-bubble--received {
-  background: color-mix(in srgb, var(--bg-surface) 68%, transparent) !important;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-}
-
-/* Mobile-only (< 768px) Mix Your Own Theme styles */
-@media (max-width: 767px) {
-  html[data-has-theme-mix="true"][data-nav-style="solid"] .wavelink-mobile-bottom-nav nav {
-    background: var(--bg-surface) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-  }
-
-  html[data-has-theme-mix="true"][data-nav-style="minimal"] .wavelink-mobile-bottom-nav nav {
-    box-shadow: none !important;
-    border-top: 1px solid var(--border-hairline) !important;
-  }
-
-  html[data-has-theme-mix="true"][data-nav-style="bordered"] .wavelink-mobile-bottom-nav nav {
-    border-top: 2px solid var(--accent-primary) !important;
-  }
-
-  /* Eliminate glitchy stacked blur effects on mobile in Settings & Security Center */
   .wavelink-profile-shell,
   .wavelink-profile-shell *,
   .wavelink-security-center-panel,
@@ -5379,22 +4762,8 @@ html[data-has-theme-mix="true"][data-chat-bubble-style="glass"] .wavelink-convo-
   }
 }
 
-/* Desktop-only (>= 1024px) Mix Your Own Theme & Keyboard Focus styles */
+/* Desktop Keyboard Focus styles */
 @media (min-width: 1024px) {
-  html[data-has-theme-mix="true"][data-nav-style="solid"] .wavelink-desktop-sidebar > div {
-    background: var(--bg-surface) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-  }
-
-  html[data-has-theme-mix="true"][data-nav-style="minimal"] .wavelink-desktop-sidebar > div {
-    box-shadow: none !important;
-    border: 1px solid var(--border-hairline) !important;
-  }
-
-  html[data-has-theme-mix="true"][data-nav-style="bordered"] .wavelink-desktop-sidebar > div {
-    border: 2px solid color-mix(in srgb, var(--accent-primary) 50%, var(--border-hairline)) !important;
-  }
 
   /* Clear keyboard focus rings & hover elevation on desktop */
   button:focus-visible,
@@ -5485,11 +4854,6 @@ html[data-lite-mode="true"] .wavelink-app-shell {
     );
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-}
-
-/* When user has uploaded a custom Pro background image, let their background shine through */
-html[data-has-custom-bg="true"] .wavelink-feed-vivid-bg {
-  opacity: 0.22;
 }
 
 /* Base Masonry Grid fallback for tablet (768px - 1023px) */

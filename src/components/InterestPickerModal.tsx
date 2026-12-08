@@ -328,9 +328,6 @@ export function scoreCreatorByInterests(
   return score;
 }
 
-import { APPEARANCE_THEMES, useTheme } from '../context/ThemeContext';
-import { Palette } from 'lucide-react';
-
 interface InterestPickerModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -349,7 +346,6 @@ export const InterestPickerModal: React.FC<InterestPickerModalProps> = ({
   const { currentUser, userProfile, updateUserProfile, showGlobalToast } = useAuth();
   const { language, t } = useLanguage();
   const { countryCode, setCountryCode } = useAfricanRegion(userProfile);
-  const { activeTheme, setPreviewTheme, saveAppearanceTheme } = useTheme();
 
   const seedList = initialSelected.length > 0 ? initialSelected : initialInterests;
   const [selected, setSelected] = useState<string[]>(() =>
@@ -358,7 +354,6 @@ export const InterestPickerModal: React.FC<InterestPickerModalProps> = ({
       : getSavedUserInterests(currentUser?.uid, userProfile?.interests)
   );
   const [pickedCountry, setPickedCountry] = useState<AfricanCountryCode>(countryCode);
-  const [pickedTheme, setPickedTheme] = useState(activeTheme);
   const [isSaving, setIsSaving] = useState(false);
 
   if (!isOpen) return null;
@@ -374,20 +369,12 @@ export const InterestPickerModal: React.FC<InterestPickerModalProps> = ({
     setCountryCode(code);
   };
 
-  const handlePreviewTheme = (themeId: typeof activeTheme) => {
-    setPickedTheme(themeId);
-    setPreviewTheme(themeId);
-  };
-
   const handleSkip = () => {
-    setPreviewTheme(null);
     if (currentUser?.uid) {
       markInterestPickerCompletedLocal(currentUser.uid, selected);
-      void saveAppearanceTheme(pickedTheme);
       updateUserProfile({
         interestsCompleted: true,
-        countryCode: pickedCountry,
-        appearanceTheme: pickedTheme
+        countryCode: pickedCountry
       }).catch(() => {});
     }
     onClose();
@@ -398,21 +385,19 @@ export const InterestPickerModal: React.FC<InterestPickerModalProps> = ({
     setIsSaving(true);
     try {
       setCountryCode(pickedCountry);
-      await saveAppearanceTheme(pickedTheme);
       if (currentUser?.uid) {
         markInterestPickerCompletedLocal(currentUser.uid, selected);
         await updateUserProfile({
           interests: selected,
           interestsCompleted: true,
-          countryCode: pickedCountry,
-          appearanceTheme: pickedTheme
+          countryCode: pickedCountry
         });
       }
       if (onSaved) onSaved(selected);
       showGlobalToast(
         language === 'sw'
-          ? 'Karibu! Nchi, muonekano na mambo unayopenda yamehifadhiwa! ✨'
-          : 'Karibu! Your country, theme, and interests have been saved! ✨'
+          ? 'Karibu! Nchi na mambo unayopenda yamehifadhiwa! ✨'
+          : 'Karibu! Your country and interests have been saved! ✨'
       );
       onClose();
     } catch {
@@ -450,59 +435,6 @@ export const InterestPickerModal: React.FC<InterestPickerModalProps> = ({
             >
               <X size={16} />
             </button>
-          </div>
-
-          {/* Post-Signup Theme & Background Chooser with Live Preview */}
-          <div className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-xs font-extrabold flex items-center gap-1.5">
-                <Palette size={14} className="text-[#2563EB]" />
-                <span>
-                  {language === 'sw'
-                    ? 'Chagua Muonekano na Mandhari (Hakikisho la Moja kwa Moja)'
-                    : 'Choose Your Theme & Background (Live Preview)'}
-                </span>
-              </span>
-              <span className="text-[10px] font-bold text-[#0D9488]">
-                {language === 'sw' ? 'Bure kwa Kila Mtu' : 'Free for Everyone'}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {APPEARANCE_THEMES.map((themeItem) => {
-                const isSelected = pickedTheme === themeItem.id;
-                return (
-                  <button
-                    key={themeItem.id}
-                    type="button"
-                    onClick={() => handlePreviewTheme(themeItem.id)}
-                    className={`min-h-[48px] px-2.5 py-2 rounded-2xl border text-left transition flex items-center justify-between gap-1.5 cursor-pointer ${
-                      isSelected
-                        ? 'ring-2 ring-[#2563EB] border-[#2563EB] shadow-xs'
-                        : 'border-stone-300/50 opacity-90 hover:opacity-100'
-                    }`}
-                    style={{
-                      background: themeItem.previewGradient,
-                      color: themeItem.previewText
-                    }}
-                  >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-sm shrink-0">{themeItem.emoji}</span>
-                      <span className="text-[11px] font-extrabold truncate">
-                        {language === 'sw' ? themeItem.nameSw : themeItem.name}
-                      </span>
-                    </div>
-                    {isSelected && (
-                      <span
-                        className="w-4 h-4 rounded-full flex items-center justify-center text-white shrink-0"
-                        style={{ backgroundColor: themeItem.previewAccent }}
-                      >
-                        <Check size={10} strokeWidth={3} />
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
           </div>
 
           {/* Country & Region Picker with Flags */}

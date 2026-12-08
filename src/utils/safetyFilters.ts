@@ -235,6 +235,14 @@ export function sanitizeUserFacingError(
       : fallbackMessage;
 
   const lower = raw.toLowerCase();
+  if (
+    lower.includes('reauth_required') ||
+    lower.includes('requires-recent-login') ||
+    lower.includes('user-token-expired') ||
+    lower.includes('id-token-expired')
+  ) {
+    return 'Please confirm your sign-in session to save these changes.';
+  }
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
     return 'You cannot do that right now. Please sign in again and tap Try again.';
   }

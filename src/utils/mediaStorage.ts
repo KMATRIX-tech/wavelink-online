@@ -56,15 +56,15 @@ const memoryVideoCache = new Map<string, string>();
 // - Maximum file size: 100 MB
 // - Maximum duration: Posts and Reels up to 90 seconds, Sparks up to 30 seconds
 // - Browser compression target: max 720p, ~1.8 Mbps, MP4/WebM
-import { isDataSaverEnabled } from '../services/dataSaverService';
+import { getAdaptiveVideoQualityProfile, isDataSaverEnabled } from '../services/dataSaverService';
 
 export const FREE_VIDEO_MAX_SECONDS = 90;
 export const PRO_VIDEO_MAX_SECONDS = 90;
 export const MAX_VIDEO_DURATION_SECONDS = PRO_VIDEO_MAX_SECONDS;
 export const MAX_VIDEO_RAW_MB = 100;
 export const MAX_VIDEO_RAW_BYTES = MAX_VIDEO_RAW_MB * 1024 * 1024; // 100 MB
-export const TARGET_VIDEO_BITRATE_BPS = 4_000_000; // ~4.0 Mbps for crisp 1080p uploads
-export const DATA_SAVER_VIDEO_BITRATE_BPS = 2_200_000; // ~2.2 Mbps when Data saver (720p) is enabled
+export const TARGET_VIDEO_BITRATE_BPS = 2_000_000; // ~2.0 Mbps for adaptive 720p cap (never forcing 1080p)
+export const DATA_SAVER_VIDEO_BITRATE_BPS = 1_100_000; // ~1.1 Mbps for 480p slower/Data Saver links
 export const TARGET_AUDIO_BITRATE_BPS = 128_000; // 128 kbps AAC
 export const FREE_MAX_VIDEO_MB = 100;
 export const PRO_MAX_VIDEO_MB = 100;
@@ -410,20 +410,24 @@ export async function validateSparkMediaBeforeUpload(
 }
 
 /**
- * Computes proportional target video dimensions:
- * - Default (1080p): short side <= 1080, long side <= 1920, even integers, never upscaled.
- * - Data saver (720p): short side <= 720, long side <= 1280, even integers, never upscaled.
+ * Computes proportional target video dimensions adaptively:
+ * - Fast connections (720p cap): short side <= 720, long side <= 1280, even integers, never upscaled.
+ * - Slower / Data Saver connections (480p cap): short side <= 480, long side <= 854.
+ * - Very weak / Save-Data connections (360p cap): short side <= 360, long side <= 640.
  */
 export function computeTargetVideoDimensions(
   width: number,
   height: number,
-  use720pDataSaver: boolean = isDataSaverEnabled()
+  use480pDataSaver?: boolean
 ): { width: number; height: number; needsDownscale: boolean } {
-  const safeW = Math.max(2, width || 1080);
-  const safeH = Math.max(2, height || 1920);
+  const safeW = Math.max(2, width || 720);
+  const safeH = Math.max(2, height || 1280);
+  const profile = getAdaptiveVideoQualityProfile(
+    typeof use480pDataSaver === 'boolean' ? use480pDataSaver : isDataSaverEnabled()
+  );
   const isLandscape = safeW >= safeH;
-  const maxLong = use720pDataSaver ? 1280 : 1920;
-  const maxShort = use720pDataSaver ? 720 : 1080;
+  const maxLong = profile.maxLongSide;
+  const maxShort = profile.maxShortSide;
   const maxW = isLandscape ? maxLong : maxShort;
   const maxH = isLandscape ? maxShort : maxLong;
 
@@ -1798,21 +1802,26 @@ export async function compressVideoBeforeUpload(
   const effectiveEnd = Math.min(rawEnd, rawStart + maxAllowedSeconds);
   const effectiveDuration = Math.max(0.5, Math.round((effectiveEnd - rawStart) * 10) / 10);
 
-  const nativeWidth = Math.max(2, meta.width || 1080);
-  const nativeHeight = Math.max(2, meta.height || 1920);
-  const use720pSaver = isDataSaverEnabled();
-  const targetDims = computeTargetVideoDimensions(nativeWidth, nativeHeight, use720pSaver);
+  const nativeWidth = Math.max(2, meta.width || 720);
+  const nativeHeight = Math.max(2, meta.height || 1280);
+  const qualityProfile = getAdaptiveVideoQualityProfile(isDataSaverEnabled());
+  const targetDims = computeTargetVideoDimensions(nativeWidth, nativeHeight);
   const targetWidth = targetDims.width;
   const targetHeight = targetDims.height;
-  const targetBitrateBps = use720pSaver ? DATA_SAVER_VIDEO_BITRATE_BPS : TARGET_VIDEO_BITRATE_BPS;
-  const qualityLabel = use720pSaver ? '720p' : '1080p';
+  const targetBitrateBps = qualityProfile.bitrateBps;
+  const qualityLabel = qualityProfile.tier;
   const hasWebCodecs = await checkWebCodecsH264Support(targetWidth, targetHeight);
 
   const isMobileBrowser =
     typeof navigator !== 'undefined' &&
     /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   const needsTrimming = rawStart > 0.25 || effectiveEnd < meta.durationSeconds - 0.35;
-  const maxDirectPassthroughBytes = use720pSaver ? 12 * 1024 * 1024 : 38 * 1024 * 1024;
+  const maxDirectPassthroughBytes =
+    qualityProfile.tier === '360p'
+      ? 8 * 1024 * 1024
+      : qualityProfile.tier === '480p'
+      ? 12 * 1024 * 1024
+      : 24 * 1024 * 1024;
   // On mobile, skip slow in-memory Canvas re-encoding when untrimmed; upload original file in resilient 4 MB chunks
   const needsTranscodeCompression =
     !isMobileBrowser && (targetDims.needsDownscale || file.size > maxDirectPassthroughBytes);
@@ -1837,7 +1846,7 @@ export async function compressVideoBeforeUpload(
         '-vf',
         `scale=${targetWidth}:${targetHeight}`,
         '-b:v',
-        use720pSaver ? '2200k' : '4000k',
+        `${Math.round(targetBitrateBps / 1000)}k`,
         '-c:a',
         'aac',
         '-b:a',
@@ -2018,7 +2027,7 @@ export async function compressVideoBeforeUpload(
             if (outBlob.size > 2048) {
               const baseName = (file.name || 'video').replace(/\.[^/.]+$/, '');
               finish(
-                new File([outBlob], `${baseName}_720p.${outExt}`, {
+                new File([outBlob], `${baseName}_${qualityLabel}.${outExt}`, {
                   type: outType,
                   lastModified: Date.now()
                 })
@@ -2038,7 +2047,7 @@ export async function compressVideoBeforeUpload(
           const renderLoop = () => {
             if (settled) return;
             if (video.currentTime >= effectiveEnd || video.ended) {
-              if (onProgress) onProgress(96, 'Finalizing 720p video...');
+              if (onProgress) onProgress(96, `Finalizing ${qualityLabel} video...`);
               try {
                 if (recorder && recorder.state !== 'inactive') recorder.stop();
               } catch {

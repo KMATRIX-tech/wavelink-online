@@ -90,6 +90,16 @@ export const ClaimUsernameBanner: React.FC = () => {
         enforceCooldown: true
       });
 
+      if (!result.success) {
+        setAvailabilityStatus('invalid');
+        setValidationMessage(
+          result.requiresReauth
+            ? 'Your sign-in session needs a refresh. Please sign out and sign back in, or edit from Settings.'
+            : result.error || 'Could not claim that username. Please try another handle.'
+        );
+        return;
+      }
+
       showGlobalToast?.(
         `Your username ${result.username} is now reserved and active!`
       );

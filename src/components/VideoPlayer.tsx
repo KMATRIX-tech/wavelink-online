@@ -285,14 +285,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [allowedToLoad, setAllowedToLoad] = useState<boolean>(false);
   const [isActivePlayTarget, setIsActivePlayTarget] = useState<boolean>(false);
 
-  const [resolvedSrc, setResolvedSrc] = useState<string | null>(
-    videoUrl &&
+  const { enabled: isDataSaverOn, blockAutoplay, qualityTier } = useDataSaver();
+  const { t, language } = useLanguage();
+
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
+    if (
+      videoUrl &&
       (videoUrl.startsWith('https://') ||
         videoUrl.startsWith('http://') ||
         videoUrl.startsWith('blob:'))
-      ? videoUrl
-      : null
-  );
+    ) {
+      return getOptimizedVideoUrl(videoUrl, isDataSaverOn);
+    }
+    return null;
+  });
   const [isVideoReady, setIsVideoReady] = useState<boolean>(false);
   const [isBuffering, setIsBuffering] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -304,9 +310,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Floating glass controls visibility: fade out after 2.5 seconds of playback, show on tap
   const [controlsVisible, setControlsVisible] = useState<boolean>(true);
   const controlsFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const { enabled: isDataSaverOn, blockAutoplay } = useDataSaver();
-  const { t, language } = useLanguage();
 
   const [isMuted, setIsMuted] = useState<boolean>(() =>
     getRememberedSoundMuted(defaultMuted)
@@ -626,7 +629,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [allowedToLoad, postId, videoUrl, hasVideoChunks, isDataSaverOn]);
+  }, [allowedToLoad, postId, videoUrl, hasVideoChunks, isDataSaverOn, qualityTier]);
 
   // Start or pause playback whenever coordinator marks this video as the active play target
   useEffect(() => {

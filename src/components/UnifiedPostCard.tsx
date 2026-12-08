@@ -14,6 +14,11 @@ import {
   getPostViewCount,
   usePostViewTracker
 } from '../services/viewCountService';
+import {
+  getAdaptiveVideoQualityProfile,
+  getOptimizedVideoUrl,
+  useDataSaver
+} from '../services/dataSaverService';
 
 export interface UnifiedPostCardProps {
   post: Post;
@@ -170,8 +175,9 @@ export function deriveVideoPosterUrl(post: Post): string | undefined {
   }
   const vidUrl = resolveMediaDisplayUrl(post.mediaUrl || post.videoUrl || '');
   if (vidUrl && vidUrl.includes('res.cloudinary.com')) {
+    const posterWidth = getAdaptiveVideoQualityProfile().posterWidth;
     return vidUrl
-      .replace('/video/upload/', '/video/upload/so_1.0,w_1080,c_limit,q_auto:good/')
+      .replace('/video/upload/', `/video/upload/so_1.0,w_${posterWidth},c_limit,q_auto:good/`)
       .replace(/\.[a-zA-Z0-9]+(\?.*)?$/, '.jpg');
   }
   return undefined;
@@ -207,10 +213,14 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
     onDoubleTapLike,
     onLongPressQuickActions,
   }) => {
-    const resolvedVideoUrl =
+    const { enabled: isDataSaverOn } = useDataSaver();
+    const rawResolvedVideoUrl =
       post.type === 'video' || post.mediaType === 'video' || post.videoUrl
         ? resolveMediaDisplayUrl(post.mediaUrl || post.videoUrl || '')
         : '';
+    const resolvedVideoUrl = rawResolvedVideoUrl
+      ? getOptimizedVideoUrl(rawResolvedVideoUrl, isDataSaverOn) || rawResolvedVideoUrl
+      : '';
     const isVideo = Boolean(
       resolvedVideoUrl || post.hasVideoChunks || post.type === 'video' || post.mediaType === 'video'
     );
