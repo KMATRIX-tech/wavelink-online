@@ -268,6 +268,14 @@ export const NotificationSettingsPanel: React.FC = () => {
     setIsSendingTest(true);
     setStatusFeedback(null);
     try {
+      const subRes = await requestOneSignalPushPermission(currentUser.uid);
+      if (!subRes.success) {
+        const errText = `Subscription failed: ${subRes.error || 'Permission denied or unsupported'}`;
+        setStatusFeedback({ type: 'error', text: errText });
+        showGlobalToast(errText);
+        return;
+      }
+
       const resp = await sendOneSignalNotifyRequest({
         type: 'test',
         recipientUid: currentUser.uid,
@@ -275,22 +283,22 @@ export const NotificationSettingsPanel: React.FC = () => {
       });
       setSendHistory(getRecentSendResults());
       if (resp.ok) {
-        setStatusFeedback({
-          type: 'success',
-          text: `Real server push accepted by OneSignal${
-            resp.oneSignalId ? ` (ID: ${resp.oneSignalId})` : ''
-          }! You should receive it on this device within seconds.`
-        });
+        const successText = `Success (HTTP ${resp.status || 200}): Test push delivered successfully (Recipients: ${resp.recipients ?? 1}).`;
+        setStatusFeedback({ type: 'success', text: successText });
+        showGlobalToast(successText);
       } else {
-        setStatusFeedback({
-          type: 'error',
-          text: `Server push failed (HTTP ${resp.httpStatus || 'network'}): ${
-            resp.error || resp.rawResponse || 'Unknown error'
-          }`
-        });
+        const errText = `Server push failed (HTTP ${resp.status || 500}): ${resp.error || 'Unknown error'}`;
+        setStatusFeedback({ type: 'error', text: errText });
+        showGlobalToast(errText);
       }
+    } catch (err: any) {
+      const status = err?.status || 500;
+      const errText = `Test Push Error (HTTP ${status}): ${err?.message || String(err)}`;
+      setStatusFeedback({ type: 'error', text: errText });
+      showGlobalToast(errText);
     } finally {
       setIsSendingTest(false);
+      setDiagnostics(getOneSignalDiagnostics(currentUser.uid));
     }
   };
 

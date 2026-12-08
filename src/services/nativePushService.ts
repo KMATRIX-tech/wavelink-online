@@ -59,6 +59,16 @@ export interface OneSignalSendLogEntry {
   error?: string;
 }
 
+const recentSendLogs: OneSignalSendLogEntry[] = [];
+
+export function clearRecentSendResults(): void {
+  recentSendLogs.length = 0;
+}
+
+export function getRecentSendResults(): OneSignalSendLogEntry[] {
+  return [...recentSendLogs];
+}
+
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -206,12 +216,6 @@ export async function checkNotifyServerHealth(): Promise<NotifyServerHealthResul
   }
 }
 
-export function clearRecentSendResults(): void {}
-
-export function getRecentSendResults(): OneSignalSendLogEntry[] {
-  return [];
-}
-
 // Aliases and compatibility functions for existing codebase
 export async function initOneSignal(): Promise<boolean> {
   return true;
@@ -279,19 +283,59 @@ export async function resyncOneSignalPermissionAndSubscription(_uid?: string): P
 
 export async function sendOneSignalNotifyRequest(params: TriggerNotifyParams): Promise<any> {
   const token = await getAuthToken();
-  const res = await fetch('/api/notify', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {})
-    },
-    body: JSON.stringify(params)
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.ok) {
-    throw new Error(data?.error || `Failed to send notification (HTTP ${res.status})`);
+  let res: Response;
+  let data: any = {};
+  try {
+    res = await fetch('/api/notify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify(params)
+    });
+    data = await res.json().catch(() => ({}));
+  } catch (err: any) {
+    const logEntry: OneSignalSendLogEntry = {
+      id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      type: params.type,
+      recipientUid: params.recipientUid,
+      success: false,
+      ok: false,
+      httpStatus: 0,
+      error: err?.message || 'Network error',
+      detail: String(err)
+    };
+    recentSendLogs.unshift(logEntry);
+    if (recentSendLogs.length > 10) recentSendLogs.pop();
+    throw err;
   }
-  return data;
+
+  const success = res.ok && Boolean(data.ok);
+  const logEntry: OneSignalSendLogEntry = {
+    id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    type: params.type,
+    recipientUid: params.recipientUid,
+    success,
+    ok: success,
+    httpStatus: res.status,
+    detail: success ? `Delivered to ${data.recipients ?? 1} device(s)` : undefined,
+    error: !success ? (data?.error || `HTTP ${res.status}`) : undefined,
+    rawResponse: JSON.stringify(data)
+  };
+  recentSendLogs.unshift(logEntry);
+  if (recentSendLogs.length > 10) recentSendLogs.pop();
+
+  if (!success) {
+    const errorMsg = data?.error || `Failed to send notification (HTTP ${res.status})`;
+    const errObj: any = new Error(errorMsg);
+    errObj.status = res.status;
+    errObj.data = data;
+    throw errObj;
+  }
+  return { ok: true, status: res.status, ...data };
 }
 
 export function triggerOneSignalNotifyNonBlocking(params: TriggerNotifyParams): void {
