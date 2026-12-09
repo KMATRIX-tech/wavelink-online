@@ -9,9 +9,14 @@
   "background_color": "#F8FAFC",
   "theme_color": "#2563EB",
   "orientation": "portrait-primary",
-  "gcm_sender_id": "103953800507",
   "categories": ["social", "entertainment", "communication"],
   "icons": [
+    {
+      "src": "/wavelink-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
     {
       "src": "/pwa-192x192.png",
       "sizes": "192x192",

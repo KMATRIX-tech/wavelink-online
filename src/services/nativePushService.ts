@@ -89,12 +89,26 @@ function emitPushStateChange(): void {
 }
 
 export function urlBase64ToUint8Array(base64String: string): Uint8Array {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
+  const normalized = String(base64String || '').trim();
+  if (!normalized) {
+    throw new Error('VAPID public key is empty.');
+  }
+  const padding = '='.repeat((4 - (normalized.length % 4)) % 4);
+  const base64 = (normalized + padding).replace(/-/g, '+').replace(/_/g, '/');
+  let rawData = '';
+  try {
+    rawData = window.atob(base64);
+  } catch (err: any) {
+    throw new Error(`Invalid base64url VAPID public key: ${err?.message || String(err)}`);
+  }
   const outputArray = new Uint8Array(rawData.length);
   for (let i = 0; i < rawData.length; ++i) {
     outputArray[i] = rawData.charCodeAt(i);
+  }
+  if (outputArray.byteLength !== 65) {
+    throw new Error(
+      `Invalid VAPID public key byte length (${outputArray.byteLength} bytes, expected 65 bytes).`
+    );
   }
   return outputArray;
 }
@@ -141,12 +155,16 @@ export async function fetchVapidPublicKey(): Promise<string | null> {
 async function ensureServiceWorkerReady(): Promise<ServiceWorkerRegistration> {
   let reg = await navigator.serviceWorker.getRegistration('/');
   if (!reg) {
-    reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    reg = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
   }
-  return Promise.race([
+  const readyReg = await Promise.race([
     navigator.serviceWorker.ready,
-    new Promise<ServiceWorkerRegistration>((resolve) => setTimeout(() => resolve(reg!), 4000))
+    new Promise<ServiceWorkerRegistration>((resolve) => setTimeout(() => resolve(reg!), 6000))
   ]);
+  if (!readyReg) {
+    throw new Error('Service Worker failed to register or become ready.');
+  }
+  return readyReg;
 }
 
 function toPushSubscriptionEntry(subscription: PushSubscription): PushSubscriptionEntry | null {
@@ -174,7 +192,7 @@ function toPushSubscriptionEntry(subscription: PushSubscription): PushSubscripti
 async function savePushSubscriptionToUserFirestore(
   uid: string,
   entry: PushSubscriptionEntry
-): Promise<boolean> {
+): Promise<{ ok: boolean; error?: string }> {
   try {
     const userRef = doc(db, 'users', uid);
     const snap = await getDoc(userRef);
@@ -183,11 +201,10 @@ async function savePushSubscriptionToUserFirestore(
         ? snap.data()!.pushSubscriptions
         : [];
 
+    // Deduplicate strictly by endpoint so mobile and desktop devices coexist without overwriting each other
     const filtered = existing.filter((item) => {
       if (!item || typeof item !== 'object') return false;
-      if (item.endpoint === entry.endpoint) return false;
-      if (entry.deviceId && item.deviceId && item.deviceId === entry.deviceId) return false;
-      return true;
+      return item.endpoint !== entry.endpoint;
     });
 
     const nextList = [...filtered, entry].slice(-10);
@@ -195,10 +212,11 @@ async function savePushSubscriptionToUserFirestore(
       pushSubscriptions: nextList,
       updatedAt: new Date().toISOString()
     });
-    return true;
-  } catch (err) {
+    return { ok: true };
+  } catch (err: any) {
+    const errMsg = err?.message || String(err) || 'Firestore write failed.';
     console.warn('[WaveLink Push] Client Firestore fallback write notice:', err);
-    return false;
+    return { ok: false, error: errMsg };
   }
 }
 
@@ -265,15 +283,22 @@ async function persistSubscriptionOnBackend(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.ok) {
+    const backendError = data?.error || `Backend /api/push/subscribe returned HTTP ${res.status}.`;
     const savedDirect = await savePushSubscriptionToUserFirestore(uid, entry);
-    if (!savedDirect) {
+    if (!savedDirect.ok) {
       return {
         ok: false,
-        error: data?.error || `Failed to save push subscription (HTTP ${res.status}).`
+        error: `${backendError}${savedDirect.error ? ` (Firestore save error: ${savedDirect.error})` : ''}`
       };
     }
   } else if (!data.persistedToDb) {
-    await savePushSubscriptionToUserFirestore(uid, entry);
+    const savedDirect = await savePushSubscriptionToUserFirestore(uid, entry);
+    if (!savedDirect.ok) {
+      return {
+        ok: false,
+        error: `Failed to save push subscription to Firestore: ${savedDirect.error || 'Unknown error'}`
+      };
+    }
   }
 
   cachedSubscribedEndpoint = entry.endpoint;
@@ -320,19 +345,30 @@ export async function subscribeToNativePush(
   subscriptionId?: string;
 }> {
   const currentPerm = getBrowserPermission();
+  if (typeof window === 'undefined') {
+    cachedLastError = 'Browser window context is unavailable.';
+    return { success: false, error: cachedLastError, permission: currentPerm };
+  }
+  if (!window.isSecureContext && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+    cachedLastError = 'Web Push requires HTTPS (or localhost) to subscribe.';
+    return { success: false, error: cachedLastError, permission: currentPerm };
+  }
   if (
-    typeof window === 'undefined' ||
     !('serviceWorker' in navigator) ||
-    !('PushManager' in window)
+    !('PushManager' in window) ||
+    typeof Notification === 'undefined'
   ) {
-    cachedLastError = 'Push notifications are not supported by this browser.';
+    cachedLastError = 'Web Push (ServiceWorker / PushManager) is not supported in this browser.';
     return { success: false, error: cachedLastError, permission: currentPerm };
   }
 
   try {
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') {
-      cachedLastError = 'Notification permission was denied.';
+      cachedLastError =
+        permission === 'denied'
+          ? 'Notifications are blocked (permission: denied). Allow notifications in browser site settings and try again.'
+          : `Notification permission was not granted (${permission}).`;
       emitPushStateChange();
       return { success: false, error: cachedLastError, permission };
     }
@@ -346,14 +382,14 @@ export async function subscribeToNativePush(
 
     const targetUid = uid || auth.currentUser?.uid;
     if (!targetUid) {
-      cachedLastError = 'User must be signed in to register push notifications.';
+      cachedLastError = 'User must be signed in to save push notifications.';
       return { success: false, error: cachedLastError, permission };
     }
 
     const subscription = await getOrCreateMatchingPushSubscription(registration, vapidPublicKey);
     const saved = await persistSubscriptionOnBackend(targetUid, subscription);
     if (!saved.ok) {
-      cachedLastError = saved.error || 'Failed to store push subscription.';
+      cachedLastError = saved.error || 'Failed to store push subscription on account.';
       return { success: false, error: cachedLastError, permission };
     }
 
@@ -364,7 +400,8 @@ export async function subscribeToNativePush(
       subscriptionId: subscription.endpoint
     };
   } catch (err: any) {
-    const errMsg = err?.message || String(err) || 'Failed to subscribe to push.';
+    const prefix = err?.name && err?.message && !String(err.message).startsWith(err.name) ? `${err.name}: ` : '';
+    const errMsg = `${prefix}${err?.message || String(err) || 'Failed to subscribe to Web Push.'}`;
     cachedLastError = errMsg;
     console.error('[WaveLink Push Subscription Error]:', err);
     return { success: false, error: errMsg, permission: getBrowserPermission() };
@@ -614,7 +651,17 @@ export async function sendOneSignalNotifyRequest(params: TriggerNotifyParams): P
 }
 
 export function triggerOneSignalNotifyNonBlocking(params: TriggerNotifyParams): void {
-  void sendOneSignalNotifyRequest(params).catch(() => {});
+  void sendOneSignalNotifyRequest(params).catch((err: any) => {
+    const msg = err?.message || String(err) || 'Push delivery request failed.';
+    console.error('[WaveLink Push Send Error]:', msg, err);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('wavelink:push-error', {
+          detail: { message: `Push error: ${msg}` }
+        })
+      );
+    }
+  });
 }
 
 export const ONESIGNAL_CLICK_EVENT = 'wavelink:nativesignal-click';

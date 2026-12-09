@@ -7712,7 +7712,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     payments: true,
     showMessagePreviews: true,
     dailyPushCap: MAX_DAILY_PUSH_ALERTS,
-    quietHoursEnabled: true,
+    quietHoursEnabled: false,
     quietHoursStart: '21:00',
     quietHoursEnd: '07:00',
     timezoneOffsetMinutes: -180,
@@ -7766,6 +7766,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     }
     switch (notifType) {
       case 'message':
+      case 'photo':
+      case 'voice':
         return { allowed: settings.messages !== false, category: 'messages' };
       case 'call':
       case 'incoming_call':
@@ -8163,11 +8165,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   ): Promise<{ subscriptions: StoredPushSubscription[]; persistedToDb: boolean }> => {
     deadPushEndpoints.delete(sub.endpoint);
     const { subscriptions } = await loadUserPushState(uid, bearerToken);
-    const filtered = subscriptions.filter((existing) => {
-      if (existing.endpoint === sub.endpoint) return false;
-      if (sub.deviceId && existing.deviceId && existing.deviceId === sub.deviceId) return false;
-      return true;
-    });
+    // Deduplicate strictly by endpoint so distinct devices/browsers never overwrite each other
+    const filtered = subscriptions.filter((existing) => existing.endpoint !== sub.endpoint);
     const nextList = [...filtered, sub].slice(-10);
     const persistedToDb = await saveUserPushSubscriptions(uid, nextList, bearerToken);
     return { subscriptions: nextList, persistedToDb };
@@ -8264,8 +8263,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       title: formatted.title,
       body: formatted.body,
       url: launchUrl,
-      icon: `${appOrigin}/pwa-192x192.png`,
-      badge: `${appOrigin}/pwa-192x192.png`,
+      icon: `${appOrigin}/wavelink-logo.png`,
+      badge: `${appOrigin}/wavelink-logo.png`,
       tag: params.tag || `wavelink_${params.type}`,
       requireInteraction: Boolean(params.requireInteraction ?? isIncomingCall),
       actions: params.actions || [],
@@ -8665,10 +8664,27 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         req,
       });
 
+      if (
+        dispatchResult.attemptedCount > 0 &&
+        dispatchResult.sentCount === 0 &&
+        dispatchResult.errors &&
+        dispatchResult.errors.length > 0
+      ) {
+        return res.status(502).json({
+          ok: false,
+          status: 502,
+          error: `Web Push delivery failed: ${dispatchResult.errors.join('; ')}`,
+          recipients: 0,
+          attempted: dispatchResult.attemptedCount,
+          errors: dispatchResult.errors,
+        });
+      }
+
       return res.status(200).json({
         ok: true,
         recipients: dispatchResult.sentCount,
         attempted: dispatchResult.attemptedCount,
+        ...(dispatchResult.errors?.length ? { errors: dispatchResult.errors } : {}),
         ...(dispatchResult.skippedReason ? { skippedReason: dispatchResult.skippedReason } : {}),
       });
     } catch (err: any) {

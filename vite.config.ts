@@ -23,6 +23,7 @@ export default defineConfig(() => {
         includeAssets: [
           'favicon-32x32.png',
           'apple-touch-icon.png',
+          'wavelink-logo.png',
           'icon.svg',
         ],
         manifest: {
@@ -37,6 +38,12 @@ export default defineConfig(() => {
           start_url: '/',
           scope: '/',
           icons: [
+            {
+              src: '/wavelink-logo.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
             {
               src: '/pwa-192x192.png',
               sizes: '192x192',

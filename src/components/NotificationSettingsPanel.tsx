@@ -176,16 +176,20 @@ export const NotificationSettingsPanel: React.FC = () => {
             : 'Notifications turned on for this device!'
         );
       } else {
+        const errMsg = result.error || 'Could not turn on notifications on this device.';
         setStatusFeedback({
           type: 'error',
-          text: result.error || 'Could not turn on notifications on this device.'
+          text: errMsg
         });
+        showGlobalToast(errMsg);
       }
     } catch (err: any) {
+      const errMsg = err?.message || String(err) || 'Could not enable notifications.';
       setStatusFeedback({
         type: 'error',
-        text: err?.message || String(err) || 'Could not enable notifications.'
+        text: errMsg
       });
+      showGlobalToast(errMsg);
     } finally {
       setIsRequestingPermission(false);
     }
@@ -211,10 +215,12 @@ export const NotificationSettingsPanel: React.FC = () => {
           : 'Push notifications turned off for this device.'
       );
     } catch (err: any) {
+      const errMsg = `Could not turn off notifications: ${err?.message || String(err)}`;
       setStatusFeedback({
         type: 'error',
-        text: `Could not turn off notifications: ${err?.message || String(err)}`
+        text: errMsg
       });
+      showGlobalToast(errMsg);
     } finally {
       setIsRequestingPermission(false);
     }

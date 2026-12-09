@@ -13,8 +13,8 @@ self.addEventListener('push', (event) => {
     title: 'WaveLink',
     body: 'New message or update on WaveLink',
     url: '/',
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: '/wavelink-logo.png',
+    badge: '/wavelink-logo.png',
     tag: 'wavelink-notification',
     requireInteraction: false,
     actions: [],
@@ -48,8 +48,8 @@ self.addEventListener('push', (event) => {
 
   const options = {
     body: String(data.body || 'New message or update on WaveLink'),
-    icon: data.icon || '/pwa-192x192.png',
-    badge: data.badge || '/pwa-192x192.png',
+    icon: data.icon || '/wavelink-logo.png',
+    badge: data.badge || '/wavelink-logo.png',
     data: notifData,
     actions: Array.isArray(data.actions) ? data.actions : [],
     tag: String(data.tag || (notifData.conversationId ? `chat_${notifData.conversationId}` : 'wavelink-notification')),

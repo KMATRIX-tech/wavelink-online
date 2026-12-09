@@ -41,7 +41,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: UserNotificationSettings = {
   soundAndVibration: true,
   showMessagePreviews: true,
   dailyPushCap: 2,
-  quietHoursEnabled: true,
+  quietHoursEnabled: false,
   quietHoursStart: '21:00',
   quietHoursEnd: '07:00',
   timezoneOffsetMinutes: typeof window !== 'undefined' ? new Date().getTimezoneOffset() : -180

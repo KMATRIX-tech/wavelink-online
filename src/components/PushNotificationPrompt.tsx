@@ -79,11 +79,17 @@ export const PushNotificationPrompt: React.FC = () => {
         setVisible(false);
         showGlobalToast('Notifications turned on! You will get alerts even when WaveLink is closed.');
       } else {
-        setErrorText(res.error || 'Could not enable notifications on this device.');
+        const errMsg = res.error || 'Could not enable notifications on this device.';
+        setErrorText(errMsg);
+        showGlobalToast(errMsg);
         if (res.permission === 'denied') {
           setTimeout(() => setVisible(false), 3500);
         }
       }
+    } catch (err: any) {
+      const errMsg = err?.message || String(err) || 'Could not enable notifications on this device.';
+      setErrorText(errMsg);
+      showGlobalToast(errMsg);
     } finally {
       setIsEnabling(false);
     }
