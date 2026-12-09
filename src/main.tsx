@@ -68,7 +68,7 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     const targetSwUrl = '/sw.js';
 
-    // Clean up any legacy OneSignal workers or conflicting root SWs
+    // Clean up any legacy OneSignal, Workbox/dev-sw, or Firebase Messaging SWs so /sw.js owns '/'
     navigator.serviceWorker
       .getRegistrations()
       .then((registrations) =>
@@ -79,11 +79,14 @@ if ('serviceWorker' in navigator) {
               reg.waiting?.scriptURL ||
               reg.installing?.scriptURL ||
               '';
-            const scopeUrl = reg.scope || '';
-            const isOneSignalSw = scriptUrl.toLowerCase().includes('onesignal');
-            const isConflictingSw = scriptUrl.endsWith('/firebase-messaging-sw.js');
+            const lowerUrl = scriptUrl.toLowerCase();
+            const isOneSignalSw = lowerUrl.includes('onesignal');
+            const isLegacyFcmSw = scriptUrl.endsWith('/firebase-messaging-sw.js');
+            const isWorkboxOrDevSw =
+              lowerUrl.includes('/dev-sw.js') ||
+              lowerUrl.includes('workbox-precache-sw.js');
 
-            if (isOneSignalSw || isConflictingSw) {
+            if (isOneSignalSw || isLegacyFcmSw || isWorkboxOrDevSw) {
               return reg.unregister().catch(() => false);
             }
             return Promise.resolve(false);

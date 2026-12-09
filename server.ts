@@ -49,6 +49,14 @@ let vapidPrivateKey =
   process.env.VAPID_PRIVATE_KEY || 'XW-FvPtpCqTs_MpmxMFjdHHvUUW0-2nBwFIUZVNubwE';
 const vapidSubject = process.env.VAPID_SUBJECT || 'mailto:support@wavelink.app';
 
+if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !process.env.VAPID_SUBJECT) {
+  console.warn('[WaveLink VAPID Config Warning] Some VAPID env vars are not explicitly set; using local VAPID defaults:', {
+    hasEnvPublicKey: Boolean(process.env.VAPID_PUBLIC_KEY),
+    hasEnvPrivateKey: Boolean(process.env.VAPID_PRIVATE_KEY),
+    hasEnvSubject: Boolean(process.env.VAPID_SUBJECT),
+  });
+}
+
 try {
   webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
   console.log('[WaveLink VAPID] VAPID details configured successfully.');
@@ -8232,6 +8240,14 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     const activeVapidPrivateKey = process.env.VAPID_PRIVATE_KEY || vapidPrivateKey;
     const activeVapidSubject = process.env.VAPID_SUBJECT || vapidSubject;
     if (!params.recipientUid || !activeVapidPublicKey || !activeVapidPrivateKey) {
+      console.error('[WaveLink Push Dispatch Error] Missing VAPID configuration or recipientUid:', {
+        hasRecipientUid: Boolean(params.recipientUid),
+        hasPublicKey: Boolean(activeVapidPublicKey),
+        hasPrivateKey: Boolean(activeVapidPrivateKey),
+        envPublicKeySet: Boolean(process.env.VAPID_PUBLIC_KEY),
+        envPrivateKeySet: Boolean(process.env.VAPID_PRIVATE_KEY),
+        envSubjectSet: Boolean(process.env.VAPID_SUBJECT),
+      });
       return { sentCount: 0, attemptedCount: 0, skippedReason: 'vapid_not_configured' };
     }
     try {
@@ -8341,7 +8357,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     await Promise.all(
       subscriptions.map(async (sub) => {
         try {
-          await webpush.sendNotification(
+          const pushResponse = await webpush.sendNotification(
             {
               endpoint: sub.endpoint,
               expirationTime: sub.expirationTime ?? null,
@@ -8351,6 +8367,12 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
             pushOptions
           );
           sentCount += 1;
+          console.info('[WaveLink Web Push Sent OK]:', {
+            recipientUid: params.recipientUid,
+            type: params.type,
+            statusCode: pushResponse?.statusCode || 201,
+            endpoint: sub.endpoint,
+          });
         } catch (pushErr: any) {
           const statusCode = Number(pushErr?.statusCode || 0);
           const bodyStr = String(pushErr?.body || pushErr?.message || '');
@@ -8365,7 +8387,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
             statusCode,
             body: pushErr?.body || null,
             headers: pushErr?.headers || null,
-            endpointPreview: sub.endpoint.slice(0, 80),
+            endpoint: sub.endpoint,
             message: pushErr?.message || String(pushErr),
           });
         }
@@ -8521,7 +8543,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         uid: authUser.uid,
         deviceCount: subscriptions.length,
         persistedToDb,
-        endpointPreview: normalized.endpoint.slice(0, 72),
+        endpoint: normalized.endpoint,
       });
 
       return res.json({

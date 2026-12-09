@@ -516,13 +516,34 @@ export async function syncExistingPushSubscription(uid?: string): Promise<void> 
 
   try {
     const registration = await ensureServiceWorkerReady();
+    const activeSwScript = registration.active?.scriptURL || '';
+    if (activeSwScript && !activeSwScript.endsWith('/sw.js')) {
+      console.warn('[WaveLink Push] Replacing non-/sw.js Service Worker:', activeSwScript);
+      await registration.unregister().catch(() => {});
+      await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+    }
+    const latestReg = await ensureServiceWorkerReady();
+    const existingSub = await latestReg.pushManager.getSubscription();
+    if (!existingSub) {
+      // Permission is granted but this specific device/browser has no active PushSubscription yet
+      cachedSubscribedEndpoint = null;
+      try {
+        localStorage.removeItem(PUSH_ENDPOINT_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      emitPushStateChange();
+    }
     const vapidPublicKey = await fetchVapidPublicKey();
     if (!vapidPublicKey) return;
 
-    const subscription = await getOrCreateMatchingPushSubscription(registration, vapidPublicKey);
-    await persistSubscriptionOnBackend(targetUid, subscription);
-  } catch {
-    // non-fatal silent sync
+    const subscription = await getOrCreateMatchingPushSubscription(latestReg, vapidPublicKey);
+    const saved = await persistSubscriptionOnBackend(targetUid, subscription);
+    if (!saved.ok) {
+      console.warn('[WaveLink Push] Background subscription sync failed:', saved.error);
+    }
+  } catch (err: any) {
+    console.warn('[WaveLink Push] Subscription sync notice:', err?.message || err);
   }
 }
 
@@ -668,7 +689,8 @@ export function getOneSignalDiagnostics(
   const permGranted = perm === 'granted';
   const uid = expectedUid || auth.currentUser?.uid || null;
   const swSupported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
-  const isSub = permGranted && (Boolean(cachedSubscribedEndpoint) || savedDeviceCount > 0);
+  // Require a verified subscription endpoint on THIS device so a subscription on desktop doesn't hide "Enable notifications" on mobile
+  const isSub = permGranted && Boolean(cachedSubscribedEndpoint);
   const resolvedCount = Math.max(savedDeviceCount, isSub ? 1 : 0);
 
   return {
