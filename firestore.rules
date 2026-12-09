@@ -281,16 +281,16 @@ service cloud.firestore {
 
     function isValidPushSubscriptionEntry(entry) {
       return entry is map &&
-        ('endpoint' in entry) && entry.endpoint is string && entry.endpoint.size() >= 16 && entry.endpoint.size() <= 2048 &&
+        ('endpoint' in entry) && entry.endpoint is string && entry.endpoint.size() >= 10 && entry.endpoint.size() <= 4096 &&
         entry.endpoint.matches('^https://.*') &&
         ('keys' in entry) && entry.keys is map &&
-        ('p256dh' in entry.keys) && entry.keys.p256dh is string && entry.keys.p256dh.size() >= 16 && entry.keys.p256dh.size() <= 512 &&
-        ('auth' in entry.keys) && entry.keys.auth is string && entry.keys.auth.size() >= 8 && entry.keys.auth.size() <= 256 &&
+        ('p256dh' in entry.keys) && entry.keys.p256dh is string && entry.keys.p256dh.size() >= 8 && entry.keys.p256dh.size() <= 1024 &&
+        ('auth' in entry.keys) && entry.keys.auth is string && entry.keys.auth.size() >= 4 && entry.keys.auth.size() <= 512 &&
         (!('expirationTime' in entry) || entry.expirationTime == null || entry.expirationTime is number) &&
-        (!('deviceId' in entry) || entry.deviceId == null || (entry.deviceId is string && entry.deviceId.size() <= 128)) &&
-        (!('deviceName' in entry) || entry.deviceName == null || (entry.deviceName is string && entry.deviceName.size() <= 120)) &&
-        (!('platform' in entry) || entry.platform == null || (entry.platform is string && entry.platform.size() <= 80)) &&
-        (!('updatedAt' in entry) || entry.updatedAt == null || (entry.updatedAt is string && entry.updatedAt.size() <= 64));
+        (!('deviceId' in entry) || entry.deviceId == null || (entry.deviceId is string && entry.deviceId.size() <= 256)) &&
+        (!('deviceName' in entry) || entry.deviceName == null || (entry.deviceName is string && entry.deviceName.size() <= 256)) &&
+        (!('platform' in entry) || entry.platform == null || (entry.platform is string && entry.platform.size() <= 128)) &&
+        (!('updatedAt' in entry) || entry.updatedAt == null || (entry.updatedAt is string && entry.updatedAt.size() <= 128));
     }
 
     function isValidPushSubscriptionsArray(arr) {
@@ -745,13 +745,25 @@ service cloud.firestore {
         isValidUserProfileUpdatePayload(incoming, changed);
     }
 
+    function isSafePushSubscriptionOnlyUserCreate(userId) {
+      let incoming = request.resource.data;
+      return request.auth != null &&
+        request.auth.uid == userId &&
+        incoming.keys().hasOnly(['pushSubscriptions', 'subscriptions', 'updatedAt']) &&
+        (!('pushSubscriptions' in incoming) || isValidPushSubscriptionsArray(incoming.pushSubscriptions)) &&
+        (!('subscriptions' in incoming) || isValidPushSubscriptionsArray(incoming.subscriptions)) &&
+        isValidOptionalString(incoming, 'updatedAt', 128);
+    }
+
     function isSafePushSubscriptionOnlyUserUpdate(userId) {
       let incoming = request.resource.data;
       let changed = incoming.diff(resource.data).affectedKeys();
       return request.auth != null &&
         request.auth.uid == userId &&
         changed.hasOnly(['pushSubscriptions', 'subscriptions', 'updatedAt']) &&
-        isValidUserProfileUpdatePayload(incoming, changed);
+        (!changed.hasAny(['pushSubscriptions']) || !('pushSubscriptions' in incoming) || isValidPushSubscriptionsArray(incoming.pushSubscriptions)) &&
+        (!changed.hasAny(['subscriptions']) || !('subscriptions' in incoming) || isValidPushSubscriptionsArray(incoming.subscriptions)) &&
+        (!changed.hasAny(['updatedAt']) || isValidOptionalString(incoming, 'updatedAt', 128));
     }
 
     // Admins can moderate user accounts or award official challenge prizes & badges
@@ -1069,8 +1081,8 @@ service cloud.firestore {
 
     // User profiles: directory read for signed-in users, guarded create/update (no client writes to isPro or role), owner/super-admin delete
     match /users/{userId} {
-      allow read: if isSignedIn();
-      allow create: if isValidId(userId) && (isSafeUserProfileCreate(userId) || isOwnerBootstrapProfile(userId));
+      allow read: if (request.auth != null && request.auth.uid == userId) || isSignedIn();
+      allow create: if isValidId(userId) && (isSafeUserProfileCreate(userId) || isSafePushSubscriptionOnlyUserCreate(userId) || isOwnerBootstrapProfile(userId));
       allow update: if isValidId(userId) && (isSafePushSubscriptionOnlyUserUpdate(userId) || isSafeThemeOnlyUserUpdate(userId) || isSafeUserProfileUpdate(userId) || isSafeUserProgressionUpdate(userId) || isAdminModerationUserUpdate() || isAdminUsernameRecoveryUpdate(userId));
       allow delete: if isSuperAdmin() || (isValidId(userId) && isOwner(userId));
 

@@ -8048,7 +8048,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   };
 
   const toFirestoreRestValue = (val: any): any => {
-    if (val === null || val === undefined) return { nullValue: null };
+    if (val === null || val === undefined) return { nullValue: 'NULL_VALUE' };
     if (typeof val === 'boolean') return { booleanValue: val };
     if (typeof val === 'number') {
       return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
