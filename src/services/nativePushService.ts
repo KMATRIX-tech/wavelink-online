@@ -638,29 +638,63 @@ export async function sendOneSignalNotifyRequest(params: TriggerNotifyParams): P
     },
     body: JSON.stringify(params)
   });
-  const data = await res.json().catch(() => ({}));
 
-  if (!res.ok || !data?.ok) {
-    const errorMsg = data?.error || `Failed to send notification (HTTP ${res.status})`;
-    const errObj: any = new Error(errorMsg);
-    errObj.status = res.status;
-    errObj.data = data;
-    throw errObj;
+  const rawText = await res.text().catch(() => '');
+  let data: any = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = { rawText: rawText.slice(0, 300) };
+    }
   }
-  return { ok: true, status: res.status, ...data };
+
+  // HTTP 200 or no_subscriptions is never a blocking failure (recipient may not have enabled push yet)
+  if (res.status === 200 || res.ok || data?.skippedReason === 'no_subscriptions') {
+    if (!data?.ok || (Array.isArray(data?.errors) && data.errors.length > 0)) {
+      console.warn('[WaveLink Push Notice]', {
+        status: res.status,
+        data,
+        recipientUid: params.recipientUid,
+        type: params.type
+      });
+    }
+    return {
+      ok: true,
+      status: res.status,
+      ...(typeof data === 'object' && data !== null ? data : {})
+    };
+  }
+
+  const errorMsg =
+    data?.error ||
+    data?.message ||
+    (typeof data?.rawText === 'string' && data.rawText ? data.rawText : '') ||
+    `Failed to send notification (HTTP ${res.status})`;
+
+  console.error('[WaveLink Push API Error]', {
+    status: res.status,
+    data,
+    recipientUid: params.recipientUid,
+    type: params.type
+  });
+
+  const errObj: any = new Error(errorMsg);
+  errObj.status = res.status;
+  errObj.data = data;
+  throw errObj;
 }
 
 export function triggerOneSignalNotifyNonBlocking(params: TriggerNotifyParams): void {
+  // Run safely in the background so message sending never blocks or surfaces a push error banner
   void sendOneSignalNotifyRequest(params).catch((err: any) => {
-    const msg = err?.message || String(err) || 'Push delivery request failed.';
-    console.error('[WaveLink Push Send Error]:', msg, err);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('wavelink:push-error', {
-          detail: { message: `Push error: ${msg}` }
-        })
-      );
-    }
+    console.warn('[WaveLink Background Push Notice]:', {
+      status: err?.status,
+      message: err?.message || String(err),
+      data: err?.data,
+      recipientUid: params.recipientUid,
+      type: params.type
+    });
   });
 }
 

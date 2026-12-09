@@ -8305,12 +8305,15 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
             deadEndpoints.push(sub.endpoint);
             deadPushEndpoints.add(sub.endpoint);
           } else {
-            errors.push(`${statusCode || 'ERR'}: ${pushErr?.message || 'Push send failed'}`);
+            errors.push(`${statusCode || 'ERR'}: ${bodyStr || pushErr?.message || 'Push send failed'}`);
           }
           console.error('[WaveLink Web Push Send Error]:', {
             recipientUid: params.recipientUid,
             statusCode,
-            message: pushErr?.message || pushErr,
+            body: pushErr?.body || null,
+            headers: pushErr?.headers || null,
+            endpointPreview: sub.endpoint.slice(0, 80),
+            message: pushErr?.message || String(pushErr),
           });
         }
       })
@@ -8507,11 +8510,13 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     try {
       const authUser = await verifyStrictFirebaseIdToken(req);
       if (!authUser.valid || !authUser.uid) {
-        return res.status(401).json({
+        const errPayload = {
           ok: false,
           status: 401,
           error: authUser.error || 'Unauthorized: valid Firebase ID token required.',
-        });
+        };
+        console.warn('[WaveLink /api/notify Failed Response]:', errPayload);
+        return res.status(401).json(errPayload);
       }
 
       const rawType = String(req.body?.type || 'message').trim().toLowerCase();
@@ -8534,30 +8539,39 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         'system',
       ]);
       if (!allowedTypes.has(rawType)) {
-        return res.status(400).json({
+        const errPayload = {
           ok: false,
           status: 400,
           error: 'Invalid notification type.',
-        });
+          receivedType: rawType,
+        };
+        console.warn('[WaveLink /api/notify Failed Response]:', errPayload);
+        return res.status(400).json(errPayload);
       }
 
       const recipientUid = String(
         req.body?.recipientUid || req.body?.recipientId || req.body?.externalId || req.body?.userId || ''
       ).trim();
       if (!/^[a-zA-Z0-9_-]{3,128}$/.test(recipientUid)) {
-        return res.status(400).json({
+        const errPayload = {
           ok: false,
           status: 400,
           error: 'Invalid recipientUid.',
-        });
+          recipientUid,
+        };
+        console.warn('[WaveLink /api/notify Failed Response]:', errPayload);
+        return res.status(400).json(errPayload);
       }
 
       if (recipientUid === authUser.uid) {
-        return res.status(400).json({
+        const errPayload = {
           ok: false,
           status: 400,
           error: 'Cannot send push notifications to yourself.',
-        });
+          recipientUid,
+        };
+        console.warn('[WaveLink /api/notify Failed Response]:', errPayload);
+        return res.status(400).json(errPayload);
       }
 
       const senderMinLimit = rawType === 'call' ? 6 : 30;
@@ -8670,32 +8684,45 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         dispatchResult.errors &&
         dispatchResult.errors.length > 0
       ) {
-        return res.status(502).json({
+        const failurePayload = {
           ok: false,
           status: 502,
           error: `Web Push delivery failed: ${dispatchResult.errors.join('; ')}`,
           recipients: 0,
           attempted: dispatchResult.attemptedCount,
           errors: dispatchResult.errors,
-        });
+          recipientUid,
+          type: rawType,
+        };
+        console.error('[WaveLink /api/notify Failed Response]:', failurePayload);
+        return res.status(502).json(failurePayload);
       }
 
-      return res.status(200).json({
+      const responsePayload = {
         ok: true,
         recipients: dispatchResult.sentCount,
         attempted: dispatchResult.attemptedCount,
         ...(dispatchResult.errors?.length ? { errors: dispatchResult.errors } : {}),
         ...(dispatchResult.skippedReason ? { skippedReason: dispatchResult.skippedReason } : {}),
-      });
+      };
+      if (dispatchResult.errors?.length) {
+        console.warn('[WaveLink /api/notify Partial Failure Response]:', {
+          recipientUid,
+          type: rawType,
+          ...responsePayload,
+        });
+      }
+      return res.status(200).json(responsePayload);
     } catch (err: any) {
       const details =
         err?.stack || err?.message || String(err) || 'Failed to send push notification.';
-      console.error('[WaveLink Web Push /api/notify Error]:', details);
-      return res.status(500).json({
+      const errPayload = {
         ok: false,
         status: 500,
         error: err?.message || String(err) || 'Failed to send push notification.',
-      });
+      };
+      console.error('[WaveLink Web Push /api/notify Error]:', { errPayload, details });
+      return res.status(500).json(errPayload);
     }
   });
 

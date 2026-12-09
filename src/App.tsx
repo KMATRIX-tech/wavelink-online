@@ -2165,26 +2165,12 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   currentUidForPushRef.current = currentUser?.uid || null;
 
   useEffect(() => {
-    const handlePushErrorEvent = (event: Event) => {
-      const msg = (event as CustomEvent<{ message?: string }>)?.detail?.message;
-      if (msg) {
-        showGlobalToast(msg);
-      }
-    };
-    window.addEventListener('wavelink:push-error', handlePushErrorEvent);
-
-    initOneSignal().catch((err: any) => {
-      const msg = err?.message || String(err);
-      if (msg) showGlobalToast(`Push init failed: ${msg}`);
-    });
+    initOneSignal().catch(() => {});
     const detachResyncListeners = attachOneSignalPermissionResyncListeners(
       () => currentUidForPushRef.current
     );
-    return () => {
-      window.removeEventListener('wavelink:push-error', handlePushErrorEvent);
-      detachResyncListeners();
-    };
-  }, [showGlobalToast]);
+    return detachResyncListeners;
+  }, []);
 
   useEffect(() => {
     if (!currentUser?.uid) return;
