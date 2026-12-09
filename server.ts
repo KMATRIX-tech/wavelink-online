@@ -7692,6 +7692,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     showMessagePreviews: boolean;
     dailyPushCap?: number;
     quietHoursEnabled: boolean;
+    quietHoursExplicitlyConfigured?: boolean;
     quietHoursStart: string;
     quietHoursEnd: string;
     timezoneOffsetMinutes: number;
@@ -7713,6 +7714,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     showMessagePreviews: true,
     dailyPushCap: MAX_DAILY_PUSH_ALERTS,
     quietHoursEnabled: false,
+    quietHoursExplicitlyConfigured: false,
     quietHoursStart: '21:00',
     quietHoursEnd: '07:00',
     timezoneOffsetMinutes: -180,
@@ -7728,7 +7730,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   const antiSpamShareTracker = new Map<string, number>();
 
   function isWithinQuietHours(settings: ServerNotificationSettings): boolean {
-    if (!settings.quietHoursEnabled) return false;
+    if (!settings.quietHoursEnabled || settings.quietHoursExplicitlyConfigured !== true) return false;
     const parseHhMm = (val: string): number | null => {
       const m = /^(\d{1,2}):(\d{2})$/.exec((val || '').trim());
       if (!m) return null;
@@ -8087,9 +8089,18 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
                   .filter((x): x is StoredPushSubscription => Boolean(x));
               }
             }
+          } else {
+            const errTxt = await resp.text().catch(() => '');
+            console.warn(
+              `[WaveLink Push] Firestore REST GET users/${uid} returned HTTP ${resp.status}:`,
+              errTxt.slice(0, 300)
+            );
           }
-        } catch {
-          // fall back to in-memory store
+        } catch (restErr: any) {
+          console.warn(
+            `[WaveLink Push] Firestore REST GET users/${uid} error:`,
+            restErr?.message || restErr
+          );
         }
       }
     }
@@ -8222,6 +8233,11 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     if (!params.skipSettingsCheck) {
       const categoryCheck = isCategoryAllowedBySettings(params.type, settings);
       if (!categoryCheck.allowed) {
+        console.info('[WaveLink Push Dispatch] Skipped by user category preference:', {
+          recipientUid: params.recipientUid,
+          type: params.type,
+          category: categoryCheck.category,
+        });
         return {
           sentCount: 0,
           attemptedCount: 0,
@@ -8230,11 +8246,19 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       }
       const isIncomingCall = params.type === 'incoming_call' || params.type === 'call';
       if (!isIncomingCall && isWithinQuietHours(settings)) {
+        console.info('[WaveLink Push Dispatch] Skipped by active quiet hours:', {
+          recipientUid: params.recipientUid,
+          type: params.type,
+        });
         return { sentCount: 0, attemptedCount: 0, skippedReason: 'quiet_hours_active' };
       }
     }
 
     if (subscriptions.length === 0) {
+      console.info('[WaveLink Push Dispatch] No saved pushSubscriptions found:', {
+        recipientUid: params.recipientUid,
+        type: params.type,
+      });
       return { sentCount: 0, attemptedCount: 0, skippedReason: 'no_subscriptions' };
     }
 
@@ -8331,6 +8355,14 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         ).catch(() => {});
       }
     }
+
+    console.info('[WaveLink Push Dispatch] Loop finished:', {
+      recipientUid: params.recipientUid,
+      type: params.type,
+      attemptedCount: subscriptions.length,
+      sentCount,
+      failedCount: errors.length,
+    });
 
     return {
       sentCount,
@@ -8455,6 +8487,13 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         normalized,
         authUser.rawIdToken
       );
+
+      console.info('[WaveLink Push Subscribe] Saved subscription:', {
+        uid: authUser.uid,
+        deviceCount: subscriptions.length,
+        persistedToDb,
+        endpointPreview: normalized.endpoint.slice(0, 72),
+      });
 
       return res.json({
         ok: true,

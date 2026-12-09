@@ -165,6 +165,9 @@ import {
   loginOneSignalUser,
   attachOneSignalPermissionResyncListeners,
   resyncOneSignalPermissionAndSubscription,
+  markSwPushDisplayed,
+  wasSwPushRecentlyDisplayed,
+  showForegroundSystemNotification,
   ONESIGNAL_CLICK_EVENT
 } from './services/oneSignalService';
 import { GlobalServiceStatusBanner, ExternalLinkInterceptorModal } from './components/ExternalLinkModal';
@@ -778,12 +781,19 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     }
   }, [currentUser?.uid, userProfile]);
 
-  // Listen for unread reaction/reply notifications to display a small notification dot
+  const shownForegroundNotifIdsRef = useRef<Set<string>>(new Set());
+
+  // Listen for unread notifications to update the bell badge AND trigger OS/system-bar notifications if SW didn't already show them
   useEffect(() => {
     if (!currentUser?.uid) {
       setUnreadNotificationIds([]);
+      shownForegroundNotifIdsRef.current.clear();
       return;
     }
+    let initializedSnapshot = false;
+    const listenerBootMs = Date.now();
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+
     const q = query(
       collection(db, 'notifications'),
       where('recipientId', '==', currentUser.uid),
@@ -805,10 +815,80 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           }
         });
         setUnreadNotificationIds(unread);
+
+        if (!initializedSnapshot) {
+          initializedSnapshot = true;
+          snap.docs.forEach((d) => shownForegroundNotifIdsRef.current.add(d.id));
+          return;
+        }
+
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          snap.docChanges().forEach((change) => {
+            if (change.type !== 'added') return;
+            const docId = change.doc.id;
+            if (shownForegroundNotifIdsRef.current.has(docId)) return;
+            shownForegroundNotifIdsRef.current.add(docId);
+
+            const data = change.doc.data() || {};
+            if (data.actorId && data.actorId === currentUser.uid) return;
+            if (data.actorId && blockedIds.includes(data.actorId)) return;
+            if (data.type === 'message' && data.entityId && mutedIds.includes(data.entityId)) return;
+            if (data.type === 'call_dismiss') return;
+
+            const createdMs =
+              typeof data.createdAt === 'string'
+                ? Date.parse(data.createdAt)
+                : typeof data.createdAt?.toMillis === 'function'
+                ? data.createdAt.toMillis()
+                : Date.now();
+            if (Number.isFinite(createdMs) && createdMs < listenerBootMs - 10_000) {
+              return;
+            }
+
+            const nType = String(data.type || 'system');
+            const nEntityId = data.entityId ? String(data.entityId) : undefined;
+            const targetUrl =
+              nType === 'message' && nEntityId
+                ? `/?openChat=${encodeURIComponent(nEntityId)}&tab=chat&channelId=${encodeURIComponent(nEntityId)}`
+                : nType === 'announcement'
+                ? '/?tab=announcements'
+                : nEntityId
+                ? `/?postId=${encodeURIComponent(nEntityId)}`
+                : '/';
+
+            const timer = setTimeout(() => {
+              if (
+                wasSwPushRecentlyDisplayed({
+                  entityId: nEntityId,
+                  conversationId: nType === 'message' ? nEntityId : undefined,
+                  type: nType,
+                  actorId: data.actorId ? String(data.actorId) : undefined
+                })
+              ) {
+                return;
+              }
+              void showForegroundSystemNotification({
+                title: String(data.title || data.actorName || 'WaveLink'),
+                body: String(data.body || 'You have a new notification on WaveLink'),
+                url: targetUrl,
+                data: {
+                  type: nType,
+                  ...(nEntityId ? { entityId: nEntityId } : {}),
+                  ...(nType === 'message' && nEntityId ? { conversationId: nEntityId } : {}),
+                  ...(data.actorId ? { senderUid: String(data.actorId) } : {})
+                }
+              });
+            }, 350);
+            timers.push(timer);
+          });
+        }
       },
       () => {}
     );
-    return () => unsub();
+    return () => {
+      timers.forEach((t) => clearTimeout(t));
+      unsub();
+    };
   }, [currentUser?.uid, userProfile?.blockedUserIds, userProfile?.mutedChannelIds]);
 
   // Listen to the user's active DM conversations (already bounded) to compute unread message badge count
@@ -2124,6 +2204,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           ...(data.url ? { url: data.url } : {})
         });
       } else if (data && data.type === 'WAVELINK_FOREGROUND_PUSH') {
+        markSwPushDisplayed(data.data || {});
         const pType = data.data?.type || '';
         if (pType !== 'incoming_call' && pType !== 'call' && pType !== 'call_dismiss') {
           const bannerId = `fg_sw_${Date.now()}`;

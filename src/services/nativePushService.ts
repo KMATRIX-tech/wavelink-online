@@ -698,4 +698,118 @@ export function triggerOneSignalNotifyNonBlocking(params: TriggerNotifyParams): 
   });
 }
 
+const recentSwDisplayedKeys = new Map<string, number>();
+const SW_DISPLAY_DEDUPE_TTL_MS = 12_000;
+
+export function markSwPushDisplayed(data?: Record<string, any>): void {
+  if (!data || typeof data !== 'object') return;
+  const now = Date.now();
+  const keys = [
+    data.conversationId ? `conv:${String(data.conversationId)}` : '',
+    data.entityId ? `entity:${String(data.entityId)}` : '',
+    data.callId ? `call:${String(data.callId)}` : '',
+    data.type && data.senderUid ? `pair:${String(data.type)}:${String(data.senderUid)}` : ''
+  ].filter(Boolean);
+
+  for (const key of keys) {
+    recentSwDisplayedKeys.set(key, now);
+  }
+  if (recentSwDisplayedKeys.size > 100) {
+    for (const [k, ts] of recentSwDisplayedKeys.entries()) {
+      if (now - ts > SW_DISPLAY_DEDUPE_TTL_MS) {
+        recentSwDisplayedKeys.delete(k);
+      }
+    }
+  }
+}
+
+export function wasSwPushRecentlyDisplayed(params: {
+  entityId?: string;
+  conversationId?: string;
+  type?: string;
+  actorId?: string;
+}): boolean {
+  const now = Date.now();
+  const candidates = [
+    params.conversationId ? `conv:${params.conversationId}` : '',
+    params.entityId ? `conv:${params.entityId}` : '',
+    params.entityId ? `entity:${params.entityId}` : '',
+    params.entityId ? `call:${params.entityId}` : '',
+    params.type && params.actorId ? `pair:${params.type}:${params.actorId}` : ''
+  ].filter(Boolean);
+
+  for (const key of candidates) {
+    const ts = recentSwDisplayedKeys.get(key);
+    if (ts && now - ts <= SW_DISPLAY_DEDUPE_TTL_MS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function showForegroundSystemNotification(params: {
+  title: string;
+  body: string;
+  url?: string;
+  data?: Record<string, any>;
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+    return false;
+  }
+  if (Notification.permission !== 'granted') {
+    return false;
+  }
+
+  const title = String(params.title || 'WaveLink');
+  const targetUrl = String(params.url || '/');
+  const notifOptions: NotificationOptions = {
+    body: String(params.body || 'New message or update on WaveLink'),
+    icon: '/wavelink-logo.png',
+    badge: '/wavelink-logo.png',
+    tag: Date.now().toString(),
+    data: {
+      ...(params.data || {}),
+      url: targetUrl
+    }
+  };
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg =
+        (await navigator.serviceWorker.getRegistration('/')) ||
+        (await Promise.race<ServiceWorkerRegistration | null>([
+          navigator.serviceWorker.ready,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500))
+        ]));
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, {
+          ...notifOptions,
+          renotify: true
+        } as NotificationOptions);
+        return true;
+      }
+    }
+  } catch {
+    // fall through to window Notification constructor
+  }
+
+  try {
+    const n = new Notification(title, notifOptions);
+    n.onclick = () => {
+      try {
+        window.focus();
+        if (targetUrl && targetUrl !== '/') {
+          window.history.pushState({}, '', targetUrl);
+        }
+      } catch {
+        // ignore click navigation errors
+      }
+      n.close();
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const ONESIGNAL_CLICK_EVENT = 'wavelink:nativesignal-click';

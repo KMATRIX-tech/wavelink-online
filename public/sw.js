@@ -41,22 +41,25 @@ self.addEventListener('push', (event) => {
 
   const title = String(data.title || 'WaveLink');
   const rawUrl = String(data.url || (data.data && data.data.url) || '/');
+  const uniqueTag = Date.now().toString();
   const notifData = {
     ...(data.data && typeof data.data === 'object' ? data.data : {}),
-    url: rawUrl
+    url: rawUrl,
+    pushTag: uniqueTag
   };
 
   const options = {
     body: String(data.body || 'New message or update on WaveLink'),
-    icon: data.icon || '/wavelink-logo.png',
-    badge: data.badge || '/wavelink-logo.png',
-    data: notifData,
-    actions: Array.isArray(data.actions) ? data.actions : [],
-    tag: String(data.tag || (notifData.conversationId ? `chat_${notifData.conversationId}` : 'wavelink-notification')),
+    icon: '/wavelink-logo.png',
+    badge: '/wavelink-logo.png',
+    tag: uniqueTag,
     renotify: true,
-    requireInteraction: Boolean(data.requireInteraction)
+    requireInteraction: Boolean(data.requireInteraction),
+    actions: Array.isArray(data.actions) ? data.actions : [],
+    data: notifData
   };
 
+  // Always show real OS/system-bar notification even when the app window is focused or visible
   event.waitUntil(
     Promise.all([
       self.registration.showNotification(title, options),
@@ -64,15 +67,14 @@ self.addEventListener('push', (event) => {
         .matchAll({ type: 'window', includeUncontrolled: true })
         .then((windowClients) => {
           for (const client of windowClients) {
-            if (client.visibilityState === 'visible') {
-              client.postMessage({
-                type: 'WAVELINK_FOREGROUND_PUSH',
-                title,
-                body: options.body,
-                icon: options.icon,
-                data: notifData
-              });
-            }
+            client.postMessage({
+              type: 'WAVELINK_FOREGROUND_PUSH',
+              title,
+              body: options.body,
+              icon: options.icon,
+              pushTag: uniqueTag,
+              data: notifData
+            });
           }
         })
         .catch(() => {})

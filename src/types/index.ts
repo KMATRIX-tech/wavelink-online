@@ -242,6 +242,7 @@ export interface UserNotificationSettings {
   showMessagePreviews: boolean;
   dailyPushCap?: number;
   quietHoursEnabled: boolean;
+  quietHoursExplicitlyConfigured?: boolean;
   quietHoursStart: string; // HH:mm in 24h format, e.g. "21:00"
   quietHoursEnd: string;   // HH:mm in 24h format, e.g. "07:00"
   timezoneOffsetMinutes?: number;

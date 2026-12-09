@@ -889,7 +889,10 @@ export const NotificationSettingsPanel: React.FC = () => {
             role="switch"
             aria-checked={settings.quietHoursEnabled}
             onClick={() =>
-              handleUpdateSetting({ quietHoursEnabled: !settings.quietHoursEnabled })
+              handleUpdateSetting({
+                quietHoursEnabled: !settings.quietHoursEnabled,
+                quietHoursExplicitlyConfigured: true
+              })
             }
             className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
               settings.quietHoursEnabled ? 'bg-blue-600' : 'bg-stone-300'
@@ -912,7 +915,12 @@ export const NotificationSettingsPanel: React.FC = () => {
               <input
                 type="time"
                 value={settings.quietHoursStart || '21:00'}
-                onChange={(e) => handleUpdateSetting({ quietHoursStart: e.target.value })}
+                onChange={(e) =>
+                  handleUpdateSetting({
+                    quietHoursStart: e.target.value,
+                    quietHoursExplicitlyConfigured: true
+                  })
+                }
                 className="w-full px-3.5 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs font-bold text-stone-900 focus:outline-none focus:border-blue-600"
               />
             </div>
@@ -923,7 +931,12 @@ export const NotificationSettingsPanel: React.FC = () => {
               <input
                 type="time"
                 value={settings.quietHoursEnd || '07:00'}
-                onChange={(e) => handleUpdateSetting({ quietHoursEnd: e.target.value })}
+                onChange={(e) =>
+                  handleUpdateSetting({
+                    quietHoursEnd: e.target.value,
+                    quietHoursExplicitlyConfigured: true
+                  })
+                }
                 className="w-full px-3.5 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs font-bold text-stone-900 focus:outline-none focus:border-blue-600"
               />
             </div>
