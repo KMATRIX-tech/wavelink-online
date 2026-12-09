@@ -8047,12 +8047,14 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     let dbSubs: StoredPushSubscription[] = [];
 
     const adminDb = getServerFirestore();
+    let adminReadOk = false;
     if (adminDb) {
       try {
         const [userSnap, settingsSnap] = await Promise.all([
           adminDb.collection('users').doc(uid).get(),
           adminDb.doc(`users/${uid}/settings/notifications`).get(),
         ]);
+        adminReadOk = true;
         const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : null;
         const subSettings = settingsSnap.exists ? (settingsSnap.data() as Record<string, any>) : null;
         if (userData?.notificationSettings || subSettings) {
@@ -8063,15 +8065,24 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           };
           userNotificationSettingsStore.set(uid, settings);
         }
-        if (Array.isArray(userData?.pushSubscriptions)) {
-          dbSubs = userData.pushSubscriptions
+        const rawCombinedSubs = [
+          ...(Array.isArray(userData?.pushSubscriptions) ? userData.pushSubscriptions : []),
+          ...(Array.isArray(userData?.subscriptions) ? userData.subscriptions : []),
+        ];
+        if (rawCombinedSubs.length > 0) {
+          dbSubs = rawCombinedSubs
             .map((item: any) => normalizePushSubscription(item))
             .filter((x): x is StoredPushSubscription => Boolean(x));
         }
-      } catch {
-        // fall through to REST/memory
+      } catch (adminErr: any) {
+        console.warn(
+          `[WaveLink Push] Admin SDK GET users/${uid} failed, trying REST fallback:`,
+          adminErr?.message || adminErr
+        );
       }
-    } else if (bearerToken) {
+    }
+
+    if (!adminReadOk && bearerToken) {
       const restUrl = getFirestoreRestDocUrl('users', uid);
       if (restUrl) {
         try {
@@ -8089,13 +8100,20 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
                 userNotificationSettingsStore.set(uid, settings);
               }
             }
-            if (fields.pushSubscriptions) {
-              const parsedSubs = fromFirestoreRestValue(fields.pushSubscriptions);
-              if (Array.isArray(parsedSubs)) {
-                dbSubs = parsedSubs
-                  .map((item: any) => normalizePushSubscription(item))
-                  .filter((x): x is StoredPushSubscription => Boolean(x));
-              }
+            const parsedPushSubs = fields.pushSubscriptions
+              ? fromFirestoreRestValue(fields.pushSubscriptions)
+              : [];
+            const parsedLegacySubs = fields.subscriptions
+              ? fromFirestoreRestValue(fields.subscriptions)
+              : [];
+            const rawCombinedSubs = [
+              ...(Array.isArray(parsedPushSubs) ? parsedPushSubs : []),
+              ...(Array.isArray(parsedLegacySubs) ? parsedLegacySubs : []),
+            ];
+            if (rawCombinedSubs.length > 0) {
+              dbSubs = rawCombinedSubs
+                .map((item: any) => normalizePushSubscription(item))
+                .filter((x): x is StoredPushSubscription => Boolean(x));
             }
           } else {
             const errTxt = await resp.text().catch(() => '');
@@ -8118,7 +8136,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     userPushSubscriptionsStore.set(uid, merged);
     console.info('[WaveLink Push Load]', {
       recipientUid: uid,
-      source: adminDb ? 'adminSdk' : bearerToken ? 'firestoreRest' : 'memoryOnly',
+      source: adminReadOk ? 'adminSdk' : bearerToken ? 'firestoreRest' : 'memoryOnly',
       dbSubsCount: dbSubs.length,
       memSubsCount: memSubs.length,
       mergedCount: merged.length,
@@ -8231,10 +8249,12 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     preserveExactText?: boolean;
     req?: express.Request;
   }): Promise<{
+    subscriptionsFound: number;
     sentCount: number;
     attemptedCount: number;
+    cleanedExpiredCount: number;
     skippedReason?: string;
-    errors?: string[];
+    errors: string[];
   }> {
     const activeVapidPublicKey = process.env.VAPID_PUBLIC_KEY || vapidPublicKey;
     const activeVapidPrivateKey = process.env.VAPID_PRIVATE_KEY || vapidPrivateKey;
@@ -8248,19 +8268,35 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         envPrivateKeySet: Boolean(process.env.VAPID_PRIVATE_KEY),
         envSubjectSet: Boolean(process.env.VAPID_SUBJECT),
       });
-      return { sentCount: 0, attemptedCount: 0, skippedReason: 'vapid_not_configured' };
+      return {
+        subscriptionsFound: 0,
+        sentCount: 0,
+        attemptedCount: 0,
+        cleanedExpiredCount: 0,
+        skippedReason: 'vapid_not_configured',
+        errors: ['Missing VAPID configuration or recipientUid'],
+      };
     }
     try {
       webpush.setVapidDetails(activeVapidSubject, activeVapidPublicKey, activeVapidPrivateKey);
     } catch (vapidErr: any) {
-      console.error('[WaveLink VAPID Configuration Error]:', vapidErr?.message || vapidErr);
-      return { sentCount: 0, attemptedCount: 0, skippedReason: 'vapid_invalid' };
+      const msg = vapidErr?.message || String(vapidErr) || 'Invalid VAPID configuration';
+      console.error('[WaveLink VAPID Configuration Error]:', msg);
+      return {
+        subscriptionsFound: 0,
+        sentCount: 0,
+        attemptedCount: 0,
+        cleanedExpiredCount: 0,
+        skippedReason: 'vapid_invalid',
+        errors: [msg],
+      };
     }
 
     const { subscriptions, settings } = await loadUserPushState(
       params.recipientUid,
       params.bearerToken
     );
+    const subscriptionsFound = subscriptions.length;
 
     if (!params.skipSettingsCheck) {
       const categoryCheck = isCategoryAllowedBySettings(params.type, settings);
@@ -8269,11 +8305,15 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           recipientUid: params.recipientUid,
           type: params.type,
           category: categoryCheck.category,
+          subscriptionsFound,
         });
         return {
+          subscriptionsFound,
           sentCount: 0,
-          attemptedCount: 0,
+          attemptedCount: subscriptionsFound,
+          cleanedExpiredCount: 0,
           skippedReason: `disabled_${categoryCheck.category}`,
+          errors: [],
         };
       }
       const isIncomingCall = params.type === 'incoming_call' || params.type === 'call';
@@ -8281,17 +8321,32 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         console.info('[WaveLink Push Dispatch] Skipped by active quiet hours:', {
           recipientUid: params.recipientUid,
           type: params.type,
+          subscriptionsFound,
         });
-        return { sentCount: 0, attemptedCount: 0, skippedReason: 'quiet_hours_active' };
+        return {
+          subscriptionsFound,
+          sentCount: 0,
+          attemptedCount: subscriptionsFound,
+          cleanedExpiredCount: 0,
+          skippedReason: 'quiet_hours_active',
+          errors: [],
+        };
       }
     }
 
-    if (subscriptions.length === 0) {
+    if (subscriptionsFound === 0) {
       console.info('[WaveLink Push Dispatch] No saved pushSubscriptions found:', {
         recipientUid: params.recipientUid,
         type: params.type,
       });
-      return { sentCount: 0, attemptedCount: 0, skippedReason: 'no_subscriptions' };
+      return {
+        subscriptionsFound: 0,
+        sentCount: 0,
+        attemptedCount: 0,
+        cleanedExpiredCount: 0,
+        skippedReason: 'no_subscriptions',
+        errors: [],
+      };
     }
 
     const appOrigin = resolvePublicAppOrigin(params.req);
@@ -8379,6 +8434,11 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           if (statusCode === 410 || statusCode === 404 || bodyStr.includes('NotRegistered')) {
             deadEndpoints.push(sub.endpoint);
             deadPushEndpoints.add(sub.endpoint);
+            errors.push(
+              `${statusCode || 410} expired subscription removed (${sub.endpoint.slice(0, 48)}...): ${
+                bodyStr || pushErr?.message || 'Endpoint expired'
+              }`
+            );
           } else {
             errors.push(`${statusCode || 'ERR'}: ${bodyStr || pushErr?.message || 'Push send failed'}`);
           }
@@ -8398,7 +8458,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       const deadSet = new Set(deadEndpoints);
       const remaining = subscriptions.filter((s) => !deadSet.has(s.endpoint));
       userPushSubscriptionsStore.set(params.recipientUid, remaining);
-      if (getServerFirestore() || params.canMutateRecipientDoc) {
+      const adminDbCleanup = getServerFirestore();
+      if (adminDbCleanup || params.canMutateRecipientDoc) {
         await saveUserPushSubscriptions(
           params.recipientUid,
           remaining,
@@ -8410,15 +8471,18 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     console.info('[WaveLink Push Dispatch] Loop finished:', {
       recipientUid: params.recipientUid,
       type: params.type,
-      attemptedCount: subscriptions.length,
+      subscriptionsFound,
       sentCount,
+      cleanedExpiredCount: deadEndpoints.length,
       failedCount: errors.length,
     });
 
     return {
+      subscriptionsFound,
       sentCount,
-      attemptedCount: subscriptions.length,
-      ...(errors.length > 0 ? { errors } : {}),
+      attemptedCount: subscriptionsFound,
+      cleanedExpiredCount: deadEndpoints.length,
+      errors,
     };
   }
 
@@ -8768,35 +8832,19 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         req,
       });
 
-      if (
-        dispatchResult.attemptedCount > 0 &&
-        dispatchResult.sentCount === 0 &&
-        dispatchResult.errors &&
-        dispatchResult.errors.length > 0
-      ) {
-        const failurePayload = {
-          ok: false,
-          status: 502,
-          error: `Web Push delivery failed: ${dispatchResult.errors.join('; ')}`,
-          recipients: 0,
-          attempted: dispatchResult.attemptedCount,
-          errors: dispatchResult.errors,
-          recipientUid,
-          type: rawType,
-        };
-        console.error('[WaveLink /api/notify Failed Response]:', failurePayload);
-        return res.status(502).json(failurePayload);
-      }
-
+      res.setHeader('Cache-Control', 'no-store');
       const responsePayload = {
         ok: true,
+        subscriptionsFound: dispatchResult.subscriptionsFound,
+        sentCount: dispatchResult.sentCount,
+        errors: dispatchResult.errors || [],
         recipients: dispatchResult.sentCount,
-        attempted: dispatchResult.attemptedCount,
-        ...(dispatchResult.errors?.length ? { errors: dispatchResult.errors } : {}),
+        attempted: dispatchResult.subscriptionsFound,
+        cleanedExpiredCount: dispatchResult.cleanedExpiredCount || 0,
         ...(dispatchResult.skippedReason ? { skippedReason: dispatchResult.skippedReason } : {}),
       };
-      if (dispatchResult.errors?.length) {
-        console.warn('[WaveLink /api/notify Partial Failure Response]:', {
+      if (responsePayload.errors.length > 0 || responsePayload.sentCount === 0) {
+        console.warn('[WaveLink /api/notify Result]:', {
           recipientUid,
           type: rawType,
           ...responsePayload,
@@ -8993,8 +9041,13 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       return res.json({
         ok: true,
         id: notifId,
+        subscriptionsFound: pushResult.subscriptionsFound,
+        sentCount: pushResult.sentCount,
+        errors: pushResult.errors || [],
         recipients: pushResult.sentCount,
-        attempted: pushResult.attemptedCount,
+        attempted: pushResult.subscriptionsFound,
+        cleanedExpiredCount: pushResult.cleanedExpiredCount || 0,
+        ...(pushResult.skippedReason ? { skippedReason: pushResult.skippedReason } : {}),
       });
     } catch (err: any) {
       console.error('[WaveLink Notification Create Error]:', err);
@@ -9088,14 +9141,26 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       });
 
       return res.json({
+        ok: true,
+        subscriptionsFound: result.subscriptionsFound,
+        sentCount: result.sentCount,
+        errors: result.errors || [],
+        cleanedExpiredCount: result.cleanedExpiredCount || 0,
         sent: result.sentCount > 0,
         successCount: result.sentCount,
-        totalDevices: result.attemptedCount,
+        totalDevices: result.subscriptionsFound,
         ...(result.skippedReason ? { skippedReason: result.skippedReason } : {}),
       });
     } catch (err: any) {
       console.error('[WaveLink Push Dispatch Error]:', err?.message || err);
-      return res.status(500).json({ sent: false, error: 'Push dispatch failed' });
+      return res.status(500).json({
+        ok: false,
+        subscriptionsFound: 0,
+        sentCount: 0,
+        errors: [err?.message || 'Push dispatch failed'],
+        sent: false,
+        error: 'Push dispatch failed',
+      });
     }
   });
 

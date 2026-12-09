@@ -752,20 +752,43 @@ export async function sendOneSignalNotifyRequest(params: TriggerNotifyParams): P
   });
 
   const rawText = await res.text().catch(() => '');
-  let data: any = {};
+  let data: any = null;
   if (rawText) {
     try {
       data = JSON.parse(rawText);
     } catch {
-      data = { rawText: rawText.slice(0, 300) };
+      data = {
+        ok: false,
+        subscriptionsFound: 0,
+        sentCount: 0,
+        errors: [`Non-JSON response from /api/notify: ${rawText.slice(0, 200)}`],
+        rawText: rawText.slice(0, 300)
+      };
     }
   }
+  if (!data || typeof data !== 'object' || Object.keys(data).length === 0) {
+    data = {
+      ok: false,
+      subscriptionsFound: 0,
+      sentCount: 0,
+      errors: [`Empty JSON object or blank response received from /api/notify (HTTP ${res.status})`]
+    };
+  }
+
+  const subscriptionsFound = Number(data?.subscriptionsFound ?? data?.attempted ?? 0);
+  const sentCount = Number(data?.sentCount ?? data?.recipients ?? 0);
+  const errors = Array.isArray(data?.errors) ? data.errors : [];
 
   // HTTP 200 or no_subscriptions is never a blocking failure (recipient may not have enabled push yet)
   if (res.status === 200 || res.ok || data?.skippedReason === 'no_subscriptions') {
-    if (!data?.ok || (Array.isArray(data?.errors) && data.errors.length > 0)) {
+    if (!data?.ok || sentCount === 0 || errors.length > 0) {
       console.warn('[WaveLink Push Notice]', {
         status: res.status,
+        ok: Boolean(data?.ok),
+        subscriptionsFound,
+        sentCount,
+        errors,
+        skippedReason: data?.skippedReason || null,
         data,
         recipientUid: params.recipientUid,
         type: params.type
@@ -774,6 +797,9 @@ export async function sendOneSignalNotifyRequest(params: TriggerNotifyParams): P
     return {
       ok: true,
       status: res.status,
+      subscriptionsFound,
+      sentCount,
+      errors,
       ...(typeof data === 'object' && data !== null ? data : {})
     };
   }
