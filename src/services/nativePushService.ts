@@ -1,5 +1,5 @@
 import { auth, db, detectClientDeviceMetadata } from '../firebase';
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, setDoc, updateDoc } from 'firebase/firestore';
 import type { PushSubscriptionEntry } from '../types';
 
 export interface OneSignalDiagnostics {
@@ -246,23 +246,39 @@ function toPushSubscriptionEntry(subscription: PushSubscription): PushSubscripti
   };
 }
 
+function isValidClientPushEntry(item: any): item is PushSubscriptionEntry {
+  return Boolean(
+    item &&
+      typeof item === 'object' &&
+      typeof item.endpoint === 'string' &&
+      item.endpoint.startsWith('https://') &&
+      item.endpoint.length >= 16 &&
+      item.endpoint.length <= 2048 &&
+      item.keys &&
+      typeof item.keys === 'object' &&
+      typeof item.keys.p256dh === 'string' &&
+      item.keys.p256dh.length >= 16 &&
+      typeof item.keys.auth === 'string' &&
+      item.keys.auth.length >= 8
+  );
+}
+
 async function savePushSubscriptionToUserFirestore(
   uid: string,
   entry: PushSubscriptionEntry
 ): Promise<{ ok: boolean; deviceCount?: number; error?: string }> {
   try {
     const userRef = doc(db, 'users', uid);
-    const snap = await getDoc(userRef);
+    const snap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
     const existing: PushSubscriptionEntry[] =
       snap.exists() && Array.isArray(snap.data()?.pushSubscriptions)
         ? snap.data()!.pushSubscriptions
         : [];
 
-    // Deduplicate strictly by endpoint so mobile and desktop devices coexist without overwriting each other
-    const filtered = existing.filter((item) => {
-      if (!item || typeof item !== 'object') return false;
-      return item.endpoint !== entry.endpoint;
-    });
+    // Deduplicate strictly by endpoint and prune malformed legacy entries so Firestore rules pass cleanly
+    const filtered = existing.filter(
+      (item) => isValidClientPushEntry(item) && item.endpoint !== entry.endpoint
+    );
 
     const nextList = [...filtered, entry].slice(-10);
     const nowIso = new Date().toISOString();
@@ -294,7 +310,9 @@ async function verifyPushSubscriptionInFirestore(
   endpoint: string
 ): Promise<{ present: boolean; deviceCount: number }> {
   try {
-    const snap = await getDoc(doc(db, 'users', uid));
+    const snap = await getDocFromServer(doc(db, 'users', uid)).catch(() =>
+      getDoc(doc(db, 'users', uid))
+    );
     if (!snap.exists()) return { present: false, deviceCount: 0 };
     const list = Array.isArray(snap.data()?.pushSubscriptions)
       ? snap.data()!.pushSubscriptions
@@ -319,13 +337,13 @@ async function removePushSubscriptionFromUserFirestore(
 ): Promise<void> {
   try {
     const userRef = doc(db, 'users', uid);
-    const snap = await getDoc(userRef);
+    const snap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
     if (!snap.exists()) return;
     const existing: PushSubscriptionEntry[] = Array.isArray(snap.data()?.pushSubscriptions)
       ? snap.data()!.pushSubscriptions
       : [];
     const nextList = existing.filter((item) => {
-      if (!item || typeof item !== 'object') return false;
+      if (!isValidClientPushEntry(item)) return false;
       if (endpoint && item.endpoint === endpoint) return false;
       if (!endpoint && deviceId && item.deviceId === deviceId) return false;
       return true;
@@ -355,32 +373,44 @@ async function persistSubscriptionOnBackend(
     return { ok: false, error: 'Please sign in to save push notifications to your account.' };
   }
 
-  const res = await fetch('/api/push/subscribe', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`
-    },
-    body: JSON.stringify({
-      subscription: {
-        endpoint: entry.endpoint,
-        expirationTime: entry.expirationTime ?? null,
-        keys: entry.keys
+  let backendError = '';
+  let backendPersisted = false;
+  let confirmedDeviceCount = 0;
+
+  try {
+    const res = await fetch('/api/push/subscribe', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
       },
-      deviceId: entry.deviceId,
-      deviceName: entry.deviceName,
-      platform: entry.platform
-    })
-  });
+      body: JSON.stringify({
+        subscription: {
+          endpoint: entry.endpoint,
+          expirationTime: entry.expirationTime ?? null,
+          keys: entry.keys
+        },
+        deviceId: entry.deviceId,
+        deviceName: entry.deviceName,
+        platform: entry.platform
+      })
+    });
 
-  const { data: parsedData, isHtml } = await safeParseJsonResponse(res);
-  const data = parsedData || {};
-  let confirmedDeviceCount: number = Number(data?.deviceCount || 0);
+    const { data: parsedData, isHtml } = await safeParseJsonResponse(res);
+    const data = parsedData || {};
+    confirmedDeviceCount = Number(data?.deviceCount || 0);
+    backendPersisted = Boolean(res.ok && !isHtml && data?.ok && data.persistedToDb);
+    if (!backendPersisted) {
+      backendError = isHtml
+        ? `Backend /api/push/subscribe returned HTML (HTTP ${res.status}).`
+        : data?.error || `Backend /api/push/subscribe returned HTTP ${res.status}.`;
+    }
+  } catch (err: any) {
+    backendError = err?.message || String(err) || 'Failed to reach /api/push/subscribe.';
+  }
 
-  if (!res.ok || isHtml || !data?.ok || !data.persistedToDb) {
-    const backendError = isHtml
-      ? `Backend /api/push/subscribe returned HTML (HTTP ${res.status}).`
-      : data?.error || `Backend /api/push/subscribe returned HTTP ${res.status}.`;
+  // Only fall back to a client-side Firestore write when /api/push/subscribe did not persist directly.
+  if (!backendPersisted) {
     const savedDirect = await savePushSubscriptionToUserFirestore(uid, entry);
     if (!savedDirect.ok) {
       return {
@@ -389,31 +419,22 @@ async function persistSubscriptionOnBackend(
       };
     }
     confirmedDeviceCount = Math.max(confirmedDeviceCount, Number(savedDirect.deviceCount || 1));
-  }
 
-  // Double-check directly in Firestore that { endpoint, keys: { p256dh, auth } } is stored in users/{uid}.pushSubscriptions
-  const verification = await verifyPushSubscriptionInFirestore(uid, entry.endpoint);
-  if (!verification.present) {
-    const fallbackSave = await savePushSubscriptionToUserFirestore(uid, entry);
-    if (!fallbackSave.ok) {
-      return {
-        ok: false,
-        error: `Push subscription was not verified in Firestore: ${fallbackSave.error || 'Unknown error'}`
-      };
+    const verification = await verifyPushSubscriptionInFirestore(uid, entry.endpoint);
+    if (verification.present) {
+      confirmedDeviceCount = Math.max(confirmedDeviceCount, verification.deviceCount);
     }
-    confirmedDeviceCount = Math.max(confirmedDeviceCount, Number(fallbackSave.deviceCount || 1));
-  } else {
-    confirmedDeviceCount = Math.max(confirmedDeviceCount, verification.deviceCount);
   }
 
   console.info('[WaveLink Push] Confirmed subscription stored in Firestore users/{uid}.pushSubscriptions:', {
     uid,
+    via: backendPersisted ? 'backend' : 'clientFirestore',
     endpoint: entry.endpoint,
     keys: {
       p256dhLength: entry.keys.p256dh.length,
       authLength: entry.keys.auth.length
     },
-    deviceCount: confirmedDeviceCount
+    deviceCount: Math.max(1, confirmedDeviceCount)
   });
 
   cachedSubscribedEndpoint = entry.endpoint;
@@ -423,7 +444,7 @@ async function persistSubscriptionOnBackend(
     // ignore storage errors
   }
   emitPushStateChange();
-  return { ok: true, deviceCount: confirmedDeviceCount };
+  return { ok: true, deviceCount: Math.max(1, confirmedDeviceCount) };
 }
 
 async function getOrCreateMatchingPushSubscription(
@@ -678,18 +699,27 @@ export async function logoutOneSignalUser(): Promise<void> {
     const uid = auth.currentUser?.uid;
     const token = await getAuthToken();
     if (uid && token) {
-      await fetch('/api/push/unsubscribe', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          endpoint: endpoint || undefined,
-          deviceId: meta.deviceId
-        })
-      }).catch(() => {});
-      await removePushSubscriptionFromUserFirestore(uid, endpoint || undefined, meta.deviceId);
+      let unsubPersisted = false;
+      try {
+        const res = await fetch('/api/push/unsubscribe', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            endpoint: endpoint || undefined,
+            deviceId: meta.deviceId
+          })
+        });
+        const { data } = await safeParseJsonResponse(res);
+        unsubPersisted = Boolean(res.ok && data?.ok && data?.persistedToDb);
+      } catch {
+        // fallback below
+      }
+      if (!unsubPersisted) {
+        await removePushSubscriptionFromUserFirestore(uid, endpoint || undefined, meta.deviceId);
+      }
     }
   } catch {
     // ignore cleanup error

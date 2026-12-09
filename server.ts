@@ -14,7 +14,8 @@ import {
   initializeApp as initializeAdminApp,
   getApps as getAdminApps,
   getApp as getAdminApp,
-  cert
+  cert,
+  applicationDefault
 } from 'firebase-admin/app';
 import { getMessaging as getAdminMessaging } from 'firebase-admin/messaging';
 import { getFirestore as getAdminFirestore, FieldValue } from 'firebase-admin/firestore';
@@ -625,42 +626,66 @@ function ensureFirebaseAdminInitialized(): boolean {
     if (hasValidFirebaseAdminCredentials && getAdminApps().length > 0) {
       return true;
     }
-    const rawSa = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
-    if (!rawSa) {
-      if (!hasLoggedMissingFirebaseServiceAccount) {
-        hasLoggedMissingFirebaseServiceAccount = true;
-        console.warn(
-          '[WaveLink Server Auth Notice] FIREBASE_SERVICE_ACCOUNT_JSON is not set; skipping Firebase Admin SDK initialization and using Google public cert / REST verification.'
-        );
-      }
-      return false;
-    }
-
-    const parsed = JSON.parse(rawSa);
-    if (!parsed || typeof parsed !== 'object' || !parsed.client_email || !parsed.private_key) {
-      if (!hasLoggedMissingFirebaseServiceAccount) {
-        hasLoggedMissingFirebaseServiceAccount = true;
-        console.warn(
-          '[WaveLink Server Auth Notice] FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key; skipping Firebase Admin SDK initialization.'
-        );
-      }
-      return false;
-    }
-
     const { projectId } = getServerFirebaseConfig();
-    if (getAdminApps().length === 0) {
-      initializeAdminApp({
-        credential: cert(parsed),
-        projectId: parsed.project_id || projectId || undefined
-      });
+    const rawSa = (
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+      process.env.FIREBASE_SERVICE_ACCOUNT ||
+      ''
+    ).trim();
+    if (rawSa) {
+      let jsonStr = rawSa;
+      if (!jsonStr.startsWith('{')) {
+        try {
+          jsonStr = Buffer.from(rawSa, 'base64').toString('utf8').trim();
+        } catch {
+          // keep original string for JSON.parse error logging
+        }
+      }
+      const parsed = JSON.parse(jsonStr);
+      if (!parsed || typeof parsed !== 'object' || !parsed.client_email || !parsed.private_key) {
+        if (!hasLoggedMissingFirebaseServiceAccount) {
+          hasLoggedMissingFirebaseServiceAccount = true;
+          console.warn(
+            '[WaveLink Server Auth Notice] FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key; skipping Firebase Admin SDK initialization.'
+          );
+        }
+        return false;
+      }
+
+      if (getAdminApps().length === 0) {
+        initializeAdminApp({
+          credential: cert(parsed),
+          projectId: parsed.project_id || projectId || undefined
+        });
+      }
+      hasValidFirebaseAdminCredentials = getAdminApps().length > 0;
+      return hasValidFirebaseAdminCredentials;
     }
-    hasValidFirebaseAdminCredentials = getAdminApps().length > 0;
-    return hasValidFirebaseAdminCredentials;
+
+    const gacPath = (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
+    if (gacPath && fs.existsSync(gacPath)) {
+      if (getAdminApps().length === 0) {
+        initializeAdminApp({
+          credential: applicationDefault(),
+          projectId: projectId || undefined
+        });
+      }
+      hasValidFirebaseAdminCredentials = getAdminApps().length > 0;
+      return hasValidFirebaseAdminCredentials;
+    }
+
+    if (!hasLoggedMissingFirebaseServiceAccount) {
+      hasLoggedMissingFirebaseServiceAccount = true;
+      console.warn(
+        '[WaveLink Server Auth Notice] FIREBASE_SERVICE_ACCOUNT_JSON is not set; skipping Firebase Admin SDK initialization and using Google public cert / REST verification.'
+      );
+    }
+    return false;
   } catch (err) {
     if (!hasLoggedMissingFirebaseServiceAccount) {
       hasLoggedMissingFirebaseServiceAccount = true;
       console.warn(
-        '[WaveLink Server Auth Notice] Firebase Admin SDK initialization skipped due to invalid FIREBASE_SERVICE_ACCOUNT_JSON:',
+        '[WaveLink Server Auth Notice] Firebase Admin SDK initialization skipped due to invalid Admin credentials:',
         err instanceof Error ? err.message : String(err)
       );
     }
