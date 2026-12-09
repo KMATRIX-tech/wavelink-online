@@ -59,26 +59,34 @@ self.addEventListener('push', (event) => {
     data: notifData
   };
 
-  // Always show real OS/system-bar notification even when the app window is focused or visible
+  // Wrap showNotification directly inside event.waitUntil() so the mobile OS keeps the Service Worker alive
+  // until the banner appears on the lock screen / status bar, even when the app is completely closed.
   event.waitUntil(
-    Promise.all([
-      self.registration.showNotification(title, options),
-      self.clients
-        .matchAll({ type: 'window', includeUncontrolled: true })
-        .then((windowClients) => {
-          for (const client of windowClients) {
-            client.postMessage({
-              type: 'WAVELINK_FOREGROUND_PUSH',
-              title,
-              body: options.body,
-              icon: options.icon,
-              pushTag: uniqueTag,
-              data: notifData
-            });
-          }
-        })
-        .catch(() => {})
-    ])
+    self.registration
+      .showNotification(title, options)
+      .then(() => {
+        // Optional sync to any open foreground windows (non-fatal if 0 windows exist)
+        return self.clients
+          .matchAll({ type: 'window', includeUncontrolled: true })
+          .then((windowClients) => {
+            if (!windowClients || windowClients.length === 0) return;
+            for (const client of windowClients) {
+              try {
+                client.postMessage({
+                  type: 'WAVELINK_FOREGROUND_PUSH',
+                  title,
+                  body: options.body,
+                  icon: options.icon,
+                  pushTag: uniqueTag,
+                  data: notifData
+                });
+              } catch {
+                // ignore postMessage error
+              }
+            }
+          })
+          .catch(() => {});
+      })
   );
 });
 

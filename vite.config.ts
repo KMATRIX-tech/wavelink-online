@@ -18,6 +18,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
+        filename: 'workbox-precache-sw.js',
         registerType: 'prompt',
         injectRegister: false,
         includeAssets: [

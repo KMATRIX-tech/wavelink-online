@@ -4197,6 +4197,36 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       queuedEntries.forEach((entry) => {
         void commitChatMessageBatch(entry).then((ok) => {
           if (ok) {
+            const flushPushType: 'message' | 'photo' | 'voice' =
+              entry.messageWriteBase?.mediaType === 'audio'
+                ? 'voice'
+                : entry.messageWriteBase?.mediaType === 'image' ||
+                  Boolean(entry.messageWriteBase?.gifUrl)
+                ? 'photo'
+                : 'message';
+            if (
+              entry.isDirectMessage &&
+              entry.rawOtherId &&
+              !entry.isBotConvo &&
+              entry.rawOtherId !== currentUser.uid
+            ) {
+              triggerOneSignalNotifyNonBlocking({
+                type: flushPushType,
+                conversationId: entry.targetChannel,
+                recipientUid: entry.rawOtherId
+              });
+            } else if (!entry.isDirectMessage && entry.participants?.length) {
+              entry.participants
+                .filter((mId) => mId && mId !== currentUser.uid)
+                .slice(0, 10)
+                .forEach((memberId) => {
+                  triggerOneSignalNotifyNonBlocking({
+                    type: flushPushType,
+                    conversationId: entry.targetChannel,
+                    recipientUid: memberId
+                  });
+                });
+            }
             try {
               const rawNow = localStorage.getItem(offlineQueueStorageKey);
               const listNow = rawNow ? JSON.parse(rawNow) : [];

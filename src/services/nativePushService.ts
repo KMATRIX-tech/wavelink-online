@@ -1,5 +1,5 @@
 import { auth, db, detectClientDeviceMetadata } from '../firebase';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import type { PushSubscriptionEntry } from '../types';
 
 export interface OneSignalDiagnostics {
@@ -152,19 +152,45 @@ export async function fetchVapidPublicKey(): Promise<string | null> {
   return DEFAULT_VAPID_PUBLIC_KEY;
 }
 
+async function waitForActiveWorker(reg: ServiceWorkerRegistration): Promise<ServiceWorkerRegistration> {
+  if (reg.active) return reg;
+  const pendingWorker = reg.installing || reg.waiting;
+  if (pendingWorker) {
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        const onStateChange = () => {
+          if (pendingWorker.state === 'activated' || pendingWorker.state === 'redundant') {
+            pendingWorker.removeEventListener('statechange', onStateChange);
+            resolve();
+          }
+        };
+        pendingWorker.addEventListener('statechange', onStateChange);
+        if (pendingWorker.state === 'activated' || pendingWorker.state === 'redundant') {
+          pendingWorker.removeEventListener('statechange', onStateChange);
+          resolve();
+        }
+      }),
+      new Promise<void>((resolve) => setTimeout(resolve, 5000))
+    ]);
+  }
+  return reg;
+}
+
 async function ensureServiceWorkerReady(): Promise<ServiceWorkerRegistration> {
   let reg = await navigator.serviceWorker.getRegistration('/');
   if (!reg) {
     reg = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+  } else {
+    await reg.update().catch(() => {});
   }
   const readyReg = await Promise.race([
     navigator.serviceWorker.ready,
-    new Promise<ServiceWorkerRegistration>((resolve) => setTimeout(() => resolve(reg!), 6000))
+    waitForActiveWorker(reg)
   ]);
   if (!readyReg) {
     throw new Error('Service Worker failed to register or become ready.');
   }
-  return readyReg;
+  return waitForActiveWorker(readyReg);
 }
 
 function toPushSubscriptionEntry(subscription: PushSubscription): PushSubscriptionEntry | null {
@@ -192,7 +218,7 @@ function toPushSubscriptionEntry(subscription: PushSubscription): PushSubscripti
 async function savePushSubscriptionToUserFirestore(
   uid: string,
   entry: PushSubscriptionEntry
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; deviceCount?: number; error?: string }> {
   try {
     const userRef = doc(db, 'users', uid);
     const snap = await getDoc(userRef);
@@ -208,15 +234,50 @@ async function savePushSubscriptionToUserFirestore(
     });
 
     const nextList = [...filtered, entry].slice(-10);
-    await updateDoc(userRef, {
-      pushSubscriptions: nextList,
-      updatedAt: new Date().toISOString()
-    });
-    return { ok: true };
+    const nowIso = new Date().toISOString();
+    if (snap.exists()) {
+      await updateDoc(userRef, {
+        pushSubscriptions: nextList,
+        updatedAt: nowIso
+      });
+    } else {
+      await setDoc(
+        userRef,
+        {
+          pushSubscriptions: nextList,
+          updatedAt: nowIso
+        },
+        { merge: true }
+      );
+    }
+    return { ok: true, deviceCount: nextList.length };
   } catch (err: any) {
     const errMsg = err?.message || String(err) || 'Firestore write failed.';
-    console.warn('[WaveLink Push] Client Firestore fallback write notice:', err);
+    console.warn('[WaveLink Push] Client Firestore write error:', err);
     return { ok: false, error: errMsg };
+  }
+}
+
+async function verifyPushSubscriptionInFirestore(
+  uid: string,
+  endpoint: string
+): Promise<{ present: boolean; deviceCount: number }> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return { present: false, deviceCount: 0 };
+    const list = Array.isArray(snap.data()?.pushSubscriptions)
+      ? snap.data()!.pushSubscriptions
+      : [];
+    const match = list.find(
+      (item: any) =>
+        item &&
+        item.endpoint === endpoint &&
+        Boolean(item.keys?.p256dh) &&
+        Boolean(item.keys?.auth)
+    );
+    return { present: Boolean(match), deviceCount: list.length };
+  } catch {
+    return { present: false, deviceCount: 0 };
   }
 }
 
@@ -282,7 +343,9 @@ async function persistSubscriptionOnBackend(
   });
 
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.ok) {
+  let confirmedDeviceCount: number = Number(data?.deviceCount || 0);
+
+  if (!res.ok || !data?.ok || !data.persistedToDb) {
     const backendError = data?.error || `Backend /api/push/subscribe returned HTTP ${res.status}.`;
     const savedDirect = await savePushSubscriptionToUserFirestore(uid, entry);
     if (!savedDirect.ok) {
@@ -291,15 +354,33 @@ async function persistSubscriptionOnBackend(
         error: `${backendError}${savedDirect.error ? ` (Firestore save error: ${savedDirect.error})` : ''}`
       };
     }
-  } else if (!data.persistedToDb) {
-    const savedDirect = await savePushSubscriptionToUserFirestore(uid, entry);
-    if (!savedDirect.ok) {
+    confirmedDeviceCount = Math.max(confirmedDeviceCount, Number(savedDirect.deviceCount || 1));
+  }
+
+  // Double-check directly in Firestore that { endpoint, keys: { p256dh, auth } } is stored in users/{uid}.pushSubscriptions
+  const verification = await verifyPushSubscriptionInFirestore(uid, entry.endpoint);
+  if (!verification.present) {
+    const fallbackSave = await savePushSubscriptionToUserFirestore(uid, entry);
+    if (!fallbackSave.ok) {
       return {
         ok: false,
-        error: `Failed to save push subscription to Firestore: ${savedDirect.error || 'Unknown error'}`
+        error: `Push subscription was not verified in Firestore: ${fallbackSave.error || 'Unknown error'}`
       };
     }
+    confirmedDeviceCount = Math.max(confirmedDeviceCount, Number(fallbackSave.deviceCount || 1));
+  } else {
+    confirmedDeviceCount = Math.max(confirmedDeviceCount, verification.deviceCount);
   }
+
+  console.info('[WaveLink Push] Confirmed subscription stored in Firestore users/{uid}.pushSubscriptions:', {
+    uid,
+    endpoint: entry.endpoint,
+    keys: {
+      p256dhLength: entry.keys.p256dh.length,
+      authLength: entry.keys.auth.length
+    },
+    deviceCount: confirmedDeviceCount
+  });
 
   cachedSubscribedEndpoint = entry.endpoint;
   try {
@@ -308,7 +389,7 @@ async function persistSubscriptionOnBackend(
     // ignore storage errors
   }
   emitPushStateChange();
-  return { ok: true, deviceCount: data?.deviceCount };
+  return { ok: true, deviceCount: confirmedDeviceCount };
 }
 
 async function getOrCreateMatchingPushSubscription(
@@ -387,6 +468,15 @@ export async function subscribeToNativePush(
     }
 
     const subscription = await getOrCreateMatchingPushSubscription(registration, vapidPublicKey);
+    const subJson = subscription.toJSON();
+    console.info('[WaveLink Push] pushManager.subscribe() succeeded:', {
+      endpoint: subJson.endpoint || subscription.endpoint,
+      keys: {
+        hasP256dh: Boolean(subJson.keys?.p256dh),
+        hasAuth: Boolean(subJson.keys?.auth)
+      }
+    });
+
     const saved = await persistSubscriptionOnBackend(targetUid, subscription);
     if (!saved.ok) {
       cachedLastError = saved.error || 'Failed to store push subscription on account.';

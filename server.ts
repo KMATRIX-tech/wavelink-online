@@ -8108,6 +8108,13 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     const memSubs = userPushSubscriptionsStore.get(uid) || [];
     const merged = mergeSubscriptionsByEndpoint(dbSubs, memSubs);
     userPushSubscriptionsStore.set(uid, merged);
+    console.info('[WaveLink Push Load]', {
+      recipientUid: uid,
+      source: adminDb ? 'adminSdk' : bearerToken ? 'firestoreRest' : 'memoryOnly',
+      dbSubsCount: dbSubs.length,
+      memSubsCount: memSubs.length,
+      mergedCount: merged.length,
+    });
     return { subscriptions: merged, settings };
   };
 
@@ -8221,8 +8228,17 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     skippedReason?: string;
     errors?: string[];
   }> {
-    if (!params.recipientUid || !vapidPublicKey || !vapidPrivateKey) {
+    const activeVapidPublicKey = process.env.VAPID_PUBLIC_KEY || vapidPublicKey;
+    const activeVapidPrivateKey = process.env.VAPID_PRIVATE_KEY || vapidPrivateKey;
+    const activeVapidSubject = process.env.VAPID_SUBJECT || vapidSubject;
+    if (!params.recipientUid || !activeVapidPublicKey || !activeVapidPrivateKey) {
       return { sentCount: 0, attemptedCount: 0, skippedReason: 'vapid_not_configured' };
+    }
+    try {
+      webpush.setVapidDetails(activeVapidSubject, activeVapidPublicKey, activeVapidPrivateKey);
+    } catch (vapidErr: any) {
+      console.error('[WaveLink VAPID Configuration Error]:', vapidErr?.message || vapidErr);
+      return { sentCount: 0, attemptedCount: 0, skippedReason: 'vapid_invalid' };
     }
 
     const { subscriptions, settings } = await loadUserPushState(
@@ -8300,14 +8316,27 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     });
 
     const pushOptions: webpush.RequestOptions = {
-      TTL: isIncomingCall ? 60 : 86400,
-      urgency: isIncomingCall ? 'high' : 'normal',
-      ...(params.tag ? { topic: buildSafeWebPushTopic(params.type.slice(0, 6), params.tag) } : {}),
+      TTL: 86400,
+      urgency: 'high',
+      headers: {
+        Urgency: 'high',
+      },
     };
 
     const deadEndpoints: string[] = [];
     const errors: string[] = [];
     let sentCount = 0;
+
+    console.info('[WaveLink Push Dispatch] Calling webpush.sendNotification:', {
+      recipientUid: params.recipientUid,
+      type: params.type,
+      subscriptionCount: subscriptions.length,
+      TTL: pushOptions.TTL,
+      headers: pushOptions.headers,
+      title: formatted.title,
+      body: formatted.body,
+      url: launchUrl,
+    });
 
     await Promise.all(
       subscriptions.map(async (sub) => {
