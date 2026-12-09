@@ -42,15 +42,60 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-let vapidPublicKey =
-  process.env.VAPID_PUBLIC_KEY ||
+// Load .env / .env.production / .env.local files into process.env in production if present
+function loadEnvFilesIfNeeded() {
+  const envFiles = ['.env.production', '.env.local', '.env'];
+  for (const fileName of envFiles) {
+    try {
+      const fullPath = path.join(__dirname, fileName);
+      if (fs.existsSync(fullPath)) {
+        const content = fs.readFileSync(fullPath, 'utf-8');
+        for (const rawLine of content.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith('#')) continue;
+          const eqIdx = line.indexOf('=');
+          if (eqIdx <= 0) continue;
+          const key = line.slice(0, eqIdx).trim();
+          const val = line
+            .slice(eqIdx + 1)
+            .trim()
+            .replace(/^['"]|['"]$/g, '');
+          if (key && val && !process.env[key]) {
+            process.env[key] = val;
+          }
+        }
+      }
+    } catch {
+      // ignore env file read errors
+    }
+  }
+}
+loadEnvFilesIfNeeded();
+
+const DEFAULT_VAPID_PUBLIC_KEY =
   'BBN1_PmlbKtbKoCuaWQgiBn_zeGgzb416SxAK3cvqgHrE5JjnmB7mzVlCPvVJ3v9ddlgN6TcN_QOr1sTFm__WUw';
-let vapidPrivateKey =
-  process.env.VAPID_PRIVATE_KEY || 'XW-FvPtpCqTs_MpmxMFjdHHvUUW0-2nBwFIUZVNubwE';
-const vapidSubject = process.env.VAPID_SUBJECT || 'mailto:support@wavelink.app';
+const DEFAULT_VAPID_PRIVATE_KEY = 'XW-FvPtpCqTs_MpmxMFjdHHvUUW0-2nBwFIUZVNubwE';
+const DEFAULT_VAPID_SUBJECT = 'mailto:support@wavelink.app';
+
+function getVapidConfig() {
+  const publicKey = (
+    process.env.VAPID_PUBLIC_KEY ||
+    process.env.VITE_VAPID_PUBLIC_KEY ||
+    DEFAULT_VAPID_PUBLIC_KEY
+  ).trim();
+  const privateKey = (process.env.VAPID_PRIVATE_KEY || DEFAULT_VAPID_PRIVATE_KEY).trim();
+  const subject = (process.env.VAPID_SUBJECT || DEFAULT_VAPID_SUBJECT).trim();
+  return { publicKey, privateKey, subject };
+}
+
+let {
+  publicKey: vapidPublicKey,
+  privateKey: vapidPrivateKey,
+  subject: vapidSubject,
+} = getVapidConfig();
 
 if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !process.env.VAPID_SUBJECT) {
-  console.warn('[WaveLink VAPID Config Warning] Some VAPID env vars are not explicitly set; using local VAPID defaults:', {
+  console.warn('[WaveLink VAPID Config Warning] Some VAPID env vars are not explicitly set; using fallback VAPID defaults:', {
     hasEnvPublicKey: Boolean(process.env.VAPID_PUBLIC_KEY),
     hasEnvPrivateKey: Boolean(process.env.VAPID_PRIVATE_KEY),
     hasEnvSubject: Boolean(process.env.VAPID_SUBJECT),
@@ -126,36 +171,6 @@ function saveCloudflareMediaMeta(): void {
     // ignore metadata cache write error
   }
 }
-
-// Load .env / .env.production / .env.local files into process.env in production if present
-function loadEnvFilesIfNeeded() {
-  const envFiles = ['.env.production', '.env.local', '.env'];
-  for (const fileName of envFiles) {
-    try {
-      const fullPath = path.join(__dirname, fileName);
-      if (fs.existsSync(fullPath)) {
-        const content = fs.readFileSync(fullPath, 'utf-8');
-        for (const rawLine of content.split(/\r?\n/)) {
-          const line = rawLine.trim();
-          if (!line || line.startsWith('#')) continue;
-          const eqIdx = line.indexOf('=');
-          if (eqIdx <= 0) continue;
-          const key = line.slice(0, eqIdx).trim();
-          const val = line
-            .slice(eqIdx + 1)
-            .trim()
-            .replace(/^['"]|['"]$/g, '');
-          if (key && val && !process.env[key]) {
-            process.env[key] = val;
-          }
-        }
-      }
-    } catch {
-      // ignore env file read errors
-    }
-  }
-}
-loadEnvFilesIfNeeded();
 
 // Read Gemini API Key strictly on the server (never reads VITE_ client-prefixed variables)
 function getServerGeminiKey(): string {
@@ -2502,13 +2517,32 @@ async function startServer() {
           });
         }
       }
-    } else if (enforceStrictAppCheck && req.path !== '/health') {
+    } else if (
+      enforceStrictAppCheck &&
+      req.path !== '/health' &&
+      req.path !== '/push/vapid-public-key' &&
+      req.path !== '/vapid-public-key'
+    ) {
       return res.status(401).json({
         success: false,
         error: 'App verification token is required.',
       });
     }
     next();
+  });
+
+  /**
+   * GET /api/push/vapid-public-key (and /api/vapid-public-key)
+   * Registered before all other routes and SPA/Vite fallbacks so it always returns JSON, never HTML.
+   */
+  app.get(['/api/push/vapid-public-key', '/api/vapid-public-key'], (_req, res) => {
+    const { publicKey } = getVapidConfig();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      ok: true,
+      publicKey,
+    });
   });
 
   // ============================================================================
@@ -7935,7 +7969,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     if (
       !endpoint.startsWith('https://') ||
       endpoint.length < 16 ||
-      endpoint.length > 1024 ||
+      endpoint.length > 2048 ||
       p256dh.length < 16 ||
       p256dh.length > 512 ||
       authKey.length < 8 ||
@@ -8144,11 +8178,18 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     return { subscriptions: merged, settings };
   };
 
+  interface PushPersistenceResult {
+    persistedToDb: boolean;
+    statusCode?: number;
+    error?: string;
+    via?: 'adminSdk' | 'firestoreRest' | 'none';
+  }
+
   const saveUserPushSubscriptions = async (
     uid: string,
     subscriptions: StoredPushSubscription[],
     bearerToken?: string
-  ): Promise<boolean> => {
+  ): Promise<PushPersistenceResult> => {
     const cleaned = subscriptions
       .map((item) => normalizePushSubscription(item))
       .filter((x): x is StoredPushSubscription => Boolean(x))
@@ -8156,6 +8197,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
     userPushSubscriptionsStore.set(uid, cleaned);
     const nowIso = new Date().toISOString();
+    let adminErrMsg = '';
 
     const adminDb = getServerFirestore();
     if (adminDb) {
@@ -8164,9 +8206,10 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           .collection('users')
           .doc(uid)
           .set({ pushSubscriptions: cleaned, updatedAt: nowIso }, { merge: true });
-        return true;
-      } catch (err) {
-        console.warn('[WaveLink Push] Admin SDK save failed, trying REST fallback:', err);
+        return { persistedToDb: true, via: 'adminSdk' };
+      } catch (err: any) {
+        adminErrMsg = err?.message || String(err) || 'Admin SDK write failed';
+        console.warn('[WaveLink Push] Admin SDK save failed, trying REST fallback:', adminErrMsg);
       }
     }
 
@@ -8190,30 +8233,64 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
               }),
             }
           );
-          if (resp.ok) return true;
+          if (resp.ok) {
+            return { persistedToDb: true, via: 'firestoreRest' };
+          }
           const errTxt = await resp.text().catch(() => '');
-          console.warn(`[WaveLink Push] Firestore REST save returned ${resp.status}:`, errTxt);
-        } catch (err) {
-          console.warn('[WaveLink Push] Firestore REST save failed:', err);
+          let parsedErrMsg = errTxt;
+          try {
+            const parsedJson = JSON.parse(errTxt);
+            parsedErrMsg = parsedJson?.error?.message || parsedJson?.message || errTxt;
+          } catch {
+            // keep raw error text
+          }
+          const cleanErr = (parsedErrMsg || `Firestore REST returned HTTP ${resp.status}`).slice(0, 400);
+          console.error(`[WaveLink Push] Firestore REST save returned ${resp.status}:`, cleanErr);
+          return {
+            persistedToDb: false,
+            statusCode: resp.status,
+            error: cleanErr,
+            via: 'firestoreRest',
+          };
+        } catch (err: any) {
+          const msg = err?.message || String(err) || 'Firestore REST network failure';
+          console.error('[WaveLink Push] Firestore REST save failed:', msg);
+          return {
+            persistedToDb: false,
+            statusCode: 502,
+            error: msg,
+            via: 'firestoreRest',
+          };
         }
       }
     }
 
-    return false;
+    const fallbackMsg =
+      adminErrMsg || 'No Firestore Admin credentials or user bearer token available to persist pushSubscriptions.';
+    console.error('[WaveLink Push] Persistence failed:', fallbackMsg);
+    return {
+      persistedToDb: false,
+      statusCode: adminErrMsg ? 403 : 500,
+      error: fallbackMsg,
+      via: 'none',
+    };
   };
 
   const upsertUserPushSubscription = async (
     uid: string,
     sub: StoredPushSubscription,
     bearerToken?: string
-  ): Promise<{ subscriptions: StoredPushSubscription[]; persistedToDb: boolean }> => {
+  ): Promise<{
+    subscriptions: StoredPushSubscription[];
+    persistence: PushPersistenceResult;
+  }> => {
     deadPushEndpoints.delete(sub.endpoint);
     const { subscriptions } = await loadUserPushState(uid, bearerToken);
     // Deduplicate strictly by endpoint so distinct devices/browsers never overwrite each other
     const filtered = subscriptions.filter((existing) => existing.endpoint !== sub.endpoint);
     const nextList = [...filtered, sub].slice(-10);
-    const persistedToDb = await saveUserPushSubscriptions(uid, nextList, bearerToken);
-    return { subscriptions: nextList, persistedToDb };
+    const persistence = await saveUserPushSubscriptions(uid, nextList, bearerToken);
+    return { subscriptions: nextList, persistence };
   };
 
   const removeUserPushSubscription = async (
@@ -8221,7 +8298,10 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     endpoint?: string,
     deviceId?: string,
     bearerToken?: string
-  ): Promise<{ subscriptions: StoredPushSubscription[]; persistedToDb: boolean }> => {
+  ): Promise<{
+    subscriptions: StoredPushSubscription[];
+    persistence: PushPersistenceResult;
+  }> => {
     const { subscriptions } = await loadUserPushState(uid, bearerToken);
     const nextList = subscriptions.filter((existing) => {
       if (endpoint && existing.endpoint === endpoint) return false;
@@ -8229,8 +8309,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       return true;
     });
     if (endpoint) deadPushEndpoints.add(endpoint);
-    const persistedToDb = await saveUserPushSubscriptions(uid, nextList, bearerToken);
-    return { subscriptions: nextList, persistedToDb };
+    const persistence = await saveUserPushSubscriptions(uid, nextList, bearerToken);
+    return { subscriptions: nextList, persistence };
   };
 
   async function dispatchWebPushToUser(params: {
@@ -8552,25 +8632,14 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
   // Fast public health check for Render keep-alive pings and Notification Doctor
   app.get(['/health', '/api/health'], (_req, res) => {
+    const cfg = getVapidConfig();
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       status: 'ok',
       ok: true,
       service: 'wavelink-notify',
-      vapidConfigured: Boolean(vapidPublicKey && vapidPrivateKey),
+      vapidConfigured: Boolean(cfg.publicKey && cfg.privateKey),
       timestamp: new Date().toISOString(),
-    });
-  });
-
-  /**
-   * GET /api/push/vapid-public-key
-   * Returns VAPID public key for native browser push subscription
-   */
-  app.get('/api/push/vapid-public-key', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    return res.json({
-      ok: true,
-      publicKey: vapidPublicKey,
     });
   });
 
@@ -8597,24 +8666,44 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         });
       }
 
-      const { subscriptions, persistedToDb } = await upsertUserPushSubscription(
+      const { subscriptions, persistence } = await upsertUserPushSubscription(
         authUser.uid,
         normalized,
         authUser.rawIdToken
       );
 
+      if (!persistence.persistedToDb) {
+        const status =
+          persistence.statusCode && persistence.statusCode >= 400 ? persistence.statusCode : 500;
+        console.error('[WaveLink Push Subscribe] Failed to persist subscription:', {
+          uid: authUser.uid,
+          statusCode: status,
+          via: persistence.via,
+          error: persistence.error,
+          endpoint: normalized.endpoint,
+        });
+        return res.status(status).json({
+          ok: false,
+          success: false,
+          persistedToDb: false,
+          error: persistence.error || 'Failed to save push subscription to Firestore.',
+        });
+      }
+
       console.info('[WaveLink Push Subscribe] Saved subscription:', {
         uid: authUser.uid,
         deviceCount: subscriptions.length,
-        persistedToDb,
+        persistedToDb: true,
+        via: persistence.via,
         endpoint: normalized.endpoint,
       });
 
-      return res.json({
+      return res.status(200).json({
         ok: true,
         success: true,
         deviceCount: subscriptions.length,
-        persistedToDb,
+        persistedToDb: true,
+        via: persistence.via,
         endpoint: normalized.endpoint,
       });
     } catch (err: any) {
@@ -8638,17 +8727,27 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         req.body?.deviceId || String(req.headers['x-wavelink-device-id'] || ''),
         128
       );
-      const { subscriptions, persistedToDb } = await removeUserPushSubscription(
+      const { subscriptions, persistence } = await removeUserPushSubscription(
         authUser.uid,
         endpoint || undefined,
         deviceId || undefined,
         authUser.rawIdToken
       );
-      return res.json({
+      if (!persistence.persistedToDb) {
+        const status =
+          persistence.statusCode && persistence.statusCode >= 400 ? persistence.statusCode : 500;
+        return res.status(status).json({
+          ok: false,
+          success: false,
+          persistedToDb: false,
+          error: persistence.error || 'Failed to remove push subscription from Firestore.',
+        });
+      }
+      return res.status(200).json({
         ok: true,
         success: true,
         deviceCount: subscriptions.length,
-        persistedToDb,
+        persistedToDb: true,
       });
     } catch (err: any) {
       console.error('[WaveLink Push Unsubscribe Error]:', err);

@@ -785,7 +785,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       const perm = notifSupported ? Notification.permission : 'unsupported';
       const [userSnap, vapidResp] = await Promise.all([
         getDoc(doc(db, 'users', activeUid)),
-        apiFetch('/api/push/vapid-public-key').then((r) => r.json()).catch(() => null),
+        apiFetch('/api/push/vapid-public-key')
+          .then(async (r) => {
+            const txt = await r.text();
+            if (!r.ok || txt.trim().startsWith('<')) return null;
+            return JSON.parse(txt);
+          })
+          .catch(() => null),
       ]);
       const subs =
         userSnap.exists() && Array.isArray(userSnap.data()?.pushSubscriptions)

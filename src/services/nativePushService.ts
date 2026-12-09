@@ -136,20 +136,51 @@ async function getAuthToken(): Promise<string | null> {
 }
 
 export const DEFAULT_VAPID_PUBLIC_KEY =
+  (typeof import.meta !== 'undefined' &&
+    (import.meta as any).env?.VITE_VAPID_PUBLIC_KEY &&
+    String((import.meta as any).env.VITE_VAPID_PUBLIC_KEY).trim()) ||
   'BBN1_PmlbKtbKoCuaWQgiBn_zeGgzb416SxAK3cvqgHrE5JjnmB7mzVlCPvVJ3v9ddlgN6TcN_QOr1sTFm__WUw';
 
-export async function fetchVapidPublicKey(): Promise<string | null> {
+async function safeParseJsonResponse(res: Response): Promise<{ data: any; isHtml: boolean }> {
+  const text = await res.text().catch(() => '');
+  const trimmed = text.trim();
+  if (!trimmed) return { data: null, isHtml: false };
+  const looksHtml =
+    trimmed.startsWith('<') ||
+    trimmed.toLowerCase().startsWith('<!doctype') ||
+    (res.headers.get('content-type') || '').toLowerCase().includes('text/html');
+  if (looksHtml) {
+    return { data: null, isHtml: true };
+  }
   try {
-    const res = await fetch('/api/push/vapid-public-key');
-    const data = await res.json();
-    if (data && data.ok && typeof data.publicKey === 'string' && data.publicKey.trim()) {
+    return { data: JSON.parse(trimmed), isHtml: false };
+  } catch {
+    return { data: null, isHtml: false };
+  }
+}
+
+export async function fetchVapidPublicKey(): Promise<string | null> {
+  const envFallback =
+    typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_VAPID_PUBLIC_KEY
+      ? String((import.meta as any).env.VITE_VAPID_PUBLIC_KEY).trim()
+      : '';
+  try {
+    const res = await fetch('/api/push/vapid-public-key', {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store'
+    });
+    const { data, isHtml } = await safeParseJsonResponse(res);
+    if (res.ok && !isHtml && data && data.ok && typeof data.publicKey === 'string' && data.publicKey.trim()) {
       cachedServerVapidOk = true;
       return data.publicKey.trim();
     }
+    if (isHtml) {
+      console.warn('[WaveLink Push] /api/push/vapid-public-key returned HTML instead of JSON; using configured fallback key.');
+    }
   } catch (err) {
-    console.error('[WaveLink Push] Failed to fetch VAPID public key:', err);
+    console.warn('[WaveLink Push] VAPID public key fetch failed; using fallback key:', err);
   }
-  return DEFAULT_VAPID_PUBLIC_KEY;
+  return envFallback || DEFAULT_VAPID_PUBLIC_KEY;
 }
 
 async function waitForActiveWorker(reg: ServiceWorkerRegistration): Promise<ServiceWorkerRegistration> {
@@ -342,11 +373,14 @@ async function persistSubscriptionOnBackend(
     })
   });
 
-  const data = await res.json().catch(() => ({}));
+  const { data: parsedData, isHtml } = await safeParseJsonResponse(res);
+  const data = parsedData || {};
   let confirmedDeviceCount: number = Number(data?.deviceCount || 0);
 
-  if (!res.ok || !data?.ok || !data.persistedToDb) {
-    const backendError = data?.error || `Backend /api/push/subscribe returned HTTP ${res.status}.`;
+  if (!res.ok || isHtml || !data?.ok || !data.persistedToDb) {
+    const backendError = isHtml
+      ? `Backend /api/push/subscribe returned HTML (HTTP ${res.status}).`
+      : data?.error || `Backend /api/push/subscribe returned HTTP ${res.status}.`;
     const savedDirect = await savePushSubscriptionToUserFirestore(uid, entry);
     if (!savedDirect.ok) {
       return {
@@ -581,19 +615,23 @@ export function subscribeToOneSignalStateChanges(
 export async function checkNotifyServerHealth(): Promise<NotifyServerHealthResult> {
   const t0 = performance.now();
   try {
-    const res = await fetch('/api/push/vapid-public-key');
-    const data = await res.json();
+    const res = await fetch('/api/push/vapid-public-key', {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store'
+    });
+    const { data, isHtml } = await safeParseJsonResponse(res);
     const latency = Math.round(performance.now() - t0);
-    const ok = Boolean(res.ok && data?.ok && data?.publicKey);
+    const ok = Boolean(res.ok && !isHtml && data?.ok && data?.publicKey);
     cachedServerVapidOk = ok;
     return {
       ok,
-      reachable: res.ok,
+      reachable: res.ok && !isHtml,
       onesignalConfigured: ok,
       appIdConfigured: ok,
       missingEnvVars: ok ? [] : ['VAPID_PUBLIC_KEY'],
       httpStatus: res.status,
-      latencyMs: latency
+      latencyMs: latency,
+      ...(isHtml ? { error: 'VAPID endpoint returned HTML instead of JSON.' } : {})
     };
   } catch (err: any) {
     cachedServerVapidOk = false;
