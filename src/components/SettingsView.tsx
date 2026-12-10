@@ -1,6 +1,6 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth, DAILY_REWARD_SCHEDULE, getLocalDateKey, isReauthRequiredError } from '../context/AuthContext';
-import { useTheme } from '../context/ThemeContext';
+import { useTheme, APPEARANCE_THEMES } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useSimpleMode } from '../context/SimpleModeContext';
 import { useDataSaver } from '../services/dataSaverService';
@@ -402,7 +402,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     signOut,
     reauthenticateSession
   } = useAuth();
-  const { appearanceTheme } = useTheme();
+  const { appearanceTheme, activeTheme, isDarkTheme, saveAppearanceTheme } = useTheme();
   const { language, setLanguage, t } = useLanguage();
   const { isSimpleMode, toggleSimpleMode } = useSimpleMode();
   const { enabled: isDataSaverOn, setEnabled: setDataSaverOn, formattedSaved } = useDataSaver();
@@ -2086,7 +2086,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <option value="media_sparks">Sparks &amp; Media</option>
                   <option value="video_calls">Video &amp; Voice Calls</option>
                   <option value="performance">Speed &amp; Performance</option>
-                  <option value="monetization">Pro &amp; Creator Tipping</option>
+                  <option value="monetization">Creator Support &amp; Tipping</option>
                   <option value="other">General Idea</option>
                 </select>
               </div>
@@ -3145,6 +3145,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {activeSettingsSub === 'appearance' && (
         <div className="space-y-6">
+          {/* App Theme Switcher: Light (Ocean Waves) & Dark (Midnight Wave) */}
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs space-y-4">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <h3 className="font-extrabold text-[var(--text-primary)] text-base">
+                  {language === 'sw' ? 'Mandhari ya App (Mwanga / Giza)' : 'App Theme (Light & Dark Mode)'}
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {language === 'sw'
+                    ? 'Chagua kati ya mandhari angavu au mandhari ya giza kwenye kifaa chako'
+                    : 'Switch cleanly between Light Mode and Dark Mode across feed, chats, and modals'}
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-full bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-hairline)] text-xs font-extrabold">
+                {isDarkTheme ? (language === 'sw' ? '🌙 Giza (Dark)' : '🌙 Dark Mode') : (language === 'sw' ? '☀️ Mwanga (Light)' : '☀️ Light Mode')}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {APPEARANCE_THEMES.map((themeItem) => {
+                const isSelected = activeTheme === themeItem.id;
+                return (
+                  <button
+                    key={themeItem.id}
+                    type="button"
+                    onClick={() => {
+                      void saveAppearanceTheme(themeItem.id);
+                    }}
+                    className={`p-4 rounded-2xl border text-left transition flex items-start gap-3 cursor-pointer ${
+                      isSelected
+                        ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/10 ring-2 ring-[var(--accent-primary)]/25'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)]/50'
+                    }`}
+                  >
+                    <div
+                      className="w-12 h-12 rounded-xl border border-white/20 shadow-xs flex items-center justify-center text-xl shrink-0"
+                      style={{ background: themeItem.previewGradient }}
+                    >
+                      {themeItem.emoji}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold text-[var(--text-primary)]">
+                          {language === 'sw' ? themeItem.nameSw : themeItem.name}
+                        </span>
+                        {isSelected && (
+                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[var(--accent-primary)] text-white">
+                            {language === 'sw' ? 'Inatumika' : 'Active'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[var(--text-secondary)] mt-1 leading-snug">
+                        {language === 'sw' ? themeItem.descriptionSw : themeItem.description}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Pan-African Languages, Country & Region Picker, Local Money, and Kanga/Kitenge Culture Card */}
           <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs space-y-5">
             <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -3300,8 +3361,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </span>
                 <span className="text-[11px] text-[var(--text-secondary)] block">
                   {language === 'sw'
-                    ? `WaveLink Pro: ${formatLocalPrice(18000, activeCurrency)}/mwezi • Malipo kupitia M-Pesa, Mixx by Yas na Airtel Money`
-                    : `WaveLink Pro: ${formatLocalPrice(18000, activeCurrency)}/mo • Explained for M-Pesa, Mixx by Yas & Airtel Money`}
+                    ? `Sarafu: ${activeCurrency} • Inapatikana kwa M-Pesa, Mixx by Yas na Airtel Money`
+                    : `Currency: ${activeCurrency} • Supports M-Pesa, Mixx by Yas & Airtel Money`}
                 </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">

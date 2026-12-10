@@ -1181,11 +1181,7 @@ export async function uploadSparkVideoToStorage(params: {
   if (params.metadata && params.metadata.durationSeconds > 0) {
     rawMeta = params.metadata;
     if (rawMeta.durationSeconds > maxSec + 0.5) {
-      throw new Error(
-        !isProUser
-          ? 'Free Sparks can be up to 60 seconds. Go Pro for 90.'
-          : 'Pro Sparks can be up to 90 seconds.'
-      );
+      throw new Error(`Spark videos can be up to ${maxSec} seconds.`);
     }
   } else {
     const validation = await validateSparkMediaBeforeUpload(file, isProUser);

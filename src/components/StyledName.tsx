@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldCheck, Star, Bot, Trophy } from 'lucide-react';
+import { ShieldCheck, Bot, Trophy } from 'lucide-react';
 import { getCachedUserProfile, resolveCanonicalAdminRole } from '../firebase';
 import { isSupportBotUser } from '../utils/security';
 import { resolveUnifiedBadge } from '../services/challengesService';
@@ -78,7 +78,6 @@ export const StyledName: React.FC<StyledNameProps> = ({
   const canonicalRole = resolveCanonicalAdminRole(resolvedRole, resolvedIsSubAdmin);
   const isSuperAdmin = !resolvedIsBot && canonicalRole === 'admin';
   const isModerator = !resolvedIsBot && canonicalRole === 'sub_admin';
-  const hasPro = !resolvedIsBot && Boolean(isPro ?? merged?.isPro ?? hasBlueStar ?? merged?.hasBlueStar);
   const resolvedWinnerUntil = weeklyWinnerUntil ?? merged?.weeklyWinnerUntil;
   const showWinner =
     !resolvedIsBot &&
@@ -94,7 +93,7 @@ export const StyledName: React.FC<StyledNameProps> = ({
   const highlightedBadge = effectiveBadgeId ? resolveUnifiedBadge(effectiveBadgeId) : null;
 
   const accentKey = proAccentColor ?? merged?.proAccentColor;
-  const accentClass = hasPro && accentKey && PRO_ACCENT_TEXT[accentKey] ? PRO_ACCENT_TEXT[accentKey] : '';
+  const accentClass = !resolvedIsBot && accentKey && PRO_ACCENT_TEXT[accentKey] ? PRO_ACCENT_TEXT[accentKey] : '';
 
   const textSize =
     size === 'xs'
@@ -133,7 +132,7 @@ export const StyledName: React.FC<StyledNameProps> = ({
       {resolvedIsBot ? (
         <span
           title="Automated WaveLink Assistant"
-          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide rounded-full bg-teal-50 text-teal-700 border border-teal-300 shrink-0"
+          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30 shrink-0"
         >
           <Bot size={10} />
           <span>Bot</span>
@@ -141,18 +140,10 @@ export const StyledName: React.FC<StyledNameProps> = ({
       ) : (isSuperAdmin || isModerator) && showAdminTag ? (
         <span
           title="WaveLink Admin"
-          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-blue-50 text-blue-700 border border-blue-200 shrink-0"
+          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 shrink-0"
         >
           <ShieldCheck size={10} />
           <span>Admin</span>
-        </span>
-      ) : hasPro ? (
-        <span
-          title="WaveLink Pro"
-          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-teal-50 text-teal-700 border border-teal-200 shrink-0"
-        >
-          <Star size={10} className="fill-current" />
-          <span>Pro</span>
         </span>
       ) : null}
 

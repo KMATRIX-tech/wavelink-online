@@ -518,30 +518,7 @@ export async function claimUsernameInTransaction(params: {
         }
       }
 
-      // 3. Enforce 30-day cooldown when changing an existing REAL username (placeholders are replaced for free!)
-      if (
-        enforceCooldown &&
-        !isInitialSignup &&
-        existingUserData &&
-        !wasPlaceholder &&
-        existingLower &&
-        existingLower !== cleanLower
-      ) {
-        const lastChangedRaw = existingUserData.lastUsernameChangedAt;
-        if (typeof lastChangedRaw === 'string' && lastChangedRaw) {
-          const lastChangedMs = Date.parse(lastChangedRaw);
-          if (!Number.isNaN(lastChangedMs)) {
-            const elapsedMs = Date.now() - lastChangedMs;
-            if (elapsedMs < USERNAME_COOLDOWN_MS) {
-              const daysLeft = Math.max(
-                1,
-                Math.ceil((USERNAME_COOLDOWN_MS - elapsedMs) / (24 * 60 * 60 * 1000))
-              );
-              throw new Error(`COOLDOWN_ACTIVE:${daysLeft}`);
-            }
-          }
-        }
-      }
+      // 3. Username changes are unlocked for all authenticated users (uniqueness still enforced via /usernames/{lower})
 
       // 4. Read old reservation doc if user is changing from a different username
       let oldReservationRef = null;

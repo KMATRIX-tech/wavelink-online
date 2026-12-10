@@ -351,7 +351,8 @@ service cloud.firestore {
 
     // Validate full User Profile payload lengths & types on create
     function isValidUserProfilePayload(data) {
-      return isValidOptionalString(data, 'displayName', 80) &&
+      return isValidOptionalString(data, 'id', 160) &&
+        isValidOptionalString(data, 'displayName', 80) &&
         isValidOptionalString(data, 'username', 50) &&
         isValidOptionalString(data, 'usernameLower', 50) &&
         (!('usernameIsPlaceholder' in data) || data.usernameIsPlaceholder == null || data.usernameIsPlaceholder is bool) &&
@@ -360,7 +361,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'bio', 500) &&
         isValidOptionalString(data, 'email', 160) &&
         isValidOptionalString(data, 'photoURL', 150000) &&
-        isValidOptionalString(data, 'avatar', 1024) &&
+        isValidOptionalString(data, 'avatar', 150000) &&
         isValidOptionalString(data, 'coverImageUrl', 4096) &&
         isValidOptionalString(data, 'coverPresetId', 80) &&
         isValidOptionalString(data, 'coverType', 32) &&
@@ -400,6 +401,10 @@ service cloud.firestore {
         (!('interestsCompleted' in data) || data.interestsCompleted == null || data.interestsCompleted is bool) &&
         (!('hideAiGenerated' in data) || data.hideAiGenerated == null || data.hideAiGenerated is bool) &&
         (!('sensitiveContentFilter' in data) || data.sensitiveContentFilter == null || data.sensitiveContentFilter is bool) &&
+        (!('isOnline' in data) || data.isOnline == null || data.isOnline is bool) &&
+        (!('dataSaverEnabled' in data) || data.dataSaverEnabled == null || data.dataSaverEnabled is bool) &&
+        (!('kangaBackgroundEnabled' in data) || data.kangaBackgroundEnabled == null || data.kangaBackgroundEnabled is bool) &&
+        (!('storyHighlights' in data) || data.storyHighlights == null || (data.storyHighlights is list && data.storyHighlights.size() <= 20)) &&
         (!('isUnder18' in data) || data.isUnder18 == null || data.isUnder18 is bool) &&
         (!('birthYear' in data) || data.birthYear == null || (data.birthYear is number && data.birthYear >= 1900 && data.birthYear <= 2100)) &&
         (!('birthMonth' in data) || data.birthMonth == null || (data.birthMonth is number && data.birthMonth >= 1 && data.birthMonth <= 12)) &&
@@ -420,7 +425,8 @@ service cloud.firestore {
     // Validate only the fields actually modified in a User Profile update so untouched legacy fields
     // on existing documents do not block valid self-profile updates.
     function isValidUserProfileUpdatePayload(data, changed) {
-      return (!changed.hasAny(['displayName']) || isValidOptionalString(data, 'displayName', 80)) &&
+      return (!changed.hasAny(['id']) || isValidOptionalString(data, 'id', 160)) &&
+        (!changed.hasAny(['displayName']) || isValidOptionalString(data, 'displayName', 80)) &&
         (!changed.hasAny(['username']) || isValidOptionalString(data, 'username', 50)) &&
         (!changed.hasAny(['usernameLower']) || isValidOptionalString(data, 'usernameLower', 50)) &&
         (!changed.hasAny(['usernameIsPlaceholder']) || !('usernameIsPlaceholder' in data) || data.usernameIsPlaceholder == null || data.usernameIsPlaceholder is bool) &&
@@ -429,7 +435,7 @@ service cloud.firestore {
         (!changed.hasAny(['bio']) || isValidOptionalString(data, 'bio', 500)) &&
         (!changed.hasAny(['email']) || isValidOptionalString(data, 'email', 160)) &&
         (!changed.hasAny(['photoURL']) || isValidOptionalString(data, 'photoURL', 150000)) &&
-        (!changed.hasAny(['avatar']) || isValidOptionalString(data, 'avatar', 1024)) &&
+        (!changed.hasAny(['avatar']) || isValidOptionalString(data, 'avatar', 150000)) &&
         (!changed.hasAny(['coverImageUrl']) || (
           isValidOptionalString(data, 'coverImageUrl', 4096) &&
           (!('coverImageUrl' in data) || !(data.coverImageUrl is string) || !data.coverImageUrl.matches('^data:.*'))
@@ -455,6 +461,7 @@ service cloud.firestore {
         (!changed.hasAny(['pushSubscriptions']) || !('pushSubscriptions' in data) || isValidPushSubscriptionsArray(data.pushSubscriptions)) &&
         (!changed.hasAny(['subscriptions']) || !('subscriptions' in data) || isValidPushSubscriptionsArray(data.subscriptions)) &&
         (!changed.hasAny(['updatedAt']) || isValidOptionalString(data, 'updatedAt', 64)) &&
+        (!changed.hasAny(['createdAt']) || isValidOptionalString(data, 'createdAt', 64)) &&
         (!changed.hasAny(['mutedChannelIds']) || isValidStringList(data, 'mutedChannelIds', 200)) &&
         (!changed.hasAny(['followingIds']) || isValidStringList(data, 'followingIds', 500)) &&
         (!changed.hasAny(['contactIds']) || isValidStringList(data, 'contactIds', 500)) &&
@@ -473,6 +480,10 @@ service cloud.firestore {
         (!changed.hasAny(['interestsCompleted']) || !('interestsCompleted' in data) || data.interestsCompleted == null || data.interestsCompleted is bool) &&
         (!changed.hasAny(['hideAiGenerated']) || !('hideAiGenerated' in data) || data.hideAiGenerated == null || data.hideAiGenerated is bool) &&
         (!changed.hasAny(['sensitiveContentFilter']) || !('sensitiveContentFilter' in data) || data.sensitiveContentFilter == null || data.sensitiveContentFilter is bool) &&
+        (!changed.hasAny(['isOnline']) || !('isOnline' in data) || data.isOnline == null || data.isOnline is bool) &&
+        (!changed.hasAny(['dataSaverEnabled']) || !('dataSaverEnabled' in data) || data.dataSaverEnabled == null || data.dataSaverEnabled is bool) &&
+        (!changed.hasAny(['kangaBackgroundEnabled']) || !('kangaBackgroundEnabled' in data) || data.kangaBackgroundEnabled == null || data.kangaBackgroundEnabled is bool) &&
+        (!changed.hasAny(['storyHighlights']) || !('storyHighlights' in data) || data.storyHighlights == null || (data.storyHighlights is list && data.storyHighlights.size() <= 20)) &&
         (!changed.hasAny(['isUnder18']) || !('isUnder18' in data) || data.isUnder18 == null || data.isUnder18 is bool) &&
         (!changed.hasAny(['guidelinesAcceptedAt']) || isValidOptionalString(data, 'guidelinesAcceptedAt', 64)) &&
         (!changed.hasAny(['guidelinesVersion']) || isValidOptionalString(data, 'guidelinesVersion', 32)) &&
@@ -511,6 +522,7 @@ service cloud.firestore {
       return isOwner(userId) &&
         isValidUserProfilePayload(data) &&
         (!('uid' in data) || data.uid == userId) &&
+        (!('id' in data) || data.id == userId) &&
         (!('role' in data) || data.role == 'user') &&
         (!('admin' in data) || data.admin == false) &&
         (!('isOwner' in data) || data.isOwner == false) &&
@@ -544,8 +556,6 @@ service cloud.firestore {
         (!('followersCount' in data) || data.followersCount == 0) &&
         (!('followingCount' in data) || data.followingCount == 0) &&
         (!('followerIds' in data) || (data.followerIds is list && data.followerIds.size() == 0)) &&
-        (!('customBackground' in data) || data.customBackground == null || isUserProOrAdmin()) &&
-        (!('customBackgroundHistory' in data) || data.customBackgroundHistory.size() == 0 || isUserProOrAdmin()) &&
         (!('emailVerified' in data) || data.emailVerified == isEmailVerified()) &&
         (!('phoneVerified' in data) || data.phoneVerified == false) &&
         (!('isContactVerified' in data) || data.isContactVerified == isEmailVerified()) &&
@@ -559,7 +569,7 @@ service cloud.firestore {
         (!('challengeStats' in data)) &&
         (!('recentChallenges' in data)) &&
         (
-          data.get('usernameIsPlaceholder', false) == true ||
+          safeBool(data, 'usernameIsPlaceholder', false) == true ||
           !('usernameLower' in data) ||
           data.usernameLower == null ||
           data.usernameLower == '' ||
@@ -573,70 +583,71 @@ service cloud.firestore {
         );
     }
 
-    // Users can update ONLY their own safe profile fields (photo, cover, bio, displayName, username, theme, language, settings),
-    // and NEVER role, admin, sub-admin, Pro, verified badges, follower counts, ban state, or arbitrary points.
+    // Users can update their own profile fields (photo, avatar, cover, bio, displayName, username, theme, language, settings),
+    // while keeping role, admin, sub-admin, verified admin flags, follower counts, ban state, and arbitrary points server-protected.
     function isSafeUserProfileUpdate(userId) {
       let incoming = request.resource.data;
       let existing = resource.data;
       let changed = incoming.diff(existing).affectedKeys();
-      let isProSelf = isAdmin() ||
-        existing.get('isPro', false) == true ||
-        existing.get('hasBlueStar', false) == true ||
-        existing.get('isVerifiedByAdmin', false) == true;
+      let existingUsername = safeString(existing, 'username', '');
+      let existingUsernameLower = safeString(existing, 'usernameLower', '');
+      let incomingUsername = safeString(incoming, 'username', '');
       return isOwner(userId) &&
         isValidUserProfileUpdatePayload(incoming, changed) &&
         (!changed.hasAny(['uid']) || !('uid' in incoming) || incoming.uid == userId) &&
-        (
-          !changed.hasAny(['customBackground', 'customBackgroundHistory']) ||
-          isProSelf ||
-          (('customBackground' in incoming) && incoming.customBackground == null && !changed.hasAny(['customBackgroundHistory']))
-        ) &&
+        (!changed.hasAny(['id']) || !('id' in incoming) || incoming.id == userId) &&
         (
           !changed.hasAny(['proBadge']) ||
-          (
-            isProSelf &&
-            (!('proBadge' in incoming) || incoming.proBadge == null || incoming.proBadge != 'founder' || isSuperAdmin())
-          )
+          !('proBadge' in incoming) ||
+          incoming.proBadge == null ||
+          incoming.proBadge != 'founder' ||
+          isSuperAdmin()
         ) &&
         (
           !(
-            existing.get('isUnder18', false) == true ||
-            incoming.get('isUnder18', false) == true ||
-            safeMap(existing, 'privacySettings').get('isTeenAccount', false) == true ||
-            safeMap(incoming, 'privacySettings').get('isTeenAccount', false) == true
+            safeBool(existing, 'isUnder18', false) == true ||
+            safeBool(incoming, 'isUnder18', false) == true ||
+            safeBool(safeMap(existing, 'privacySettings'), 'isTeenAccount', false) == true ||
+            safeBool(safeMap(incoming, 'privacySettings'), 'isTeenAccount', false) == true
           ) ||
           (
-            incoming.get('sensitiveContentFilter', true) == true &&
-            safeMap(incoming, 'privacySettings').get('showPublicViewCounts', false) == false
+            safeBool(incoming, 'sensitiveContentFilter', true) == true &&
+            safeBool(safeMap(incoming, 'privacySettings'), 'showPublicViewCounts', false) == false
           )
         ) &&
-        (!existing.get('isUnder18', false) || incoming.get('isUnder18', true) == true) &&
+        (!safeBool(existing, 'isUnder18', false) || safeBool(incoming, 'isUnder18', true) == true) &&
         // Owner may only dismiss (clear to null) pendingWinnerCelebration, never forge one
         (!changed.hasAny(['pendingWinnerCelebration']) || (('pendingWinnerCelebration' in incoming) && incoming.pendingWinnerCelebration == null)) &&
         // Users cannot downgrade a real username back to usernameIsPlaceholder == true
         !(
-          existing.get('usernameIsPlaceholder', false) == false &&
-          existing.get('username', '') != '' &&
-          !existing.get('username', '').matches('^@?wave(r)?([_.-]?(temp[_.-]?)?[0-9a-f]+)?$') &&
-          incoming.get('usernameIsPlaceholder', false) == true
+          safeBool(existing, 'usernameIsPlaceholder', false) == false &&
+          existingUsername != '' &&
+          !existingUsername.matches('^@?wave(r)?([_.-]?(temp[_.-]?)?[0-9a-f]+)?$') &&
+          safeBool(incoming, 'usernameIsPlaceholder', false) == true
         ) &&
-        // Any real username change MUST happen in a transaction with /usernames/{usernameLower} pointing to userId
+        // Real username changes happen in a transaction with /usernames/{usernameLower} pointing to userId;
+        // unchanged or case-normalized self-sync writes are always permitted cleanly.
         (
           !changed.hasAny(['username', 'usernameLower']) ||
           (
             !changed.hasAny(['username']) &&
             ('usernameLower' in incoming) &&
             incoming.usernameLower is string &&
-            ('@' + incoming.usernameLower == existing.get('username', '').lower() || incoming.usernameLower == existing.get('username', '').lower())
+            ('@' + incoming.usernameLower == existingUsername.lower() || incoming.usernameLower == existingUsername.lower())
           ) ||
           (
-            incoming.get('usernameIsPlaceholder', false) == false &&
+            existingUsername != '' &&
+            incomingUsername.lower() == existingUsername.lower() &&
+            (!changed.hasAny(['usernameLower']) || safeString(incoming, 'usernameLower', '') == existingUsernameLower)
+          ) ||
+          (
+            safeBool(incoming, 'usernameIsPlaceholder', false) == false &&
             ('usernameLower' in incoming) &&
             incoming.usernameLower is string &&
             incoming.usernameLower.size() >= 3 &&
             incoming.usernameLower.size() <= 30 &&
             incoming.usernameLower.matches('^[a-z0-9._]{3,30}$') &&
-            incoming.get('username', '') == '@' + incoming.usernameLower &&
+            incomingUsername == '@' + incoming.usernameLower &&
             existsAfter(/databases/$(database)/documents/usernames/$(incoming.usernameLower)) &&
             getAfter(/databases/$(database)/documents/usernames/$(incoming.usernameLower)).data.uid == userId
           )
@@ -1814,7 +1825,7 @@ service cloud.firestore {
     function hasChannelChatHistory(channelData, otherUid) {
       return channelData != null && (
         otherUid in safeList(channelData, 'acceptedBy') ||
-        channelData.get('requestStatus', '') == 'accepted' ||
+        safeString(channelData, 'requestStatus', '') == 'accepted' ||
         safeString(channelData, 'lastMessageAt', '') != '' ||
         safeString(channelData, 'lastMessageText', '') != ''
       );
@@ -1838,7 +1849,7 @@ service cloud.firestore {
 
     // Server-side DM privacy & mutual-block validator (optimized with let-cached reads):
     //  1. Mutual block check (rejects if either user blocked the other, unless sender is admin).
-    //  2. Allows if recipient accepts 'everyone', OR users already have an existing conversation,
+    //  2. Allows messaging admins, or if recipient accepts 'everyone', OR users already have an existing conversation,
     //     OR recipient accepts 'followers' and EITHER user follows/contacts the other (bidirectional).
     //  3. Uses inline channel data (resource.data) on channel updates to avoid redundant get() calls.
     function canNonClaimUserMessageRecipient(otherUid, channelId, hasInlineChannel, inlineChannelData) {
@@ -1849,11 +1860,12 @@ service cloud.firestore {
       let blocked = (myData != null && otherUid in safeList(myData, 'blockedUserIds')) ||
         (otherData != null && request.auth.uid in safeList(otherData, 'blockedUserIds'));
       let dmPref = otherData != null
-        ? safeMap(otherData, 'privacySettings').get('allowDirectMessages', 'everyone')
+        ? safeString(safeMap(otherData, 'privacySettings'), 'allowDirectMessages', 'everyone')
         : 'everyone';
       return isProfileAdminDoc(myData) || (
         !blocked && (
           !otherExists ||
+          isProfileAdminDoc(otherData) ||
           dmPref == 'everyone' ||
           (hasInlineChannel && hasChannelChatHistory(inlineChannelData, otherUid)) ||
           (dmPref == 'followers' && hasEitherFollowOrContactInDocs(myData, otherData, otherUid)) ||

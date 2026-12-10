@@ -1396,22 +1396,16 @@ export const PostBody: React.FC<PostBodyProps> = ({
                         ? profileModal.user.username
                         : `@${profileModal.user.username || profileModal.username}`}
                     </p>
-                    {profileModal.user.isPro && (
-                      <span className="inline-flex items-center gap-1 mt-0.5 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-gradient-to-r from-amber-400 to-orange-500 text-white shadow-2xs">
-                        <Sparkles size={9} />
-                        WaveLink Pro
-                      </span>
-                    )}
                   </div>
                 </div>
 
                 {profileModal.user.bio && (
-                  <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed bg-[var(--bg-subtle)] p-3 rounded-2xl border border-[var(--border-hairline)]">
                     {profileModal.user.bio}
                   </p>
                 )}
 
-                <div className="flex items-center justify-between text-xs text-slate-500 px-1 py-1">
+                <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] px-1 py-1">
                   <span>
                     Wave Points:{' '}
                     <strong className="text-slate-800 font-bold">

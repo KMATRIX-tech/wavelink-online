@@ -409,18 +409,12 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
                         />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 truncate">
-                            <span className="font-bold text-xs text-[#0F172A] truncate">
+                            <span className="font-bold text-xs text-[var(--text-primary)] truncate">
                               {u.displayName || u.username}
                             </span>
                             <CrystalBadge email={u.email} name={u.displayName} size="sm" />
-                            {u.isPro && (
-                              <span className="px-1.5 py-0.2 rounded text-[9px] bg-emerald-50 text-emerald-700 border border-emerald-200 font-extrabold flex items-center gap-0.5">
-                                <Crown size={9} />
-                                PRO
-                              </span>
-                            )}
                           </div>
-                          <span className="text-[11px] text-slate-400 block truncate font-mono">
+                          <span className="text-[11px] text-[var(--text-secondary)] block truncate font-mono">
                             {u.username?.startsWith('@') ? u.username : `@${u.username || u.email.split('@')[0]}`}
                           </span>
                         </div>

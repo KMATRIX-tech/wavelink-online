@@ -929,6 +929,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   >({});
   const [inputText, setInputText] = useState('');
   const isSendingMessageRef = useRef<boolean>(false);
+  const lastTouchSendMsRef = useRef<number>(0);
   const chatDraftsRef = useRef<Record<string, string>>({});
   const draftsLoadedForUidRef = useRef<string>('');
   const [replyingTo, setReplyingTo] = useState<ChannelMessage | null>(null);
@@ -2041,7 +2042,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     isDirectMessage &&
     !isChattingWithSupportBot &&
     Boolean(directRecipient && isSuperAdminEmail(directRecipient.email, directRecipient.role));
-  const isBlockedFromAdminChat = isChattingWithSuperAdmin && !canTalkToAdmin;
+  const isBlockedFromAdminChat = false;
   const isRecipientBlocked = Boolean(
     directRecipient &&
       !isChattingWithSupportBot &&
@@ -2123,6 +2124,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       }
     }
 
+    if (isChattingWithSuperAdmin) return null;
+
     if (!isAdmin) {
       const activeMeta = channelMetaMap[activeChannel];
       if (
@@ -2146,9 +2149,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       ) {
         return `${recipientLabel} only accepts messages from people they follow.`;
       }
-    }
-    if (!isAdmin && !isRecipientSearchedOrFollowed) {
-      return `Follow ${recipientLabel} or search for them in New Chat to start texting.`;
     }
     return null;
   })();
@@ -3416,7 +3416,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           setChatMediaNotice('Could not upload photo to Cloudinary. Please try again.');
         }
       } else {
-        const canUploadLarge = Boolean(isProEffective || isAdmin);
+        const canUploadLarge = true;
         const validation = validateVideoFileSize(firstFile, canUploadLarge);
         if (!validation.valid) {
           e.target.value = '';
@@ -4256,6 +4256,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       isSendingMessageRef.current = false;
     }, 180);
     if (dmPrivacyBlockReason) {
+      isSendingMessageRef.current = false;
       setChatMediaNotice(dmPrivacyBlockReason);
       if (isDirectMessage && directRecipient && getTeenRestrictionState(directRecipient).isTeen) {
         triggerParentalAlert(
@@ -4269,6 +4270,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
     const msgRateCheck = checkActionRateLimit(currentUser.uid, 'message');
     if (!msgRateCheck.allowed) {
+      isSendingMessageRef.current = false;
       setChatMediaNotice(
         msgRateCheck.message || 'You are sending messages too fast. Please wait a moment and try again.'
       );
@@ -4621,8 +4623,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               language: activeLang,
               history: historyForBot,
               userPaymentStatus: {
-                isPro: Boolean(isProEffective),
-                proPlan: userProfile?.proPlan || (isProEffective ? 'Pro' : 'Free')
+                isPro: true,
+                proPlan: 'Member'
               }
             })
           });
@@ -4632,8 +4634,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           const lowerQ = botPromptText.toLowerCase().trim();
           let smartFallback =
             activeLang === 'sw'
-              ? `Hujambo ${senderDisplayName}! Hapa kuna jibu fupi kuhusu **"${botPromptText.slice(0, 120)}"**:\n\nNaweza kukusaidia kwa maswali yoyote ya kawaida, masomo, kuandika maelezo (captions), au jinsi ya kutumia WaveLink (kama Sparks za saa 24, ujumbe wa sauti, na WaveLink Pro). Niambie ungependa nini!`
-              : `Hey ${senderDisplayName}! Here is a helpful answer for **"${botPromptText.slice(0, 120)}"**:\n\nI can help you with any general knowledge question, coding, math, writing captions, or WaveLink features (like 24-hour Sparks, Voice Notes, and WaveLink Pro). Could you share a bit more detail or let me know what you'd like to explore?`;
+              ? `Hujambo ${senderDisplayName}! Hapa kuna jibu fupi kuhusu **"${botPromptText.slice(0, 120)}"**:\n\nNaweza kukusaidia kwa maswali yoyote ya kawaida, masomo, kuandika maelezo (captions), au jinsi ya kutumia WaveLink (kama Sparks za saa 24 na ujumbe wa sauti). Niambie ungependa nini!`
+              : `Hey ${senderDisplayName}! Here is a helpful answer for **"${botPromptText.slice(0, 120)}"**:\n\nI can help you with any general knowledge question, coding, math, writing captions, or WaveLink features (like 24-hour Sparks and Voice Notes). Could you share a bit more detail or let me know what you'd like to explore?`;
           if (/^(yo+|hi+|hey+|hello+|sup|mambo|habari|niaje|vipi)[!?. ]*$/i.test(lowerQ)) {
             smartFallback =
               activeLang === 'sw'
@@ -8295,17 +8297,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
             <div className="flex items-center gap-1.5 shrink-0 relative">
               {isDirectMessage && directRecipient && !isChattingWithSupportBot && (
-                isBlockedFromAdminChat ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowPaymentModal(true)}
-                    className="min-w-[44px] min-h-[44px] px-2.5 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-600 dark:text-amber-300 text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
-                    title="Try Pro to message or call Admin"
-                  >
-                    <Lock size={13} />
-                    <span>Pro</span>
-                  </button>
-                ) : (
                   <div
                     className="wavelink-mobile-convo-call-group inline-flex items-center rounded-full p-0.5 bg-[var(--bg-subtle)] border border-[var(--border-hairline)] shadow-2xs"
                     role="group"
@@ -8364,7 +8355,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       <Video size={20} strokeWidth={1.9} />
                     </button>
                   </div>
-                )
               )}
 
               <button
@@ -8729,17 +8719,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             {/* Header Action Buttons: Voice Call, Video Call, and Menu (all >= 44px tap targets) */}
             <div className="flex items-center gap-1.5 shrink-0 relative">
               {isDirectMessage && directRecipient && !isChattingWithSupportBot && (
-                isBlockedFromAdminChat ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowPaymentModal(true)}
-                    className="min-w-[44px] min-h-[44px] px-3 py-2 rounded-2xl bg-amber-500/15 border border-amber-400/50 text-amber-600 dark:text-amber-300 text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer"
-                    title="Try Pro to message or call Admin directly"
-                  >
-                    <Lock size={14} />
-                    <span>Try Pro</span>
-                  </button>
-                ) : (
                   <>
                     <button
                       type="button"
@@ -8789,7 +8768,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       <Video size={20} strokeWidth={1.9} />
                     </button>
                   </>
-                )
               )}
 
               {/* Header Menu Button (MoreVertical) */}
@@ -10046,34 +10024,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   </button>
                 ) : null}
               </div>
-            ) : isBlockedFromAdminChat ? (
-              <div className="p-3 bg-[var(--bg-surface)] rounded-3xl border border-[var(--border-hairline)] shadow-lg flex items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0">
-                    <Lock size={16} />
-                  </div>
-                  <div className="min-w-0">
-                    <span className="font-extrabold text-xs text-[var(--text-primary)] block truncate">
-                      Pro Feature
-                    </span>
-                    <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                      Try Pro to message Admin
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowPaymentModal(true)}
-                  className="min-h-[44px] px-4 rounded-full text-white font-extrabold text-xs flex items-center gap-1.5 shadow-xs shrink-0 cursor-pointer"
-                  style={{
-                    background:
-                      'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
-                  }}
-                >
-                  <Star size={13} className="fill-white" />
-                  <span>Try Pro</span>
-                </button>
-              </div>
             ) : isRecordingVoice ? (
               <div className="flex items-center justify-between gap-2 p-2 rounded-full bg-[var(--bg-surface)] border border-rose-400/50 shadow-lg animate-in fade-in duration-150">
                 <div className="flex items-center gap-2 min-w-0 pl-2">
@@ -10199,7 +10149,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 {inputText.trim() || chatMediaUrl ? (
                   <button
                     type="button"
-                    onClick={() => handleSendMessage()}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onPointerDown={(e) => {
+                      if (e.pointerType === 'touch') {
+                        e.preventDefault();
+                        lastTouchSendMsRef.current = Date.now();
+                        void handleSendMessage();
+                      }
+                    }}
+                    onClick={() => {
+                      if (Date.now() - lastTouchSendMsRef.current < 450) return;
+                      void handleSendMessage();
+                    }}
                     className="wavelink-mobile-convo-send wavelink-mobile-convo-send--active w-11 h-11 min-w-[44px] min-h-[44px] active:scale-95 cursor-pointer shrink-0"
                     title="Send message"
                     aria-label="Send message"
@@ -10337,35 +10298,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     <span>Follow to Text</span>
                   </button>
                 ) : null}
-              </div>
-            ) : isBlockedFromAdminChat ? (
-              <div className="p-3.5 bg-[var(--bg-subtle)] rounded-2xl border border-[var(--border-hairline)] flex items-center justify-between flex-wrap gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-2xl bg-amber-500 text-white shadow-2xs shrink-0">
-                    <Lock size={18} />
-                  </div>
-                  <div>
-                    <span className="font-extrabold text-xs sm:text-sm text-[var(--text-primary)] block">
-                      Direct Messaging with Admin is a Pro Feature
-                    </span>
-                    <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                      Try WaveLink Pro to message or call the Platform Administrator directly.
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setShowPaymentModal(true)}
-                  className="min-h-[44px] py-2.5 px-4 rounded-2xl text-white font-extrabold text-xs flex items-center gap-2 shadow-xs transition active:scale-95 shrink-0 cursor-pointer"
-                  style={{
-                    background:
-                      'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
-                  }}
-                >
-                  <Star size={14} className="fill-white" />
-                  <span>Try Pro</span>
-                </button>
               </div>
             ) : isRecordingVoice ? (
               <div className="flex items-center justify-between gap-2 sm:gap-3 p-2 rounded-3xl bg-[var(--bg-subtle)] border border-rose-400/50 animate-in fade-in duration-150">
@@ -10540,7 +10472,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   {inputText.trim() || chatMediaUrl ? (
                     <button
                       type="button"
-                      onClick={() => handleSendMessage()}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onPointerDown={(e) => {
+                        if (e.pointerType === 'touch') {
+                          e.preventDefault();
+                          lastTouchSendMsRef.current = Date.now();
+                          void handleSendMessage();
+                        }
+                      }}
+                      onClick={() => {
+                        if (Date.now() - lastTouchSendMsRef.current < 450) return;
+                        void handleSendMessage();
+                      }}
                       style={{
                         background:
                           'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
@@ -10878,18 +10821,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           MODAL 1: CREATE NEW GROUP
           ======================================================== */}
       {isCreateGroupOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-[#EFECE6] rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between pb-3 border-b border-[#EFECE6]">
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-[#2563EB] text-white shadow-xs">
                   <Users size={18} />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-base text-[#1C1917]">
+                  <h3 className="font-extrabold text-base text-[var(--text-primary)]">
                     Create New Group
                   </h3>
-                  <p className="text-xs text-[#57534E]">
+                  <p className="text-xs text-[var(--text-secondary)]">
                     You will be the group admin with full controls
                   </p>
                 </div>
@@ -10897,7 +10840,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsCreateGroupOpen(false)}
-                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[#57534E] hover:text-[#1C1917] hover:bg-[#FAF7F2] transition"
+                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition"
                 title="Close modal"
               >
                 <X size={18} />
@@ -10907,7 +10850,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             <div className="space-y-4 max-h-[65dvh] overflow-y-auto pr-1">
               {/* Group Name */}
               <div>
-                <label className="block text-xs font-bold text-[#1C1917] mb-1.5">
+                <label className="block text-xs font-bold text-[var(--text-primary)] mb-1.5">
                   Group Name *
                 </label>
                 <input
@@ -10915,13 +10858,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   value={newGroupName}
                   onChange={(e) => setNewGroupName(e.target.value)}
                   placeholder="e.g. Photography Club, Tech Innovators..."
-                  className="w-full py-2.5 px-4 rounded-xl bg-[#FAF7F2] border border-[#D6D3CD] text-xs sm:text-sm text-[#1C1917] placeholder-[#57534E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+                  className="w-full py-2.5 px-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs sm:text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
                 />
               </div>
 
               {/* Group Description */}
               <div>
-                <label className="block text-xs font-bold text-[#1C1917] mb-1.5">
+                <label className="block text-xs font-bold text-[var(--text-primary)] mb-1.5">
                   Description (Optional)
                 </label>
                 <textarea
@@ -10929,13 +10872,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   onChange={(e) => setNewGroupDesc(e.target.value)}
                   rows={2}
                   placeholder="What is this group all about?"
-                  className="w-full py-2 px-4 rounded-xl bg-[#FAF7F2] border border-[#D6D3CD] text-xs sm:text-sm text-[#1C1917] placeholder-[#57534E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+                  className="w-full py-2 px-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs sm:text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
                 />
               </div>
 
               {/* Group Logo Customization */}
               <div>
-                <label className="block text-xs font-bold text-[#1C1917] mb-2">
+                <label className="block text-xs font-bold text-[var(--text-primary)] mb-2">
                   Customize Group Logo
                 </label>
                 <div className="flex items-center gap-4 mb-3">
@@ -10999,15 +10942,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
               {/* Add Members Multi-Select */}
               <div>
-                <label className="block text-xs font-bold text-[#1C1917] mb-1.5">
+                <label className="block text-xs font-bold text-[var(--text-primary)] mb-1.5">
                   Add People ({selectedMemberIds.length} selected)
                 </label>
                 {members.length === 0 ? (
-                  <p className="text-xs text-[#57534E] italic py-2">
+                  <p className="text-xs text-[var(--text-secondary)] italic py-2">
                     No other users registered yet. You will be the sole founding member.
                   </p>
                 ) : (
-                  <div className="space-y-1.5 max-h-44 overflow-y-auto border border-[#EFECE6] rounded-2xl p-2 bg-[#FAF7F2]">
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto border border-[var(--border-hairline)] rounded-2xl p-2 bg-[var(--bg-subtle)]">
                     {members.map((member) => {
                       const isSelected = selectedMemberIds.includes(member.id);
                       return (
@@ -11023,8 +10966,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           }}
                           className={`w-full flex items-center justify-between p-2 rounded-xl text-left text-xs transition ${
                             isSelected
-                              ? 'bg-blue-50 border border-[#2563EB]'
-                              : 'hover:bg-white border border-transparent'
+                              ? 'bg-blue-500/15 border border-[#2563EB]'
+                              : 'hover:bg-[var(--bg-surface)] border border-transparent'
                           }`}
                         >
                           <div className="flex items-center gap-2.5">
@@ -11041,10 +10984,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                               targetProfile={member}
                             />
                             <div>
-                              <span className="font-bold text-[#1C1917] block">
+                              <span className="font-bold text-[var(--text-primary)] block">
                                 {member.displayName}
                               </span>
-                              <span className="text-[11px] text-[#57534E]">
+                              <span className="text-[11px] text-[var(--text-secondary)]">
                                 {member.username}
                               </span>
                             </div>
@@ -11053,7 +10996,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                             className={`w-5 h-5 rounded-md flex items-center justify-center border ${
                               isSelected
                                 ? 'bg-[#2563EB] border-[#2563EB] text-white'
-                                : 'border-[#D6D3CD] bg-white'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
                             }`}
                           >
                             {isSelected && <Check size={12} />}
@@ -11067,11 +11010,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             </div>
 
             {/* Actions */}
-            <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#EFECE6]">
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-[var(--border-hairline)]">
               <button
                 type="button"
                 onClick={() => setIsCreateGroupOpen(false)}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold text-[#57534E] hover:bg-[#FAF7F2] transition"
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] transition"
               >
                 Cancel
               </button>
@@ -11099,19 +11042,19 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           MODAL 2: GROUP INFO, ADMIN SETTINGS & MEMBER MANAGEMENT
           ======================================================== */}
       {isGroupInfoOpen && activeGroup && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-[#EFECE6] rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-150">
             {/* Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-[#EFECE6]">
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-[#2563EB] text-white shadow-xs">
                   <Info size={18} />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-base text-[#1C1917]">
+                  <h3 className="font-extrabold text-base text-[var(--text-primary)]">
                     Group Details
                   </h3>
-                  <p className="text-xs text-[#57534E]">
+                  <p className="text-xs text-[var(--text-secondary)]">
                     {isCurrentUserGroupAdmin ? 'Admin settings & member roster' : 'Community group info'}
                   </p>
                 </div>
@@ -11123,7 +11066,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   setIsEditingGroup(false);
                   setIsAddMemberMode(false);
                 }}
-                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[#57534E] hover:text-[#1C1917] hover:bg-[#FAF7F2]"
+                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
               >
                 <X size={18} />
               </button>
@@ -11132,7 +11075,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             <div className="space-y-4 max-h-[65dvh] overflow-y-auto pr-1">
               {/* Group Banner & Identity */}
               {!isEditingGroup ? (
-                <div className="flex items-start gap-4 p-4 rounded-2xl bg-[#FAF7F2] border border-[#EFECE6]">
+                <div className="flex items-start gap-4 p-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
                   <img
                     src={activeGroup.logoUrl || PRESET_LOGOS[0].url}
                     alt={activeGroup.name}
@@ -11140,7 +11083,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between">
-                      <h4 className="font-extrabold text-base text-[#1C1917] truncate">
+                      <h4 className="font-extrabold text-base text-[var(--text-primary)] truncate">
                         {activeGroup.name}
                       </h4>
                       {isCurrentUserGroupAdmin && (
@@ -11159,10 +11102,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         </button>
                       )}
                     </div>
-                    <p className="text-xs text-[#57534E] mt-1 leading-relaxed">
+                    <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
                       {activeGroup.description || 'No description provided.'}
                     </p>
-                    <p className="text-[11px] text-[#57534E] mt-2 font-mono">
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-2 font-mono">
                       Created by {activeGroup.creatorName} •{' '}
                       {new Date(activeGroup.createdAt).toLocaleDateString()}
                     </p>
@@ -11170,34 +11113,34 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 </div>
               ) : (
                 /* Editing Mode (Admin Only) */
-                <div className="p-4 rounded-2xl bg-[#FAF7F2] border border-[#EFECE6] space-y-3">
+                <div className="p-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-3">
                   <h4 className="text-xs font-bold text-[#2563EB]">
                     Customize Group Details
                   </h4>
                   <div>
-                    <label className="text-[11px] font-bold text-[#1C1917] block mb-1">
+                    <label className="text-[11px] font-bold text-[var(--text-primary)] block mb-1">
                       Group Name
                     </label>
                     <input
                       type="text"
                       value={editGroupName}
                       onChange={(e) => setEditGroupName(e.target.value)}
-                      className="w-full py-2 px-3 rounded-xl bg-white border border-[#D6D3CD] text-xs text-[#1C1917]"
+                      className="w-full py-2 px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)]"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] font-bold text-[#1C1917] block mb-1">
+                    <label className="text-[11px] font-bold text-[var(--text-primary)] block mb-1">
                       Description
                     </label>
                     <textarea
                       value={editGroupDesc}
                       onChange={(e) => setEditGroupDesc(e.target.value)}
                       rows={2}
-                      className="w-full py-2 px-3 rounded-xl bg-white border border-[#D6D3CD] text-xs text-[#1C1917]"
+                      className="w-full py-2 px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)]"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] font-bold text-[#1C1917] block mb-1">
+                    <label className="text-[11px] font-bold text-[var(--text-primary)] block mb-1">
                       Change Logo
                     </label>
                     <div className="flex items-center gap-3">
@@ -11216,7 +11159,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => editLogoInputRef.current?.click()}
-                        className="px-3 py-1.5 rounded-xl bg-white border border-[#2563EB]/40 text-xs font-bold text-[#2563EB]"
+                        className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[#2563EB]/40 text-xs font-bold text-[#2563EB]"
                       >
                         Upload Photo
                       </button>
@@ -11226,7 +11169,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setIsEditingGroup(false)}
-                      className="px-3 py-1.5 rounded-xl text-xs font-bold text-[#57534E] hover:bg-white"
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
                     >
                       Cancel
                     </button>
@@ -11244,7 +11187,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               {/* Members Roster Section */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#1C1917]">
+                  <span className="text-xs font-bold text-[var(--text-primary)]">
                     Members ({activeGroup.memberIds?.length || 1})
                   </span>
                   {isCurrentUserGroupAdmin && (
@@ -11261,7 +11204,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
                 {/* Add Member Dropdown if open */}
                 {isAddMemberMode && isCurrentUserGroupAdmin && (
-                  <div className="p-3 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-2">
+                  <div className="p-3 rounded-2xl bg-blue-500/12 border border-blue-500/30 space-y-2">
                     <span className="text-[11px] font-bold text-[#2563EB] block">
                       Add a registered user to {activeGroup.name}
                     </span>
@@ -11269,7 +11212,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       <select
                         value={addMemberSelectedId}
                         onChange={(e) => setAddMemberSelectedId(e.target.value)}
-                        className="flex-1 py-2 px-3 rounded-xl bg-white border border-[#D6D3CD] text-xs text-[#1C1917]"
+                        className="flex-1 py-2 px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)]"
                       >
                         <option value="">Select a member...</option>
                         {members
@@ -11309,7 +11252,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     return (
                       <div
                         key={mId}
-                        className="flex items-center justify-between p-2.5 rounded-xl bg-[#FAF7F2] border border-[#EFECE6] text-xs"
+                        className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs"
                       >
                         <div className="flex items-center gap-2.5">
                           <Avatar
@@ -11326,12 +11269,12 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                             className="ring-1 ring-[#2563EB]/20 rounded-full"
                           />
                           <div>
-                            <span className="font-bold text-[#1C1917] block">
+                            <span className="font-bold text-[var(--text-primary)] block">
                               {name}
                             </span>
                             <div className="flex items-center gap-1.5 text-[11px]">
                               {isGroupCreator ? (
-                                <span className="text-amber-600 font-bold flex items-center gap-0.5">
+                                <span className="text-amber-600 dark:text-amber-400 font-bold flex items-center gap-0.5">
                                   <Crown size={10} />
                                   <span>Owner</span>
                                 </span>
@@ -11341,7 +11284,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                   <span>Admin</span>
                                 </span>
                               ) : (
-                                <span className="text-[#57534E]">Member</span>
+                                <span className="text-[var(--text-secondary)]">Member</span>
                               )}
                             </div>
                           </div>
@@ -11353,7 +11296,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleToggleAdminStatus(mId)}
-                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white border border-[#D6D3CD] hover:border-[#2563EB] text-[#1C1917]"
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[#2563EB] text-[var(--text-primary)]"
                               title={isGroupAdmin ? 'Revoke Admin' : 'Make Admin'}
                             >
                               {isGroupAdmin ? 'Dismiss Admin' : 'Make Admin'}
@@ -11361,7 +11304,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleRemoveMemberFromGroup(mId)}
-                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-500/15"
                               title="Remove from group"
                             >
                               <UserMinus size={14} />
@@ -11376,8 +11319,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
               {/* Disappearing Messages Timer */}
               {isCurrentUserGroupAdmin && (
-                <div className="p-3 rounded-2xl bg-[#FAF7F2] border border-[#EFECE6] space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold text-[#1C1917]">
+                <div className="p-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-[var(--text-primary)]">
                     <span className="flex items-center gap-1.5">
                       <Clock size={14} className="text-[#2563EB]" />
                       <span>Disappearing Messages</span>
@@ -11386,7 +11329,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       aria-label="Disappearing messages timer"
                       value={activeDisappearingHours}
                       onChange={(e) => handleUpdateDisappearingTimer(Number(e.target.value))}
-                      className="px-2.5 py-1 rounded-xl bg-white border border-[#D6D3CD] text-xs font-bold text-[#1C1917]"
+                      className="px-2.5 py-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)]"
                     >
                       <option value={0}>Off</option>
                       <option value={24}>24 Hours</option>

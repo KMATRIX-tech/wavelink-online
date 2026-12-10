@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldCheck, Star, Bot, Trophy } from 'lucide-react';
+import { ShieldCheck, Bot, Trophy } from 'lucide-react';
 import { getCachedUserProfile, resolveCanonicalAdminRole } from '../firebase';
 import { isSupportBotUser } from '../utils/security';
 import { resolveUnifiedBadge } from '../services/challengesService';
@@ -69,7 +69,6 @@ export const CrystalBadge: React.FC<CrystalBadgeProps> = ({
   const canonicalRole = resolveCanonicalAdminRole(role, isSubAdmin);
   const isSuperAdmin = !isAutomatedBot && canonicalRole === 'admin';
   const isModerator = !isAutomatedBot && canonicalRole === 'sub_admin';
-  const hasProBadge = !isAutomatedBot && (isPro || hasBlueStar);
   const showWinnerBadge =
     !isAutomatedBot &&
     (isWeeklyWinner ||
@@ -90,14 +89,14 @@ export const CrystalBadge: React.FC<CrystalBadgeProps> = ({
   if (isAutomatedBot) {
     return (
       <span className={`inline-flex items-center gap-1.5 flex-wrap ${className}`}>
-        <span className={`font-bold text-[#1C1917] ${textSize}`}>
+        <span className={`font-bold text-[var(--text-primary)] ${textSize}`}>
           {name}
         </span>
         <span
           title="Automated WaveLink Support Assistant (No Admin Powers)"
-          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide rounded-full bg-teal-50 text-[#0D9488] border border-teal-300"
+          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide rounded-full bg-teal-500/15 text-[#0D9488] dark:text-teal-300 border border-teal-500/30"
         >
-          <Bot size={11} className="text-[#0D9488]" />
+          <Bot size={11} className="text-[#0D9488] dark:text-teal-300" />
           <span>Bot</span>
         </span>
       </span>
@@ -106,7 +105,7 @@ export const CrystalBadge: React.FC<CrystalBadgeProps> = ({
 
   return (
     <span className={`inline-flex items-center gap-1.5 flex-wrap ${className}`}>
-      <span className={`font-bold text-[#1C1917] ${textSize}`}>
+      <span className={`font-bold text-[var(--text-primary)] ${textSize}`}>
         {name}
       </span>
 
@@ -119,23 +118,15 @@ export const CrystalBadge: React.FC<CrystalBadgeProps> = ({
         />
       )}
 
-      {(isSuperAdmin || isModerator) && showAdminTag ? (
+      {(isSuperAdmin || isModerator) && showAdminTag && (
         <span
           title="WaveLink Admin"
-          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-50 text-[#2563EB] border border-blue-200/80"
+          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-500/15 text-[#2563EB] dark:text-blue-300 border border-blue-500/30"
         >
-          <ShieldCheck size={11} className="text-[#2563EB]" />
+          <ShieldCheck size={11} className="text-[#2563EB] dark:text-blue-300" />
           <span>Admin</span>
         </span>
-      ) : hasProBadge ? (
-        <span
-          title="WaveLink Pro Member"
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-[#0D9488] border border-teal-200/80"
-        >
-          <Star size={10} className="text-[#0D9488] fill-[#0D9488]" />
-          <span>Pro</span>
-        </span>
-      ) : null}
+      )}
 
       {showWinnerBadge && (
         <span

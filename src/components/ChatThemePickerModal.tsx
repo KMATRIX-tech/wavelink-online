@@ -402,7 +402,7 @@ export const ChatThemePickerModal: React.FC<ChatThemePickerModalProps> = ({
             </div>
           </div>
 
-          {/* 3. Pro User Custom Photo Background + Darkening Slider */}
+          {/* 3. Custom Photo Background + Darkening Slider */}
           <div className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -412,87 +412,68 @@ export const ChatThemePickerModal: React.FC<ChatThemePickerModalProps> = ({
                     Custom Photo Background
                   </span>
                   <span className="text-[11px] text-[var(--text-secondary)] block truncate">
-                    Pro perk • compressed under 400 KB
+                    Compressed automatically under 400 KB
                   </span>
                 </div>
               </div>
-
-              {!isPro && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onOpenProUpgrade) onOpenProUpgrade();
-                  }}
-                  className="min-h-[36px] px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-600 dark:text-amber-300 text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
-                >
-                  <Lock size={12} />
-                  <span>Pro</span>
-                </button>
-              )}
             </div>
 
-            {isPro ? (
-              <div className="space-y-3">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleSelectPhoto}
-                  className="hidden"
-                />
+            <div className="space-y-3">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleSelectPhoto}
+                className="hidden"
+              />
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="flex-1 min-h-[44px] px-3.5 py-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--accent-primary)] text-xs font-extrabold text-[var(--text-primary)] flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <ImagePlus size={15} className="text-[var(--accent-primary)]" />
-                    <span>{customPhotoUrl ? 'Change Photo' : 'Upload Background Photo'}</span>
-                  </button>
-
-                  {customPhotoUrl && (
-                    <button
-                      type="button"
-                      onClick={handleRemovePhoto}
-                      className="min-w-[44px] min-h-[44px] rounded-2xl bg-rose-500/10 border border-rose-400/30 text-rose-500 flex items-center justify-center shrink-0 cursor-pointer"
-                      title="Remove custom photo"
-                      aria-label="Remove custom photo"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  )}
-                </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex-1 min-h-[44px] px-3.5 py-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--accent-primary)] text-xs font-extrabold text-[var(--text-primary)] flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <ImagePlus size={15} className="text-[var(--accent-primary)]" />
+                  <span>{customPhotoUrl ? 'Change Photo' : 'Upload Background Photo'}</span>
+                </button>
 
                 {customPhotoUrl && (
-                  <div className="space-y-2 pt-1">
-                    <div className="flex items-center justify-between text-xs font-bold text-[var(--text-primary)]">
-                      <span className="flex items-center gap-1.5">
-                        <Sliders size={13} className="text-[var(--accent-primary)]" />
-                        <span>Background Darkening</span>
-                      </span>
-                      <span className="font-mono tabular-nums text-[var(--accent-primary)]">
-                        {bgDarkness}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={85}
-                      step={5}
-                      value={bgDarkness}
-                      onChange={(e) => setBgDarkness(Number(e.target.value))}
-                      className="w-full accent-[var(--accent-primary)] cursor-pointer"
-                      aria-label="Background darkening percentage"
-                    />
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRemovePhoto}
+                    className="min-w-[44px] min-h-[44px] rounded-2xl bg-rose-500/10 border border-rose-400/30 text-rose-500 flex items-center justify-center shrink-0 cursor-pointer"
+                    title="Remove custom photo"
+                    aria-label="Remove custom photo"
+                  >
+                    <Trash2 size={16} />
+                  </button>
                 )}
               </div>
-            ) : (
-              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                Upgrade to WaveLink Pro to upload your own background photo and adjust darkening for readability.
-              </p>
-            )}
+
+              {customPhotoUrl && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between text-xs font-bold text-[var(--text-primary)]">
+                    <span className="flex items-center gap-1.5">
+                      <Sliders size={13} className="text-[var(--accent-primary)]" />
+                      <span>Background Darkening</span>
+                    </span>
+                    <span className="font-mono tabular-nums text-[var(--accent-primary)]">
+                      {bgDarkness}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={85}
+                    step={5}
+                    value={bgDarkness}
+                    onChange={(e) => setBgDarkness(Number(e.target.value))}
+                    className="w-full accent-[var(--accent-primary)] cursor-pointer"
+                    aria-label="Background darkening percentage"
+                  />
+                </div>
+              )}
+            </div>
           </div>
 
           {/* 4. Visibility / Sharing Toggle ("Only me" default) */}

@@ -1804,9 +1804,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                   <div>
                     <p className="text-xs font-extrabold uppercase opacity-70">Who can join</p>
                     <p className="text-sm font-bold mt-0.5">
-                      {selectedChallenge.whoCanJoin === 'pro'
-                        ? 'WaveLink Pro members'
-                        : selectedChallenge.whoCanJoin === 'followers'
+                      {selectedChallenge.whoCanJoin === 'followers'
                         ? 'Followers of the host'
                         : 'Everyone on WaveLink'}
                     </p>

@@ -31,6 +31,8 @@ import {
   BatteryCharging,
   User,
   Flame,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { inviteFriends } from '../utils/share.js';
 import { GlobalSearchBar } from './GlobalSearchBar';
@@ -59,7 +61,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 }) => {
   const { currentUser, userProfile, updateUserProfile, signOut } = useAuth();
   const { language, setLanguage, t } = useLanguage();
-  const { isLiteMode, setLiteMode } = useTheme();
+  const { isLiteMode, setLiteMode, isDarkTheme, toggleTheme } = useTheme();
   const { enabled: isDataSaverOn, setEnabled: toggleDataSaver } = useDataSaver();
   const { countryMeta, setCountryCode, patternFrame } = useAfricanRegion(userProfile);
 
@@ -501,8 +503,49 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         <span>{isSw ? 'Ziara ya Haraka' : 'Quick Tour'}</span>
                       </button>
 
-                      {/* Quick Toggles: Lite Mode & Data Saver */}
+                      {/* Quick Toggles: Light/Dark Theme, Lite Mode & Data Saver */}
                       <div className="pt-1 mt-1 border-t border-[var(--border-hairline)] space-y-1">
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={isDarkTheme}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            toggleTheme();
+                          }}
+                          className="w-full min-h-[44px] px-3 py-2 rounded-xl hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 text-left text-xs font-extrabold text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                isDarkTheme
+                                  ? 'bg-indigo-500/20 text-indigo-400'
+                                  : 'bg-amber-500/15 text-amber-600'
+                              }`}
+                            >
+                              {isDarkTheme ? <Moon size={16} /> : <Sun size={16} />}
+                            </span>
+                            <span>
+                              {isSw
+                                ? isDarkTheme
+                                  ? 'Mandhari: Giza (Dark)'
+                                  : 'Mandhari: Mwanga (Light)'
+                                : isDarkTheme
+                                ? 'Theme: Dark Mode'
+                                : 'Theme: Light Mode'}
+                            </span>
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                              isDarkTheme
+                                ? 'bg-indigo-500/20 text-indigo-300'
+                                : 'bg-amber-500/15 text-amber-700'
+                            }`}
+                          >
+                            {isDarkTheme ? 'DARK' : 'LIGHT'}
+                          </span>
+                        </button>
+
                         <button
                           type="button"
                           role="menuitemcheckbox"

@@ -1337,8 +1337,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     updateUserProfile,
     showGlobalToast
   } = useAuth();
-  const isProTier = Boolean(isProEffective || isAdmin);
-  const maxVideoSeconds = getMaxVideoDurationSeconds(isProTier);
+  const isProTier = true;
+  const maxVideoSeconds = getMaxVideoDurationSeconds(true);
   const { jobs: videoUploadJobs } = useVideoUploadQueue();
   const activeOrFailedVideoJobs = videoUploadJobs.filter((j) => j.status !== 'completed');
   const dataSaverState = useDataSaver();
@@ -2811,10 +2811,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
       if (inspection.needsTrim || rawDur > maxVideoSeconds) {
         setSizeLimitWarning({
-          message: isProTier
-            ? `Pro videos can be up to 90 seconds (yours is ${rawDur}s). Use the trim controls below to select up to 90 seconds.`
-            : `Free accounts can upload videos up to 60 seconds, or up to 90 seconds with Pro (yours is ${rawDur}s). Trim below to ${maxVideoSeconds}s or upgrade to Pro.`,
-          canUpgrade: !isProTier && rawDur <= 90
+          message: `Videos can be up to ${maxVideoSeconds} seconds (yours is ${rawDur}s). Use the trim controls below to select up to ${maxVideoSeconds} seconds.`,
+          canUpgrade: false
         });
       } else {
         setSizeLimitWarning(null);
@@ -2888,9 +2886,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
     const clipDur = Math.max(1, videoTrimEnd - videoTrimStart);
     if (clipDur > maxVideoSeconds + 0.5) {
-      const msg = isProTier
-        ? 'Pro videos can be up to 90 seconds. Please trim your clip to 90 seconds or less.'
-        : 'Free accounts can upload videos up to 60 seconds (90s for Pro). Please trim your clip to 60 seconds or less.';
+      const msg = `Videos can be up to ${maxVideoSeconds} seconds. Please trim your clip to ${maxVideoSeconds} seconds or less.`;
       console.warn('[VideosHubView] Blocked reel publish: clip duration exceeds limit.', {
         clipDur,
         maxVideoSeconds
@@ -3239,15 +3235,6 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {sizeLimitWarning?.canUpgrade && (
-                    <button
-                      type="button"
-                      onClick={() => setIsPaymentModalOpen(true)}
-                      className="px-2.5 py-1 rounded-xl bg-[var(--accent-primary)] text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      Upgrade Pro
-                    </button>
-                  )}
                   <button
                     type="button"
                     aria-label="Dismiss video error"
@@ -3280,41 +3267,6 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
             )}
           </div>
         )}
-
-        {/* Horizontal Category Chips: All, Art, Fashion, Travel, Music, Sports, Food, Comedy, Tech, Gaming, Education, Lifestyle, Other */}
-        <div
-          role="tablist"
-          aria-label="Explore categories"
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
-        >
-          {allCategoryChips.map((cat) => {
-            const isSelected = selectedCategory === cat;
-            return (
-              <button
-                key={cat}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                onClick={() => setSelectedCategory(cat)}
-                style={
-                  isSelected
-                    ? {
-                        backgroundColor: 'var(--accent-primary)',
-                        color: 'var(--accent-contrast-text, #FFFFFF)'
-                      }
-                    : undefined
-                }
-                className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap transition active:scale-95 cursor-pointer shrink-0 ${
-                  isSelected
-                    ? 'shadow-xs'
-                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-hairline)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {cat === 'All' ? 'All • Made for you' : cat}
-              </button>
-            );
-          })}
-        </div>
 
         {/* Big Top Featured Card (Visual Media Only — Zero Text Overlay, Tap Video Opens Reels) */}
         {featuredExplorePost && (
@@ -3452,33 +3404,6 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
               >
                 <Search size={18} />
               </button>
-            </div>
-
-            {/* Horizontally Scrollable Category Chips underneath Back & Search */}
-            <div
-              role="tablist"
-              aria-label="Explore video categories"
-              className="w-full max-w-2xl mx-auto flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 pointer-events-auto"
-            >
-              {allCategoryChips.map((cat) => {
-                const isSelected = selectedCategory === cat;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap transition active:scale-95 cursor-pointer shrink-0 backdrop-blur-md border ${
-                      isSelected
-                        ? 'bg-white text-stone-950 border-white shadow-md'
-                        : 'bg-black/45 hover:bg-black/65 text-white/95 border-white/20'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                );
-              })}
             </div>
 
             {/* Clean Search & Quick Filters Sheet inside Reels */}
@@ -4093,7 +4018,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                       <span className="text-blue-400 font-mono">
                         {Math.max(1, Math.round(videoTrimEnd - videoTrimStart))}s
                       </span>{' '}
-                      / {maxVideoSeconds}s max ({isProTier ? 'Pro' : 'Free'})
+                      / {maxVideoSeconds}s max
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-3 text-[11px]">

@@ -92,16 +92,6 @@ export const ProfileNameStylePanel: React.FC<ProfileNameStylePanelProps> = ({
               </p>
             </div>
           </div>
-          {!isProUser && (
-            <button
-              type="button"
-              onClick={onOpenPro}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Crown size={13} />
-              <span>{isSw ? 'Fungua Pro' : 'Unlock Pro Effects'}</span>
-            </button>
-          )}
         </div>
 
         <div className="p-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center gap-3">
@@ -121,7 +111,7 @@ export const ProfileNameStylePanel: React.FC<ProfileNameStylePanelProps> = ({
               userId={currentUid}
               name={displayedName}
               profile={profile}
-              isPro={isProUser}
+              isPro={true}
               proAccentColor={selectedAccent}
               size="lg"
             />
@@ -137,7 +127,7 @@ export const ProfileNameStylePanel: React.FC<ProfileNameStylePanelProps> = ({
         <div className="flex items-center gap-2">
           <Palette size={16} className="text-[var(--accent-primary)]" />
           <h4 className="text-sm font-extrabold text-[var(--text-primary)]">
-            {isSw ? 'Rangi ya Jina (Pro Accent)' : 'Name Accent Color'}
+            {isSw ? 'Rangi ya Jina' : 'Name Accent Color'}
           </h4>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">

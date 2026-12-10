@@ -52,8 +52,8 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
   onClose,
   onSparkCreated
 }) => {
-  const { currentUser, userProfile, isAdmin, isProEffective } = useAuth();
-  const isProTier = Boolean(isProEffective || isAdmin);
+  const { currentUser, userProfile } = useAuth();
+  const isProTier = true;
 
   const [mediaDataUrl, setMediaDataUrl] = useState<string>('');
   const [mediaType, setMediaType] = useState<'image' | 'video' | 'none'>('none');
@@ -343,13 +343,10 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
             </button>
           </div>
 
-          <p className="relative z-10 text-slate-600 text-xs mt-2 font-medium flex items-center gap-1.5">
+          <p className="relative z-10 text-[var(--text-secondary)] text-xs mt-2 font-medium flex items-center gap-1.5">
             <Clock size={13} className="shrink-0 text-[#3B82F6]" />
             <span>
-              Sparks vanish automatically after 24 hours •{' '}
-              {isProTier
-                ? `Pro Video up to ${PRO_SPARK_MAX_SECONDS}s (Max ${SPARK_MAX_FILE_MB} MB)`
-                : `Free Video up to ${FREE_SPARK_MAX_SECONDS}s • Pro up to ${PRO_SPARK_MAX_SECONDS}s`}
+              {`Sparks vanish automatically after 24 hours • Video up to ${PRO_SPARK_MAX_SECONDS}s (Max ${SPARK_MAX_FILE_MB} MB)`}
             </span>
           </p>
         </div>
@@ -360,40 +357,35 @@ export const SparkComposerModal: React.FC<SparkComposerModalProps> = ({
             <div
               ref={feedbackNoticeRef}
               role="alert"
-              className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-slate-900 text-xs font-bold space-y-1.5"
+              className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-[var(--text-primary)] text-xs font-bold space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5">
-                  <AlertCircle size={14} className="shrink-0 text-amber-600" />
+                  <AlertCircle size={14} className="shrink-0 text-amber-500" />
                   <span>{feedbackNotice.text}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => setFeedbackNotice(null)}
-                  className="p-1 text-slate-400 hover:text-slate-700"
+                  className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <X size={14} />
                 </button>
               </div>
-              {feedbackNotice.showTryProNote && (
-                <div className="pt-1 text-[11px] font-semibold text-[#0D9488] border-t border-amber-200/70">
-                  ✨ Try Pro: Post up to 90-second HD Sparks, get your Verified Blue Star &amp; browse ad-free.
-                </div>
-              )}
             </div>
           )}
 
           {/* Media Picker / Preview */}
           {!mediaDataUrl ? (
-            <div className="border-2 border-dashed border-blue-200 rounded-2xl p-6 text-center bg-[#F8FAFC] hover:border-[#3B82F6] transition">
+            <div className="border-2 border-dashed border-blue-500/35 rounded-2xl p-6 text-center bg-[var(--bg-subtle)] hover:border-[#3B82F6] transition">
               <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-[#3B82F6] to-[#10B981] text-white mx-auto flex items-center justify-center mb-3 shadow-sm">
                 <Upload size={24} />
               </div>
-              <h4 className="text-sm font-bold text-[#0F172A] mb-1">
+              <h4 className="text-sm font-bold text-[var(--text-primary)] mb-1">
                 Upload Moment from Phone or Computer
               </h4>
-              <p className="text-xs text-slate-500 max-w-xs mx-auto mb-4">
-                Choose a photo or video clip ({isProTier ? `up to ${PRO_SPARK_MAX_SECONDS}s` : `up to ${FREE_SPARK_MAX_SECONDS}s`}, 720p HD, max {SPARK_MAX_FILE_MB} MB).
+              <p className="text-xs text-[var(--text-secondary)] max-w-xs mx-auto mb-4">
+                Choose a photo or video clip (up to {PRO_SPARK_MAX_SECONDS}s, 720p HD, max {SPARK_MAX_FILE_MB} MB).
               </p>
 
               <div className="flex items-center justify-center gap-2 flex-wrap">

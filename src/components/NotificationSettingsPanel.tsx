@@ -468,16 +468,16 @@ export const NotificationSettingsPanel: React.FC = () => {
       </div>
 
       {/* 1. OneSignal Device Push Card */}
-      <div className="bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs space-y-4">
+      <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-hairline)] p-5 shadow-xs space-y-4">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex items-start gap-3.5 max-w-xl">
             <div
               className={`p-3 rounded-2xl shrink-0 ${
                 statusKind === 'on'
-                  ? 'bg-emerald-50 text-emerald-600 border border-emerald-200'
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30'
                   : statusKind === 'blocked'
-                  ? 'bg-rose-50 text-rose-600 border border-rose-200'
-                  : 'bg-blue-50 text-blue-600 border border-blue-200'
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border border-rose-500/30'
+                  : 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border border-blue-500/30'
               }`}
             >
               {statusKind === 'on' ? (
@@ -490,30 +490,30 @@ export const NotificationSettingsPanel: React.FC = () => {
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-base font-extrabold text-stone-900">
+                <h3 className="text-base font-extrabold text-[var(--text-primary)]">
                   {language === 'sw' ? 'Arifa za Simu (Push Notifications)' : 'Push Notifications'}
                 </h3>
                 {statusKind === 'on' ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-bold">
                     <CheckCircle2 size={12} />
                     <span>{statusLabel}</span>
                   </span>
                 ) : statusKind === 'blocked' ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-[11px] font-bold">
                     <AlertCircle size={12} />
                     <span>{statusLabel}</span>
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[11px] font-bold">
                     <span>{statusLabel}</span>
                   </span>
                 )}
               </div>
 
-              <p className="text-xs sm:text-sm text-stone-600 mt-1 leading-relaxed">
+              <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1 leading-relaxed">
                 {t('notif.kind_explanation')}
               </p>
-              <p className="text-[11px] text-stone-500 mt-1.5 font-medium">
+              <p className="text-[11px] text-[var(--text-secondary)] mt-1.5 font-medium">
                 Powered by <strong>Native Web Push</strong> • Delivers messages, calls &amp; alerts to all your saved devices even when WaveLink is closed.
               </p>
             </div>
@@ -525,7 +525,7 @@ export const NotificationSettingsPanel: React.FC = () => {
                 type="button"
                 onClick={handleTurnOffNotifications}
                 disabled={isRequestingPermission}
-                className="px-3.5 py-2.5 rounded-xl bg-stone-100 hover:bg-rose-50 text-stone-700 hover:text-rose-600 border border-stone-200 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                className="px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-rose-500/15 text-[var(--text-primary)] hover:text-rose-500 border border-[var(--border-hairline)] text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
               >
                 <BellOff size={14} />
                 <span>{t('notif.disable_btn')}</span>
@@ -608,15 +608,15 @@ export const NotificationSettingsPanel: React.FC = () => {
       </div>
 
       {/* 2. Notification Doctor */}
-      <div className="bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs space-y-4">
+      <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-hairline)] p-5 shadow-xs space-y-4">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2.5">
-            <div className="p-2.5 rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-100">
+            <div className="p-2.5 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25">
               <Stethoscope size={18} />
             </div>
             <div>
-              <h4 className="text-sm font-extrabold text-stone-900">Notification Doctor</h4>
-              <p className="text-xs text-stone-500">
+              <h4 className="text-sm font-extrabold text-[var(--text-primary)]">Notification Doctor</h4>
+              <p className="text-xs text-[var(--text-secondary)]">
                 Live health check for Web Push notifications &amp; saved device sync
               </p>
             </div>
@@ -627,7 +627,7 @@ export const NotificationSettingsPanel: React.FC = () => {
               type="button"
               onClick={() => runDoctorChecks(true)}
               disabled={isRechecking}
-              className="px-3 py-2 rounded-xl bg-stone-100 hover:bg-stone-200/80 text-stone-700 border border-stone-200 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-[var(--bg-subtle)] hover:bg-[var(--border-hairline)] text-[var(--text-primary)] border border-[var(--border-hairline)] text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
             >
               <RefreshCw size={13} className={isRechecking ? 'animate-spin' : ''} />
               <span>{isRechecking ? 'Checking...' : 'Re-check'}</span>
@@ -642,19 +642,19 @@ export const NotificationSettingsPanel: React.FC = () => {
               key={item.id}
               className={`p-3 rounded-xl border ${
                 item.ok
-                  ? 'bg-emerald-50/70 border-emerald-200/90'
-                  : 'bg-rose-50/70 border-rose-200/90'
+                  ? 'bg-emerald-500/12 border-emerald-500/30'
+                  : 'bg-rose-500/12 border-rose-500/30'
               }`}
             >
               <div className="flex items-center gap-1.5">
                 {item.ok ? (
-                  <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
+                  <CheckCircle2 size={15} className="text-emerald-500 shrink-0" />
                 ) : (
-                  <XCircle size={15} className="text-rose-600 shrink-0" />
+                  <XCircle size={15} className="text-rose-500 shrink-0" />
                 )}
                 <span
                   className={`text-xs font-extrabold ${
-                    item.ok ? 'text-emerald-900' : 'text-rose-900'
+                    item.ok ? 'text-emerald-800 dark:text-emerald-200' : 'text-rose-800 dark:text-rose-200'
                   }`}
                 >
                   {item.label}
@@ -662,7 +662,7 @@ export const NotificationSettingsPanel: React.FC = () => {
               </div>
               <p
                 className={`text-[11px] mt-1 leading-snug break-words ${
-                  item.ok ? 'text-emerald-800/90' : 'text-rose-800/90'
+                  item.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'
                 }`}
               >
                 {item.detail}
@@ -674,15 +674,15 @@ export const NotificationSettingsPanel: React.FC = () => {
 
       {/* 3. Android Battery Help Card & iPhone Home Screen Note */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div className="p-4 rounded-2xl bg-emerald-50/80 border border-emerald-200 text-xs text-emerald-950 space-y-2">
-          <div className="flex items-center gap-2 font-extrabold text-emerald-900">
-            <BatteryCharging size={16} className="shrink-0 text-emerald-700" />
+        <div className="p-4 rounded-2xl bg-emerald-500/12 border border-emerald-500/30 text-xs text-emerald-950 dark:text-emerald-100 space-y-2">
+          <div className="flex items-center gap-2 font-extrabold text-emerald-900 dark:text-emerald-200">
+            <BatteryCharging size={16} className="shrink-0 text-emerald-600 dark:text-emerald-300" />
             <span>Android phones: keep background pushes instant</span>
           </div>
-          <p className="text-[11px] text-emerald-900/90 leading-relaxed">
+          <p className="text-[11px] text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
             Some Android phones (Samsung, Tecno, Infinix, Xiaomi, Oppo) pause browser notifications when the app is closed to save battery. Set Battery to <strong>Unrestricted</strong>:
           </p>
-          <ol className="list-decimal pl-4 space-y-1 text-[11px] text-emerald-900/90 leading-relaxed">
+          <ol className="list-decimal pl-4 space-y-1 text-[11px] text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
             <li>
               Open Android <strong>Settings → Apps → Chrome</strong> (and <strong>WaveLink</strong> if installed).
             </li>
@@ -695,23 +695,23 @@ export const NotificationSettingsPanel: React.FC = () => {
           </ol>
         </div>
 
-        <div className="p-4 rounded-2xl bg-amber-50/90 border border-amber-200 text-xs text-amber-950 space-y-2">
-          <div className="flex items-center gap-2 font-extrabold text-amber-900">
-            <Info size={16} className="shrink-0 text-amber-700" />
+        <div className="p-4 rounded-2xl bg-amber-500/12 border border-amber-500/30 text-xs text-amber-950 dark:text-amber-100 space-y-2">
+          <div className="flex items-center gap-2 font-extrabold text-amber-900 dark:text-amber-200">
+            <Info size={16} className="shrink-0 text-amber-600 dark:text-amber-300" />
             <span>iPhone &amp; iPad note (iOS 16.4 or newer)</span>
           </div>
-          <p className="text-[11px] text-amber-900/90 leading-relaxed">
+          <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
             Apple only allows Web Push notifications on iPhone when WaveLink is installed to your <strong>Home Screen</strong> on <strong>iOS 16.4 or newer</strong>:
           </p>
-          <ol className="list-decimal pl-4 space-y-1 text-[11px] text-amber-900/90 leading-relaxed">
+          <ol className="list-decimal pl-4 space-y-1 text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
             <li className="flex items-center gap-1.5">
-              <Share size={12} className="shrink-0 text-amber-700" />
+              <Share size={12} className="shrink-0 text-amber-600 dark:text-amber-300" />
               <span>
                 Open WaveLink in <strong>Safari</strong> and tap the <strong>Share</strong> button.
               </span>
             </li>
             <li className="flex items-center gap-1.5">
-              <PlusSquare size={12} className="shrink-0 text-amber-700" />
+              <PlusSquare size={12} className="shrink-0 text-amber-600 dark:text-amber-300" />
               <span>
                 Tap <strong>Add to Home Screen</strong>, then open WaveLink from that Home Screen icon and tap <strong>Turn on notifications</strong>.
               </span>
@@ -721,19 +721,19 @@ export const NotificationSettingsPanel: React.FC = () => {
       </div>
 
       {/* 4. Master Switch */}
-      <div className="bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs">
+      <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-hairline)] p-5 shadow-xs">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div
               className={`p-2.5 rounded-xl ${
-                settings.masterEnabled ? 'bg-blue-600 text-white' : 'bg-stone-100 text-stone-500'
+                settings.masterEnabled ? 'bg-blue-600 text-white' : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
               }`}
             >
               {settings.masterEnabled ? <Bell size={18} /> : <BellOff size={18} />}
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h4 className="text-sm font-extrabold text-stone-900">
+                <h4 className="text-sm font-extrabold text-[var(--text-primary)]">
                   {language === 'sw' ? 'Swichi Kuu ya Arifa' : 'Master Notification Switch'}
                 </h4>
                 {isSaving && (
@@ -743,7 +743,7 @@ export const NotificationSettingsPanel: React.FC = () => {
                   </span>
                 )}
               </div>
-              <p className="text-xs text-stone-500 mt-0.5">
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                 {settings.masterEnabled
                   ? language === 'sw'
                     ? 'Aina zote za arifa ulizochagua hapa chini zimewashwa.'
@@ -761,7 +761,7 @@ export const NotificationSettingsPanel: React.FC = () => {
             aria-checked={settings.masterEnabled}
             onClick={() => handleUpdateSetting({ masterEnabled: !settings.masterEnabled })}
             className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-              settings.masterEnabled ? 'bg-blue-600' : 'bg-stone-300'
+              settings.masterEnabled ? 'bg-blue-600' : 'bg-slate-400/50 dark:bg-slate-600'
             }`}
           >
             <span
@@ -775,22 +775,22 @@ export const NotificationSettingsPanel: React.FC = () => {
 
       {/* 5. Per-Category Notification Toggles */}
       <div
-        className={`bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs space-y-4 transition-opacity ${
+        className={`bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-hairline)] p-5 shadow-xs space-y-4 transition-opacity ${
           settings.masterEnabled ? 'opacity-100' : 'opacity-50 pointer-events-none'
         }`}
       >
         <div>
-          <h4 className="text-sm font-extrabold text-stone-900">
+          <h4 className="text-sm font-extrabold text-[var(--text-primary)]">
             {language === 'sw' ? 'Aina za Arifa' : 'Notification Preferences'}
           </h4>
-          <p className="text-xs text-stone-500 mt-0.5">
+          <p className="text-xs text-[var(--text-secondary)] mt-0.5">
             {language === 'sw'
               ? 'Chagua ni arifa zipi ungependa kupokea kutoka kwenye seva ya WaveLink.'
               : 'Choose which alerts WaveLink sends to your phone and computer.'}
           </p>
         </div>
 
-        <div className="divide-y divide-stone-100">
+        <div className="divide-y divide-[var(--border-hairline)]">
           {categoryItems.map((item) => (
             <div
               key={item.key}
@@ -799,8 +799,8 @@ export const NotificationSettingsPanel: React.FC = () => {
               <div className="flex items-center gap-3 min-w-0">
                 <div className={`p-2 rounded-xl ${item.bg} shrink-0`}>{item.icon}</div>
                 <div className="min-w-0">
-                  <div className="text-xs sm:text-sm font-bold text-stone-900">{item.label}</div>
-                  <div className="text-[11px] text-stone-500">{item.desc}</div>
+                  <div className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">{item.label}</div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">{item.desc}</div>
                 </div>
               </div>
 
@@ -810,7 +810,7 @@ export const NotificationSettingsPanel: React.FC = () => {
                 aria-checked={item.checked}
                 onClick={() => handleUpdateSetting({ [item.key]: !item.checked })}
                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                  item.checked ? 'bg-blue-600' : 'bg-stone-300'
+                  item.checked ? 'bg-blue-600' : 'bg-slate-400/50 dark:bg-slate-600'
                 }`}
               >
                 <span
@@ -826,20 +826,20 @@ export const NotificationSettingsPanel: React.FC = () => {
 
       {/* 6. Message Preview Privacy Control */}
       <div
-        className={`bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs space-y-3 transition-opacity ${
+        className={`bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-hairline)] p-5 shadow-xs space-y-3 transition-opacity ${
           settings.masterEnabled ? 'opacity-100' : 'opacity-50 pointer-events-none'
         }`}
       >
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-indigo-50 text-indigo-600">
+            <div className="p-2.5 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
               {settings.showMessagePreviews ? <Eye size={18} /> : <EyeOff size={18} />}
             </div>
             <div>
-              <h4 className="text-sm font-extrabold text-stone-900">
+              <h4 className="text-sm font-extrabold text-[var(--text-primary)]">
                 Show Short Message Previews
               </h4>
-              <p className="text-xs text-stone-500 mt-0.5">
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                 Push alerts always use private fixed labels (&ldquo;New message&rdquo;, &ldquo;Sent a photo&rdquo;, &ldquo;Voice note&rdquo;); this switch controls in-app previews.
               </p>
             </div>
@@ -853,7 +853,7 @@ export const NotificationSettingsPanel: React.FC = () => {
               handleUpdateSetting({ showMessagePreviews: !settings.showMessagePreviews })
             }
             className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-              settings.showMessagePreviews ? 'bg-blue-600' : 'bg-stone-300'
+              settings.showMessagePreviews ? 'bg-blue-600' : 'bg-slate-400/50 dark:bg-slate-600'
             }`}
           >
             <span
@@ -867,18 +867,18 @@ export const NotificationSettingsPanel: React.FC = () => {
 
       {/* 7. Quiet Hours */}
       <div
-        className={`bg-white rounded-2xl border border-stone-200/90 p-5 shadow-xs space-y-4 transition-opacity ${
+        className={`bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-hairline)] p-5 shadow-xs space-y-4 transition-opacity ${
           settings.masterEnabled ? 'opacity-100' : 'opacity-50 pointer-events-none'
         }`}
       >
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-slate-100 text-slate-700">
+            <div className="p-2.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-primary)]">
               <Moon size={18} />
             </div>
             <div>
-              <h4 className="text-sm font-extrabold text-stone-900">Quiet Hours</h4>
-              <p className="text-xs text-stone-500 mt-0.5">
+              <h4 className="text-sm font-extrabold text-[var(--text-primary)]">Quiet Hours</h4>
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                 Silence non-urgent alerts during rest hours (default 21:00–07:00).
               </p>
             </div>
@@ -895,7 +895,7 @@ export const NotificationSettingsPanel: React.FC = () => {
               })
             }
             className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-              settings.quietHoursEnabled ? 'bg-blue-600' : 'bg-stone-300'
+              settings.quietHoursEnabled ? 'bg-blue-600' : 'bg-slate-400/50 dark:bg-slate-600'
             }`}
           >
             <span
@@ -907,9 +907,9 @@ export const NotificationSettingsPanel: React.FC = () => {
         </div>
 
         {settings.quietHoursEnabled && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-stone-100">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--border-hairline)]">
             <div>
-              <label className="block text-[11px] font-bold text-stone-600 mb-1">
+              <label className="block text-[11px] font-bold text-[var(--text-secondary)] mb-1">
                 Quiet Hours Start
               </label>
               <input
@@ -921,11 +921,11 @@ export const NotificationSettingsPanel: React.FC = () => {
                     quietHoursExplicitlyConfigured: true
                   })
                 }
-                className="w-full px-3.5 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs font-bold text-stone-900 focus:outline-none focus:border-blue-600"
+                className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)] focus:outline-none focus:border-blue-600"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-bold text-stone-600 mb-1">
+              <label className="block text-[11px] font-bold text-[var(--text-secondary)] mb-1">
                 Quiet Hours End
               </label>
               <input
@@ -937,7 +937,7 @@ export const NotificationSettingsPanel: React.FC = () => {
                     quietHoursExplicitlyConfigured: true
                   })
                 }
-                className="w-full px-3.5 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs font-bold text-stone-900 focus:outline-none focus:border-blue-600"
+                className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)] focus:outline-none focus:border-blue-600"
               />
             </div>
           </div>
@@ -945,7 +945,7 @@ export const NotificationSettingsPanel: React.FC = () => {
       </div>
 
       {/* Security Note */}
-      <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/80 flex items-center gap-2.5 text-[11px] text-stone-500">
+      <div className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center gap-2.5 text-[11px] text-[var(--text-secondary)]">
         <ShieldCheck size={15} className="text-emerald-600 shrink-0" />
         <span>
           Privacy-first push: server-built fixed alert text (&ldquo;New message&rdquo;, &ldquo;Sent a photo&rdquo;, &ldquo;Voice note&rdquo;, &ldquo;Incoming call&rdquo;), strict sign-in verification, rate limits, and per-device unsubscribe when you sign out.

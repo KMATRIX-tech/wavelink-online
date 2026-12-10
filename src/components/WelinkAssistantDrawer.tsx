@@ -595,9 +595,8 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
   const todayKey = new Date().toISOString().slice(0, 10);
   const dailyCountKey = `wavelink_ai_img_count_${todayKey}`;
   const usedTodayCount = Number(localStorage.getItem(dailyCountKey) || '0');
-  const freeDailyLimit = 1;
   const proDailyLimit = 25;
-  const canGenerateToday = isProEffective ? usedTodayCount < proDailyLimit : usedTodayCount < freeDailyLimit;
+  const canGenerateToday = usedTodayCount < proDailyLimit;
 
   const handleGenerateImage = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -607,13 +606,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
     setTryProNote(null);
 
     if (!canGenerateToday) {
-      if (!isProEffective) {
-        setTryProNote(
-          "You've enjoyed your 1 free AI image for today! Try Pro in your Profile for more daily AI image creations."
-        );
-      } else {
-        setImageError("You've reached today's image limit. Please try again tomorrow!");
-      }
+      setImageError("You've reached today's 25 AI image creations limit. Please try again tomorrow!");
       return;
     }
 
@@ -1748,49 +1741,16 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
           {mode === 'image' && (
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
               {/* Daily Image Allowance Note */}
-              <div className="p-3.5 rounded-2xl bg-white border border-[var(--border-hairline,#EFECE6)] flex items-center justify-between gap-2 text-xs shadow-2xs">
+              <div className="p-3.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] flex items-center justify-between gap-2 text-xs shadow-2xs">
                 <div className="flex items-center gap-2">
                   <Sparkles size={16} className="text-[#0D9488] shrink-0" />
-                  <span className="text-[var(--text-primary,#1C1917)] font-semibold">
-                    {isProEffective
-                      ? `WaveLink Pro: ${Math.max(0, proDailyLimit - usedTodayCount)} AI images remaining today`
-                      : usedTodayCount < freeDailyLimit
-                      ? '1 free AI image available today'
-                      : "Today's 1 free AI image has been used"}
+                  <span className="text-[var(--text-primary)] font-semibold">
+                    {`${Math.max(0, proDailyLimit - usedTodayCount)} AI images remaining today`}
                   </span>
                 </div>
-                {!isProEffective && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenUpgrade();
-                    }}
-                    className="text-xs font-extrabold text-[var(--accent-primary,#2563EB)] hover:underline shrink-0"
-                  >
-                    Try Pro
-                  </button>
-                )}
               </div>
 
-              {/* Gentle Try Pro Note when free user taps after using daily free image */}
-              {tryProNote && (
-                <div className="p-4 rounded-2xl bg-amber-50/90 border border-amber-200 text-stone-800 text-xs flex items-center justify-between gap-3">
-                  <span>{tryProNote}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenUpgrade();
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-white border border-amber-300 text-amber-900 font-extrabold shrink-0 hover:bg-amber-100 transition"
-                  >
-                    Try Pro
-                  </button>
-                </div>
-              )}
-
-              <div className="bg-white rounded-3xl p-5 border border-[var(--border-hairline,#EFECE6)] shadow-xs space-y-4">
+              <div className="bg-[var(--bg-surface)] rounded-3xl p-5 border border-[var(--border-hairline)] shadow-xs space-y-4">
                 <div>
                   <h3 className="text-base font-extrabold text-[var(--text-primary,#1C1917)]">
                     Create an AI Image

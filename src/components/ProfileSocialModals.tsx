@@ -92,16 +92,6 @@ export function computeProfileBadges(
       icon: <Flame size={14} className="text-amber-500 shrink-0" />
     },
     {
-      id: 'pro',
-      labelEn: 'Pro Member',
-      labelSw: 'Mwanachama wa Pro',
-      howEarnedEn: 'Earned by subscribing to WaveLink Pro or activating a Pro Creator pass.',
-      howEarnedSw: 'Imepatikana kwa kujiunga na WaveLink Pro.',
-      earned: isPro,
-      accentClass: 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-500/30',
-      icon: <Crown size={14} className="text-purple-500 shrink-0" />
-    },
-    {
       id: 'verified',
       labelEn: 'Verified',
       labelSw: 'Imethibitishwa',

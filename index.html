@@ -71,12 +71,21 @@
     }
     </script>
   </head>
-  <body class="bg-[#F8FAFC] text-[#0F172A] antialiased selection:bg-blue-500 selection:text-white min-h-screen">
+  <body class="antialiased selection:bg-blue-500 selection:text-white min-h-screen">
     <div id="root"></div>
     <script>
       (function () {
         try {
         var root = document.documentElement;
+        var savedTheme = (localStorage.getItem('wavelink_appearance_theme') || '').toLowerCase();
+        var savedMode = (localStorage.getItem('wavelink_theme_mode') || '').toLowerCase();
+        var isDark =
+          savedMode === 'dark' ||
+          ['midnight', 'dark', 'night', 'neon', 'galaxy', 'racing', 'amethyst', 'obsidian'].includes(savedTheme);
+        root.setAttribute('data-theme', isDark ? 'midnight' : 'ocean');
+        root.setAttribute('data-theme-mode', isDark ? 'dark' : 'light');
+        if (isDark) root.classList.add('dark');
+        else root.classList.remove('dark');
         var baselineHeight = window.innerHeight;
         var rafId = null;
 

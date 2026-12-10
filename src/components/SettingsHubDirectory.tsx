@@ -26,7 +26,10 @@ import {
   CheckCircle2,
   AlertTriangle,
   Database,
+  Sun,
+  Moon,
 } from 'lucide-react';
+import { useTheme } from '../context/ThemeContext';
 import {
   Button,
   Card,
@@ -94,10 +97,10 @@ export function getSettingsGroupsMeta(isSw: boolean): SettingsGroupMeta[] {
     },
     {
       id: 'appearance',
-      title: isSw ? 'Muonekano na Lugha' : 'Display & Regional Style',
+      title: isSw ? 'Mandhari, Muonekano na Lugha' : 'Theme, Display & Regional Style',
       subtitle: isSw
-        ? 'Lite Mode, Hali Rahisi, lugha, nchi na Kanga'
-        : 'Lite Mode, Simple Mode, language, country & Kanga',
+        ? 'Mwanga/Giza (Dark Mode), Lite Mode, lugha, nchi na Kanga'
+        : 'Light & Dark Mode, Lite Mode, Simple Mode, language & Kanga',
       icon: <Compass size={17} />,
       iconBg: 'bg-teal-500/15 text-[#0D9488]',
     },
@@ -216,6 +219,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
   onSetLanguage,
 }) => {
   const isSw = language === 'sw';
+  const { isDarkTheme, saveAppearanceTheme } = useTheme();
   const [searchQuery, setSearchQuery] = useState('');
   const [legalDoc, setLegalDoc] = useState<LegalDocType | null>(null);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
@@ -546,13 +550,45 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         },
       },
 
-      // 4. Display, Language & Kanga Pattern
+      // 4. Theme, Display, Language & Kanga Pattern
+      {
+        id: 'theme_mode_toggle',
+        group: 'appearance',
+        title: isSw ? 'Mandhari ya Giza (Dark Mode)' : 'Dark Mode',
+        subtitle: isDarkTheme
+          ? isSw
+            ? 'Imewashwa (Midnight Wave) • Zima kurudi Mandhari ya Mwanga'
+            : 'ON (Midnight Wave) • Switch off for Light Ocean Mode'
+          : isSw
+          ? 'Imezimwa (Ocean Light) • Washa kwa mandhari tulivu ya usiku'
+          : 'OFF (Ocean Light) • Toggle on for comfortable dark layout',
+        keywords: 'theme dark mode light mode appearance midnight ocean mandhari giza mwanga',
+        icon: isDarkTheme ? <Moon size={16} /> : <Sun size={16} />,
+        iconBg: isDarkTheme ? 'bg-indigo-500/20 text-indigo-400' : 'bg-amber-500/15 text-amber-600',
+        badge: isDarkTheme ? 'Dark' : 'Light',
+        kind: 'toggle',
+        checked: isDarkTheme,
+        onToggle: (next) => {
+          const targetTheme = next ? 'midnight' : 'ocean';
+          void saveAppearanceTheme(targetTheme);
+          emitAppToast(
+            next
+              ? isSw
+                ? 'Mandhari ya Giza imewashwa'
+                : 'Dark Mode enabled'
+              : isSw
+              ? 'Mandhari ya Mwanga imewashwa'
+              : 'Light Mode enabled',
+            'success'
+          );
+        },
+      },
       {
         id: 'appearance_themes',
         group: 'appearance',
-        title: isSw ? 'Lugha za Afrika, Nchi na Sarafu' : 'Languages, Country & Currency',
-        subtitle: 'Switch Swahili/English, pick your country flag & local currency (TZS/KES/UGX)',
-        keywords: 'language swahili english country region currency kanga kitenge display',
+        title: isSw ? 'Mandhari, Lugha za Afrika na Nchi' : 'Theme Cards, Languages & Country',
+        subtitle: 'Choose Light/Dark theme, Swahili/English, country flag & currency (TZS/KES/UGX)',
+        keywords: 'theme light dark language swahili english country region currency kanga kitenge display',
         icon: <Compass size={16} />,
         iconBg: 'bg-teal-500/15 text-[#0D9488]',
         kind: 'link',
@@ -819,12 +855,14 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       showChatNotes,
       isKangaAccentOn,
       isAccountUnder18,
+      isDarkTheme,
       isLiteMode,
       isSimpleMode,
       isDataSaverOn,
       formattedSaved,
       isOnline,
       isLoggingOut,
+      saveAppearanceTheme,
       onSelectSection,
       onOpenWhatsNew,
       onUpdateUserProfile,

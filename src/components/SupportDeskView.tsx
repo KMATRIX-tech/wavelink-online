@@ -1349,12 +1349,12 @@ export const SupportDeskView: React.FC = () => {
                 <Scale size={19} />
               </div>
               <div>
-                <h3 className="font-extrabold text-base text-[#1C1917]">
+                <h3 className="font-extrabold text-base text-[var(--text-primary)]">
                   {helpLang === 'sw'
                     ? '5. Kata Rufaa kwa Chapisho Lililofichwa au Akaunti Iliyofungiwa'
                     : '5. Appeal Hidden Content or Account Suspension'}
                 </h3>
-                <p className="text-xs text-[#78716C]">
+                <p className="text-xs text-[var(--text-secondary)]">
                   {helpLang === 'sw'
                     ? 'Ikiwa chapisho lako limefichwa kiotomatiki baada ya ripoti au akaunti yako imezuiwa, tuma rufaa hapa.'
                     : 'If your post, comment, or reel was auto-hidden for review or your account was restricted, submit an appeal for Moderator/Owner review.'}
@@ -1364,13 +1364,13 @@ export const SupportDeskView: React.FC = () => {
 
             <form onSubmit={handleSubmitAppeal} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                <label className="block text-xs font-bold text-[var(--text-primary)] mb-1">
                   {helpLang === 'sw' ? 'Aina ya Rufaa' : 'Appeal Type'}
                 </label>
                 <select
                   value={appealType}
                   onChange={(e) => setAppealType(e.target.value as any)}
-                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs font-bold text-[#1C1917]"
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)]"
                 >
                   <option value="hidden_post">Hidden Post</option>
                   <option value="hidden_comment">Hidden Comment</option>
@@ -1380,7 +1380,7 @@ export const SupportDeskView: React.FC = () => {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                <label className="block text-xs font-bold text-[var(--text-primary)] mb-1">
                   {helpLang === 'sw'
                     ? 'Kitambulisho cha Chapisho (Hiari)'
                     : 'Post / Content ID (Optional)'}
@@ -1390,12 +1390,12 @@ export const SupportDeskView: React.FC = () => {
                   value={appealTargetId}
                   onChange={(e) => setAppealTargetId(e.target.value)}
                   placeholder="Leave blank if appealing your account status"
-                  className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[#1C1917]"
+                  className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)]"
                 />
               </div>
 
               <div className="sm:col-span-3">
-                <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                <label className="block text-xs font-bold text-[var(--text-primary)] mb-1">
                   {helpLang === 'sw' ? 'Maelezo ya Rufaa Yako' : 'Why should this be restored?'}
                 </label>
                 <textarea
@@ -1408,7 +1408,7 @@ export const SupportDeskView: React.FC = () => {
                       ? 'Eleza kwa ufupi kwa nini maudhui haya au akaunti yako inapaswa kurejeshwa...'
                       : 'Explain briefly why your content follows WaveLink Community Guidelines...'
                   }
-                  className="w-full p-3 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[#1C1917] resize-none"
+                  className="w-full p-3 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)] resize-none"
                 />
               </div>
 
@@ -1430,7 +1430,7 @@ export const SupportDeskView: React.FC = () => {
             {/* Existing Appeals Status */}
             {myAppeals.length > 0 && (
               <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2">
-                <span className="text-xs font-extrabold text-[#1C1917] block">
+                <span className="text-xs font-extrabold text-[var(--text-primary)] block">
                   {helpLang === 'sw' ? 'Hali ya Rufaa Zako:' : 'Your Submitted Appeals:'}
                 </span>
                 {myAppeals.slice(0, 5).map((app) => (
@@ -1439,10 +1439,10 @@ export const SupportDeskView: React.FC = () => {
                     className="p-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-between gap-3 text-xs"
                   >
                     <div>
-                      <span className="font-extrabold text-[#1C1917]">
+                      <span className="font-extrabold text-[var(--text-primary)]">
                         {(app.appealType || app.targetType || 'appeal').replace(/_/g, ' ').toUpperCase()}
                       </span>
-                      <p className="text-[11px] text-[#57534E] line-clamp-1">{app.reason}</p>
+                      <p className="text-[11px] text-[var(--text-secondary)] line-clamp-1">{app.reason}</p>
                       {(app.reviewNote || app.resolutionNote) && (
                         <p className="text-[11px] font-bold text-[#2563EB] mt-0.5">
                           Moderator Note: {app.reviewNote || app.resolutionNote}
@@ -1476,7 +1476,7 @@ export const SupportDeskView: React.FC = () => {
           {/* Left Column: Ticket Submission Form & Ticket List */}
           <div className="lg:col-span-5 space-y-6">
             <div className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-3xl p-5 shadow-xs">
-              <h3 className="font-bold text-[#1C1917] text-sm mb-3 flex items-center gap-2">
+              <h3 className="font-bold text-[var(--text-primary)] text-sm mb-3 flex items-center gap-2">
                 <MessageSquare size={16} className="text-[#2563EB]" />
                 <span>
                   {helpLang === 'sw'
@@ -1486,8 +1486,8 @@ export const SupportDeskView: React.FC = () => {
               </h3>
 
               {submissionConfirmation && (
-                <div className="mb-4 p-3.5 rounded-2xl bg-teal-50 border border-teal-200 text-teal-950 text-xs space-y-1">
-                  <div className="flex items-center gap-2 font-extrabold text-[#0D9488]">
+                <div className="mb-4 p-3.5 rounded-2xl bg-teal-500/12 border border-teal-500/30 text-teal-800 dark:text-teal-200 text-xs space-y-1">
+                  <div className="flex items-center gap-2 font-extrabold text-[#0D9488] dark:text-teal-300">
                     <CheckCircle2 size={15} className="shrink-0" />
                     <span>Automatic Confirmation: #{submissionConfirmation.reference}</span>
                   </div>
@@ -1497,16 +1497,16 @@ export const SupportDeskView: React.FC = () => {
 
               <form onSubmit={handleSubmitTicket} className="space-y-3.5">
                 <div>
-                  <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                  <label className="block text-xs font-bold text-[var(--text-primary)] mb-1">
                     {helpLang === 'sw' ? 'Mada' : 'Topic'}
                   </label>
                   <select
                     value={ticketTopic}
                     onChange={(e) => setTicketTopic(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-[#FAF7F2] border border-[#D6D3CD] text-xs font-bold text-[#1C1917]"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)]"
                   >
                     <option value="general_support">General Support</option>
-                    <option value="payments">WaveLink Pro &amp; Mobile Money</option>
+                    <option value="payments">Creator Verification &amp; Mobile Money</option>
                     <option value="passwords">Sign-Up, Password &amp; Verification</option>
                     <option value="calls">Voice &amp; Video Calls</option>
                     <option value="safety">Safety Report &amp; Moderation</option>
@@ -1515,7 +1515,7 @@ export const SupportDeskView: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                  <label className="block text-xs font-bold text-[var(--text-primary)] mb-1">
                     Subject / Summary
                   </label>
                   <input
@@ -1523,13 +1523,13 @@ export const SupportDeskView: React.FC = () => {
                     required
                     value={subject}
                     onChange={(e) => setSubject(e.target.value)}
-                    placeholder="e.g. Account question, Pro verification, technical help"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF7F2] border border-[#D6D3CD] text-xs sm:text-sm text-[#1C1917] placeholder-[#57534E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+                    placeholder="e.g. Account question, verification, technical help"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs sm:text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                  <label className="block text-xs font-bold text-[var(--text-primary)] mb-1">
                     Message Details
                   </label>
                   <textarea
@@ -1538,7 +1538,7 @@ export const SupportDeskView: React.FC = () => {
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
                     placeholder="Describe your issue or feedback in detail..."
-                    className="w-full p-3.5 rounded-xl bg-[#FAF7F2] border border-[#D6D3CD] text-xs sm:text-sm text-[#1C1917] placeholder-[#57534E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB] resize-none"
+                    className="w-full p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs sm:text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[#2563EB] resize-none"
                   />
                 </div>
 
@@ -1555,16 +1555,16 @@ export const SupportDeskView: React.FC = () => {
 
             {/* Ticket list summary */}
             <div className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-3xl p-5 shadow-xs">
-              <h4 className="font-extrabold text-xs uppercase tracking-wider text-[#57534E] mb-3">
+              <h4 className="font-extrabold text-xs uppercase tracking-wider text-[var(--text-secondary)] mb-3">
                 {canManageTickets ? 'All Member Support Tickets' : 'Your Submitted Tickets'} ({tickets.length})
               </h4>
 
               {isLoadingTickets ? (
-                <div className="py-6 text-center text-xs font-medium text-[#57534E]">
+                <div className="py-6 text-center text-xs font-medium text-[var(--text-secondary)]">
                   Loading tickets...
                 </div>
               ) : tickets.length === 0 ? (
-                <div className="text-center py-6 text-[#57534E] text-xs">
+                <div className="text-center py-6 text-[var(--text-secondary)] text-xs">
                   <Inbox size={24} className="mx-auto mb-1 text-[#2563EB]/60" />
                   No support tickets found.
                 </div>
@@ -1576,17 +1576,17 @@ export const SupportDeskView: React.FC = () => {
                       onClick={() => setSelectedTicket(t)}
                       className={`p-3 rounded-2xl cursor-pointer border transition text-left ${
                         selectedTicket?.id === t.id
-                          ? 'border-[#2563EB] bg-blue-50/80'
-                          : 'border-[#EFECE6] bg-[#FAF7F2]/60 hover:bg-[#FAF7F2]'
+                          ? 'border-[#2563EB] bg-blue-500/12'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:border-[var(--border-subtle)]'
                       }`}
                     >
                       <div className="flex items-center justify-between mb-1 gap-1.5">
-                        <span className="font-bold text-xs text-[#1C1917] truncate max-w-[165px]">
+                        <span className="font-bold text-xs text-[var(--text-primary)] truncate max-w-[165px]">
                           {t.subject}
                         </span>
                         <div className="flex items-center gap-1 shrink-0">
                           {t.source === 'support_bot' && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-[#0D9488] border border-teal-200">
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-teal-500/15 text-teal-600 dark:text-teal-300 border border-teal-500/30">
                               <Bot size={10} />
                               <span>Bot</span>
                             </span>
@@ -1599,10 +1599,10 @@ export const SupportDeskView: React.FC = () => {
                           Ref: #{t.confirmationReference}
                         </div>
                       )}
-                      <p className="text-xs text-[#57534E] line-clamp-1 mb-1.5">
+                      <p className="text-xs text-[var(--text-secondary)] line-clamp-1 mb-1.5">
                         {t.summary || t.message}
                       </p>
-                      <div className="flex items-center justify-between text-[11px] font-medium text-[#57534E]">
+                      <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
                         <span className="truncate max-w-[140px]">
                           {t.userName || formatTicketUserEmail(t.userEmail)}
                         </span>
@@ -1619,32 +1619,32 @@ export const SupportDeskView: React.FC = () => {
           <div className="lg:col-span-7">
             {selectedTicket ? (
               <div className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-3xl p-6 shadow-xs space-y-5">
-                <div className="flex items-start justify-between border-b border-[#EFECE6] pb-4 gap-3">
+                <div className="flex items-start justify-between border-b border-[var(--border-hairline)] pb-4 gap-3">
                   <div>
                     <div className="flex items-center gap-2 mb-1.5 flex-wrap">
                       {getStatusBadge(selectedTicket.status)}
                       {selectedTicket.confirmationReference && (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-[#0D9488] border border-emerald-200 text-[10px] font-mono font-extrabold">
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-extrabold">
                           Confirmed #{selectedTicket.confirmationReference}
                         </span>
                       )}
                       {selectedTicket.source === 'support_bot' && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-teal-50 text-[#0D9488] border border-teal-200">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30">
                           <Bot size={12} />
                           <span>Escalated by WaveLink Support Bot</span>
                         </span>
                       )}
                       {selectedTicket.topic && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-blue-50 text-[#2563EB] border border-blue-200">
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-blue-500/15 text-blue-600 dark:text-blue-300 border border-blue-500/30">
                           {selectedTicket.topic.replace(/_/g, ' ')}
                         </span>
                       )}
                     </div>
-                    <h3 className="text-lg font-extrabold text-[#1C1917]">
+                    <h3 className="text-lg font-extrabold text-[var(--text-primary)]">
                       {selectedTicket.subject}
                     </h3>
-                    <p className="text-xs text-[#57534E] mt-1">
-                      Member: <span className="font-bold text-[#1C1917]">{selectedTicket.userName}</span>{' '}
+                    <p className="text-xs text-[var(--text-secondary)] mt-1">
+                      Member: <span className="font-bold text-[var(--text-primary)]">{selectedTicket.userName}</span>{' '}
                       {!isSupportHelper && `(${formatTicketUserEmail(selectedTicket.userEmail)})`} •{' '}
                       {new Date(selectedTicket.createdAt).toLocaleString()}
                     </p>
@@ -1663,7 +1663,7 @@ export const SupportDeskView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="px-2 py-1 rounded-lg bg-stone-100 text-stone-700 text-xs font-semibold"
+                          className="px-2 py-1 rounded-lg bg-[var(--bg-subtle)] text-[var(--text-primary)] text-xs font-semibold"
                         >
                           Cancel
                         </button>
@@ -1672,7 +1672,7 @@ export const SupportDeskView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(selectedTicket.id)}
-                        className="p-2 text-[#57534E] hover:text-rose-600 rounded-lg transition"
+                        className="p-2 text-[var(--text-secondary)] hover:text-rose-600 rounded-lg transition"
                         title="Delete Ticket"
                       >
                         <Trash2 size={16} />
@@ -1681,20 +1681,20 @@ export const SupportDeskView: React.FC = () => {
                 </div>
 
                 {/* User Original Message */}
-                <div className="p-4 rounded-2xl bg-[#FAF7F2] border border-[#EFECE6]">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#57534E] block mb-1">
+                <div className="p-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)] block mb-1">
                     Member Inquiry:
                   </span>
-                  <p className="text-sm text-[#1C1917] whitespace-pre-wrap leading-relaxed">
+                  <p className="text-sm text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
                     {selectedTicket.message}
                   </p>
                 </div>
 
                 {/* Staff Reply (if exists) */}
                 {selectedTicket.adminReply && (
-                  <div className="p-4 rounded-2xl bg-blue-50/80 border border-blue-200">
+                  <div className="p-4 rounded-2xl bg-blue-500/12 border border-blue-500/30">
                     <div className="flex items-center justify-between mb-1.5 flex-wrap gap-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-300">
                         Official Support Response ({selectedTicket.repliedByName || 'WaveLink Support'}):
                       </span>
                       <CrystalBadge
@@ -1707,7 +1707,7 @@ export const SupportDeskView: React.FC = () => {
                         size="sm"
                       />
                     </div>
-                    <p className="text-sm text-[#1C1917] whitespace-pre-wrap leading-relaxed">
+                    <p className="text-sm text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
                       {selectedTicket.adminReply}
                     </p>
                   </div>
@@ -1715,9 +1715,9 @@ export const SupportDeskView: React.FC = () => {
 
                 {/* Staff Response Composer (Owner, Moderator, or Support Helper) */}
                 {canManageTickets ? (
-                  <div className="pt-4 border-t border-[#EFECE6] space-y-3.5">
+                  <div className="pt-4 border-t border-[var(--border-hairline)] space-y-3.5">
                     <div className="space-y-2">
-                      <span className="text-xs font-extrabold text-[#1C1917] flex items-center gap-1.5">
+                      <span className="text-xs font-extrabold text-[var(--text-primary)] flex items-center gap-1.5">
                         <Zap size={14} className="text-[#0D9488]" />
                         <span>One-Tap Reply &amp; Resolve:</span>
                       </span>
@@ -1730,7 +1730,7 @@ export const SupportDeskView: React.FC = () => {
                             onClick={() =>
                               sendAdminReplyToTicket(selectedTicket, preset.text, 'resolved')
                             }
-                            className="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0D9488] border border-teal-200 text-xs font-bold transition active:scale-95 disabled:opacity-50"
+                            className="px-3 py-1.5 rounded-xl bg-teal-500/12 hover:bg-teal-500/20 text-teal-700 dark:text-teal-300 border border-teal-500/30 text-xs font-bold transition active:scale-95 disabled:opacity-50"
                             title={preset.text}
                           >
                             {preset.label}
@@ -1739,7 +1739,7 @@ export const SupportDeskView: React.FC = () => {
                       </div>
                     </div>
 
-                    <h4 className="text-xs font-bold text-[#1C1917] flex items-center gap-1.5 pt-1">
+                    <h4 className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5 pt-1">
                       <Shield size={14} className="text-[#2563EB]" />
                       <span>
                         {isSupportHelper ? 'Support Helper Reply:' : 'Official Admin Reply:'}
@@ -1751,16 +1751,16 @@ export const SupportDeskView: React.FC = () => {
                       value={replyText}
                       onChange={(e) => setReplyText(e.target.value)}
                       placeholder="Type helpful response to this member..."
-                      className="w-full p-3 rounded-xl bg-[#FAF7F2] border border-[#D6D3CD] text-xs sm:text-sm text-[#1C1917] placeholder-[#57534E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB] resize-none"
+                      className="w-full p-3 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs sm:text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[#2563EB] resize-none"
                     />
 
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-[#57534E] font-bold">Update Status:</span>
+                        <span className="text-xs text-[var(--text-secondary)] font-bold">Update Status:</span>
                         <select
                           value={newStatus}
                           onChange={(e) => setNewStatus(e.target.value as TicketStatus)}
-                          className="py-1.5 px-3 rounded-xl bg-[#FAF7F2] border border-[#D6D3CD] text-xs font-bold text-[#1C1917]"
+                          className="py-1.5 px-3 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)]"
                         >
                           <option value="in_progress">In Progress</option>
                           <option value="resolved">Resolved</option>
@@ -1780,8 +1780,8 @@ export const SupportDeskView: React.FC = () => {
                     </div>
                   </div>
                 ) : !selectedTicket.adminReply ? (
-                  <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex items-center gap-2">
-                    <Clock size={16} className="shrink-0 text-amber-600" />
+                  <div className="p-4 rounded-2xl bg-amber-500/12 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs font-medium flex items-center gap-2">
+                    <Clock size={16} className="shrink-0 text-amber-500" />
                     <span>
                       Automatic confirmation sent! Your ticket is in the support queue and its status will update live here.
                     </span>
@@ -1791,10 +1791,10 @@ export const SupportDeskView: React.FC = () => {
             ) : (
               <div className="h-full min-h-[300px] flex flex-col items-center justify-center p-8 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-3xl text-center">
                 <Inbox size={40} className="mb-2 text-[#2563EB]/60" />
-                <p className="font-bold text-sm text-[#1C1917]">
+                <p className="font-bold text-sm text-[var(--text-primary)]">
                   Select a ticket to view status &amp; conversation
                 </p>
-                <p className="text-xs text-[#57534E] max-w-xs mt-1">
+                <p className="text-xs text-[var(--text-secondary)] max-w-xs mt-1">
                   Click on any ticket on the left to track its live status (Open → In Progress → Resolved).
                 </p>
               </div>

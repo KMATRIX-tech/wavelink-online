@@ -84,6 +84,25 @@
   --text-secondary: #334155;
 }
 
+html.dark {
+  --status-success: #34D399;
+  --status-success-bg: rgba(16, 185, 129, 0.16);
+  --status-warning: #FBBF24;
+  --status-warning-bg: rgba(245, 158, 11, 0.16);
+  --status-danger: #FB7185;
+  --status-danger-bg: rgba(244, 63, 94, 0.16);
+  --status-info: #60A5FA;
+  --status-info-bg: rgba(59, 130, 246, 0.18);
+  --text-secondary: #CBD5E1;
+  --skeleton-base: rgba(148, 163, 184, 0.16);
+  --skeleton-highlight: rgba(148, 163, 184, 0.28);
+  --shadow-xs: 0 1px 2px rgba(2, 6, 23, 0.32);
+  --shadow-sm: 0 2px 8px rgba(2, 6, 23, 0.4);
+  --shadow-md: 0 8px 22px rgba(2, 6, 23, 0.48);
+  --shadow-lg: 0 14px 36px rgba(2, 6, 23, 0.56);
+  --shadow-xl: 0 22px 52px rgba(2, 6, 23, 0.66);
+}
+
 /* ============================================================================
    UNIFIED ICON STROKE WIDTH (Single Lucide Icon Set)
    ============================================================================ */
@@ -274,9 +293,16 @@ button:disabled,
    LITE MODE OVERRIDES (Weak phones <=4GB RAM / <=4 cores / 2g-3g / saveData)
    No blur, no animated backgrounds, solid colors, instant transitions.
    ============================================================================ */
-html[data-lite-mode="true"] {
+html:not(.dark)[data-lite-mode="true"] {
   --theme-bg-image: none !important;
   --bg-surface: #FFFFFF;
+}
+
+html.dark[data-lite-mode="true"] {
+  --theme-bg-image: none !important;
+  --bg-canvas: #090D16;
+  --bg-surface: #111827;
+  --bg-subtle: #1E293B;
 }
 
 html[data-lite-mode="true"] *,

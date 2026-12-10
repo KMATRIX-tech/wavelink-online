@@ -14,9 +14,8 @@ import { collection, query, orderBy, getDocs, where, limit } from 'firebase/fire
 import { UserProfile } from '../types';
 import { CrystalBadge } from './CrystalBadge';
 import { UserDirectorySkeleton } from './PostSkeleton';
-import { Users, Search, MessageSquare, Shield, AlertTriangle, ShieldAlert, Lock, Star, Sparkles, X, UserPlus, Check, RefreshCw } from 'lucide-react';
-import { isSuperAdminEmail, ADMIN_EMAIL } from '../firebase';
-import { MobileMoneyPaymentModal } from './MobileMoneyPaymentModal';
+import { Users, Search, MessageSquare, Shield, AlertTriangle, ShieldAlert, Sparkles, UserPlus, Check, RefreshCw } from 'lucide-react';
+import { isSuperAdminEmail } from '../firebase';
 import { toggleFollowUser } from '../services/notificationService';
 import { QuotaExceededBanner } from './QuotaExceededBanner';
 import { Avatar } from './Avatar';
@@ -55,23 +54,15 @@ interface UserDirectoryViewProps {
 }
 
 export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartChat }) => {
-  const { currentUser, userProfile, canTalkToAdmin, isSuperAdmin, isSubAdmin } = useAuth();
+  const { currentUser, userProfile, isSuperAdmin, isSubAdmin } = useAuth();
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [directoryError, setDirectoryError] = useState<{ message: string; isQuota: boolean } | null>(null);
-  const [showAdminLockModal, setShowAdminLockModal] = useState(false);
-  const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [followingMap, setFollowingMap] = useState<Record<string, boolean>>({});
 
   const handleMessageClick = (targetUser: UserProfile) => {
-    const isTargetAdmin = isSuperAdminEmail(targetUser.email, targetUser.role);
-    // Requirement 8: only admins or verified pple with the bluestar can talk to the admin
-    if (isTargetAdmin && !canTalkToAdmin) {
-      setShowAdminLockModal(true);
-      return;
-    }
     onStartChat(targetUser.id);
   };
 
@@ -365,23 +356,10 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
                       <button
                         type="button"
                         onClick={() => handleMessageClick(user)}
-                        className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition ${
-                          isSuperAdminEmail(user.email, user.role) && !canTalkToAdmin
-                            ? 'bg-amber-50 text-amber-900 border border-amber-300/80 hover:bg-amber-100'
-                            : 'bg-blue-50 hover:bg-blue-100 text-[#2563EB] border border-blue-200/80'
-                        }`}
+                        className="px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition bg-blue-500/15 hover:bg-blue-500/25 text-[#2563EB] dark:text-blue-300 border border-blue-500/30 cursor-pointer"
                       >
-                        {isSuperAdminEmail(user.email, user.role) && !canTalkToAdmin ? (
-                          <>
-                            <Lock size={12} className="text-amber-600" />
-                            <span>Try Pro</span>
-                          </>
-                        ) : (
-                          <>
-                            <MessageSquare size={13} />
-                            <span>Message</span>
-                          </>
-                        )}
+                        <MessageSquare size={13} />
+                        <span>Message</span>
                       </button>
                     </div>
                   )}
@@ -390,64 +368,6 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
             );
           })}
         </div>
-      )}
-
-      {/* Gentle Try Pro Note when tapping Admin Direct Messaging */}
-      {showAdminLockModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-fade-in">
-          <div className="w-full max-w-md bg-white border border-[#EFECE6] rounded-3xl p-6 sm:p-7 shadow-2xl space-y-4 relative">
-            <button
-              type="button"
-              onClick={() => setShowAdminLockModal(false)}
-              className="absolute top-4 right-4 min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[#57534E] hover:text-[#1C1917] hover:bg-[#FAF7F2]"
-            >
-              <X size={18} />
-            </button>
-
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#2563EB] to-[#0D9488] text-white flex items-center justify-center shadow-sm">
-              <Star size={24} className="fill-white" />
-            </div>
-
-            <div>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-blue-50 text-[#2563EB] border border-blue-200">
-                Try WaveLink Pro
-              </span>
-              <h3 className="text-lg font-extrabold text-[#1C1917] mt-1.5">
-                Direct Administrator Messaging
-              </h3>
-            </div>
-
-            <p className="text-xs sm:text-sm text-[#57534E] leading-relaxed">
-              Direct messaging and calls with Platform Administrator (<span className="font-bold text-[#1C1917]">{ADMIN_EMAIL}</span>) are included with <strong>WaveLink Pro</strong>.
-            </p>
-
-            <div className="flex items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAdminLockModal(false);
-                  setShowPaymentModal(true);
-                }}
-                className="flex-1 min-h-[48px] py-3 px-4 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#0D9488] hover:opacity-95 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition"
-              >
-                <Star size={16} className="fill-white" />
-                <span>Try WaveLink Pro</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Subscription Checkout Modal */}
-      {showPaymentModal && (
-        <MobileMoneyPaymentModal
-          onClose={() => setShowPaymentModal(false)}
-          onSuccess={() => {
-            setShowPaymentModal(false);
-            setSuccessNotice('Welcome to WaveLink Pro! Direct admin messaging and Pro privileges are now active.');
-            setTimeout(() => setSuccessNotice(null), 5000);
-          }}
-        />
       )}
     </div>
   );

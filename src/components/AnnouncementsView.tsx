@@ -176,7 +176,7 @@ export const AnnouncementsView: React.FC = () => {
         isOfficialPartner,
         partnerBadgeTitle:
           userProfile?.partnerBadgeTitle ||
-          (isAdmin ? 'Official Admin' : isProEffective ? 'Verified Pro Organizer' : 'Community Organizer'),
+          (isAdmin ? 'Official Admin' : isProEffective ? 'Verified Organizer' : 'Community Organizer'),
         createdAt: new Date().toISOString()
       };
 

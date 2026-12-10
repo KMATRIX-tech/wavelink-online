@@ -599,7 +599,7 @@ export const ProfileCoverModal: React.FC<ProfileCoverModalProps> = ({
             </div>
             <div>
               <h3 className="font-extrabold text-base text-[var(--text-primary)]">
-                {language === 'sw' ? 'Jalada la Wasifu la Pro' : 'Pro Profile Cover Studio'}
+                {language === 'sw' ? 'Studio ya Jalada la Wasifu' : 'Profile Cover Studio'}
               </h3>
               <p className="text-xs text-[var(--text-secondary)]">
                 {language === 'sw'

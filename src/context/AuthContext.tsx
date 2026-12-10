@@ -2156,7 +2156,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             uid: activeUser.uid,
             rawUsername: nextLower,
             displayName: data.displayName !== undefined ? sanitizeUserText(data.displayName, 80) : undefined,
-            enforceCooldown: true
+            enforceCooldown: false
           });
           if (!claimRes.success) {
             if (claimRes.requiresReauth || claimRes.errorCode === 'REAUTH_REQUIRED') {
@@ -2188,13 +2188,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (data.proBorderEffect !== undefined) updatePayload.proBorderEffect = data.proBorderEffect;
       if (data.proAccentColor !== undefined) updatePayload.proAccentColor = data.proAccentColor;
       if (data.proBadge !== undefined) {
-        const canEditProBadge =
-          isSuperAdmin ||
-          isSubAdmin ||
-          Boolean(userProfile?.isVerifiedByAdmin) ||
-          Boolean(userProfile?.isPro) ||
-          Boolean(userProfile?.hasBlueStar);
-        if (canEditProBadge && (data.proBadge !== 'founder' || isSuperAdmin)) {
+        if (data.proBadge !== 'founder' || isSuperAdmin) {
           updatePayload.proBadge = data.proBadge;
         }
       }
@@ -3020,22 +3014,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Verification status: verified by admin, has blue star, or verified badge
   const isVerified = Boolean(userProfile?.hasBlueStar || userProfile?.isVerifiedByAdmin || userProfile?.proBadge === 'verified');
-  const isProSubscriptionExpired = Boolean(
-    userProfile?.proExpiresAt &&
-      !isNaN(Date.parse(userProfile.proExpiresAt)) &&
-      Date.parse(userProfile.proExpiresAt) <= Date.now()
-  );
 
-  // Rule: All premium features do not apply to admins and those verified by admin or who unlocked active Pro
-  const isProEffective =
-    isSuperAdmin ||
-    isSubAdmin ||
-    Boolean(userProfile?.isVerifiedByAdmin) ||
-    ((isVerified || Boolean(userProfile?.isPro)) && !isProSubscriptionExpired);
-  const isExemptFromPayments = isProEffective;
-
-  // Only admins or verified people with the blue star can talk to the admin
-  const canTalkToAdmin = isSuperAdmin || isSubAdmin || isSupportHelper || isVerified || Boolean(userProfile?.isPro);
+  // All features and Admin messaging are unlocked for all authenticated users (Pro restrictions removed)
+  const isProEffective = Boolean(currentUser);
+  const isExemptFromPayments = Boolean(currentUser);
+  const canTalkToAdmin = Boolean(currentUser);
 
   // Owner capability to assign Moderator, Support Helper, or standard User role
   const assignStaffRole = async (

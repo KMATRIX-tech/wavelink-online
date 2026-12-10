@@ -1013,7 +1013,7 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
           userProfile?.photoURL ||
           currentUser.photoURL ||
           `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`,
-        isProTier: false,
+        isProTier: true,
         attachedSong,
         slides: slidesSnapshot,
         moderationChecked: true,

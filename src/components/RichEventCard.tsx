@@ -90,26 +90,26 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 mb-1 flex-wrap">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-[#2563EB] border border-blue-200/70">
-                <Pin size={10} className="text-[#2563EB]" />
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/12 text-[#2563EB] dark:text-blue-400 border border-blue-500/25">
+                <Pin size={10} className="text-[#2563EB] dark:text-blue-400" />
                 <span>{language === 'sw' ? 'Tangazo la Jamii' : 'Pinned Notice'}</span>
               </span>
               {countryMeta && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-[#0D9488] border border-teal-200/70">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-500/12 text-[#0D9488] dark:text-teal-400 border border-teal-500/25">
                   <span>{countryMeta.flag}</span>
                   <span>{language === 'sw' ? countryMeta.nameSw : countryMeta.nameEn}</span>
                 </span>
               )}
               {(announcement.eventDate || announcement.eventTime) && (
-                <span className="text-[11px] text-[#78716C] font-bold truncate">
+                <span className="text-[11px] text-[var(--text-secondary)] font-bold truncate">
                   {formattedLocalDateTime} ({t('events.localTimeLabel')})
                 </span>
               )}
             </div>
-            <h3 className="text-sm sm:text-base font-bold text-[#1C1917] leading-snug truncate">
+            <h3 className="text-sm sm:text-base font-bold text-[var(--text-primary)] leading-snug truncate">
               {announcement.title}
             </h3>
-            <p className="text-xs text-[#78716C] mt-0.5 line-clamp-2 leading-relaxed">
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5 line-clamp-2 leading-relaxed">
               {announcement.content || announcement.body}
             </p>
           </div>
@@ -121,7 +121,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
               className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0 transition active:scale-95 ${
                 isRsvped
                   ? 'bg-[#0D9488] text-white'
-                  : 'bg-[#FAF7F2] hover:bg-blue-50 text-[#2563EB] border border-[#EFECE6]'
+                  : 'bg-[var(--bg-subtle)] hover:opacity-90 text-[#2563EB] dark:text-blue-400 border border-[var(--border-hairline)]'
               }`}
             >
               <CheckCircle2 size={13} />
@@ -136,7 +136,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
   return (
     <article className="rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-xs overflow-hidden flex flex-col">
       {announcement.imageUrl && (
-        <div className="relative w-full aspect-21/9 max-h-60 overflow-hidden bg-[#FAF7F2] border-b border-[var(--border-hairline)]">
+        <div className="relative w-full aspect-21/9 max-h-60 overflow-hidden bg-[var(--bg-subtle)] border-b border-[var(--border-hairline)]">
           <img
             src={announcement.imageUrl}
             alt={announcement.title}
@@ -155,7 +155,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
                 `https://api.dicebear.com/7.x/shapes/svg?seed=${announcement.authorId}`
               }
               alt={announcement.authorName}
-              className="w-10 h-10 rounded-full object-cover ring-1 ring-[#EFECE6] shrink-0"
+              className="w-10 h-10 rounded-full object-cover ring-1 ring-[var(--border-hairline)] shrink-0"
             />
             <div className="min-w-0">
               <CrystalBadge
@@ -163,7 +163,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
                 name={announcement.authorName}
                 size="sm"
               />
-              <div className="text-[11px] text-[#78716C] mt-0.5">
+              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
                 {new Date(announcement.createdAt).toLocaleDateString(undefined, {
                   month: 'short',
                   day: 'numeric',
@@ -175,7 +175,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
 
           <div className="flex items-center gap-2">
             {announcement.isPinned && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-50 text-[#2563EB] border border-blue-200/80">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-500/12 text-[#2563EB] dark:text-blue-400 border border-blue-500/25">
                 <Pin size={11} />
                 <span>Pinned</span>
               </span>
@@ -184,7 +184,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
               <button
                 type="button"
                 onClick={() => onDelete(announcement.id)}
-                className="p-2 text-[#78716C] hover:text-rose-600 hover:bg-rose-50 rounded-xl transition"
+                className="p-2 text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/10 rounded-xl transition"
                 title="Delete Notice"
               >
                 <Trash2 size={16} />
@@ -194,10 +194,10 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
         </div>
 
         <div>
-          <h3 className="text-lg font-extrabold text-[#1C1917] tracking-tight leading-snug">
+          <h3 className="text-lg font-extrabold text-[var(--text-primary)] tracking-tight leading-snug">
             {announcement.title}
           </h3>
-          <p className="text-sm text-[#57534E] mt-1.5 leading-relaxed whitespace-pre-line">
+          <p className="text-sm text-[var(--text-secondary)] mt-1.5 leading-relaxed whitespace-pre-line">
             {announcement.content || announcement.body}
           </p>
         </div>
@@ -207,10 +207,10 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
           announcement.eventLocation) && (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
             {(announcement.eventDate || announcement.eventTime) && (
-              <div className="sm:col-span-2 flex items-center gap-2.5 p-3 rounded-2xl bg-[#FAF7F2] border border-[#EFECE6] text-[#1C1917]">
+              <div className="sm:col-span-2 flex items-center gap-2.5 p-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-primary)]">
                 <Clock size={15} className="text-[#0D9488] shrink-0" />
                 <div className="min-w-0">
-                  <div className="text-[10px] uppercase font-bold text-[#78716C]">
+                  <div className="text-[10px] uppercase font-bold text-[var(--text-secondary)]">
                     {t('events.localTimeLabel')}
                   </div>
                   <div className="truncate font-bold text-xs">
@@ -221,10 +221,10 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
             )}
 
             {announcement.eventLocation && (
-              <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-[#FAF7F2] border border-[#EFECE6] text-[#1C1917]">
+              <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-primary)]">
                 <MapPin size={15} className="text-[#D97706] shrink-0" />
                 <div className="min-w-0">
-                  <div className="text-[10px] uppercase font-bold text-[#78716C]">Location</div>
+                  <div className="text-[10px] uppercase font-bold text-[var(--text-secondary)]">Location</div>
                   <div className="truncate font-bold text-xs">
                     {countryMeta ? `${countryMeta.flag} ` : ''}
                     {announcement.eventLocation}
@@ -235,7 +235,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
           </div>
         )}
 
-        <div className="pt-3 border-t border-[#EFECE6] flex items-center justify-between gap-2 flex-wrap">
+        <div className="pt-3 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             {onRsvp && (
               <button
@@ -252,7 +252,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
               </button>
             )}
 
-            <div className="flex items-center gap-1.5 text-xs font-bold text-[#78716C] px-3 py-2 rounded-xl bg-[#FAF7F2] border border-[#EFECE6]">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-secondary)] px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
               <Users size={14} />
               <span>{rsvpCount} Going</span>
             </div>
@@ -264,8 +264,8 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
               onClick={() => setIsReminderSet((p) => !p)}
               className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition ${
                 isReminderSet
-                  ? 'bg-amber-50 border-amber-300 text-amber-800'
-                  : 'bg-white border-[#EFECE6] text-[#78716C] hover:bg-[#FAF7F2]'
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
               }`}
             >
               {isReminderSet ? <BookmarkCheck size={14} /> : <Bell size={14} />}
@@ -275,7 +275,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
             <button
               type="button"
               onClick={handleShare}
-              className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-[#EFECE6] text-[#78716C] hover:bg-[#FAF7F2] text-xs font-bold flex items-center gap-1.5 transition"
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] text-xs font-bold flex items-center gap-1.5 transition"
             >
               <Share2 size={14} />
               <span>{isCopied ? 'Copied!' : 'Share'}</span>

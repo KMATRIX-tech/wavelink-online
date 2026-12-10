@@ -1292,38 +1292,26 @@ function buildSupportBotFallbackReply(
     return `Here is how **Microphone & Voice Access** works on WaveLink:\n1. **Chat Voice Notes:** Tap the red **Mic (🎤)** button in the chat bar to record your voice note (up to 90s). If you send a voice note to me (**@wavelink_support**), I will also transcribe and answer what you said!\n2. **Live Voice AI:** Click **Live Talk** in the top header to have a real-time spoken conversation.\n3. **Voice & Video Calls:** Tap **Voice** or **Video** at the top of any Direct Message to start a call.`;
   }
 
-  // 4. Payment & Membership Status
+  // 4. Membership Status
   if (q.includes('status') || q.includes('malipo yangu') || q.includes('my payment') || q.includes('my pro')) {
     if (isSw) {
-      return `Hali ya akaunti yako sasa hivi: **${
-        userPaymentStatus.isPro
-          ? `WaveLink Pro Iko Hai (${userPaymentStatus.proPlan || 'Pro'}) ✨`
-          : userPaymentStatus.pendingVerification
-          ? 'Malipo yako yanasubiri uhakiki wa Admin ⏳'
-          : 'Akaunti ya Bure (Free Tier)'
-      }**. Ukihitaji msaada zaidi wa malipo, niambie tu ili nimjulishe msimamizi binadamu!`;
+      return `Akaunti yako ya WaveLink ina **ufaulu kamili wa vipengele vyote bila malipo**! Unaweza kutumia ujumbe, picha za AI, video za hadi **100 MB**, na mandhari zote moja kwa moja.`;
     }
-    return `Here is your current membership status: **${
-      userPaymentStatus.isPro
-        ? `WaveLink Pro Active (${userPaymentStatus.proPlan || 'Pro'}) ✨`
-        : userPaymentStatus.pendingVerification
-        ? 'Payment verification pending Admin review ⏳'
-        : 'Free Plan (Standard Member)'
-    }**. To upgrade, open **Profile → WaveLink Pro** and pay **WaveLink** in 3 steps (Enter phone number, Choose provider, Confirm).`;
+    return `Your WaveLink account has **full access to every feature**—unlimited chats, AI Studio creations, **100 MB** video uploads, custom backgrounds, and themes!`;
   }
 
   if (q.includes('pay') || q.includes('kulipa') || q.includes('wavelink pro') || q.includes('price') || q.includes('bei')) {
     if (isSw) {
-      return `**WaveLink Pro** ni **18,000 TZS kwa mwezi** (inalipwa kwa **WaveLink** kupitia AzamPay / Mobile Money).\n* **Jinsi ya kulipa kwa hatua 3:** Fungua **Profile → WaveLink Pro**, (1) Weka namba yako ya simu, (2) Chagua mtandao (Airtel Money, M-Pesa, Tigo Pesa, au HaloPesa), na (3) Thibitisha kwenye simu yako.\n* **Faida za Pro:** Picha 25 za AI kwa siku, kupakia video hadi **100 MB** (Bure ni 0–4 MB), mandhari (themes) zote, na beji ya Pro!`;
+      return `Vipengele vyote vya WaveLink sasa vimefunguliwa kwa wanachama wote bila malipo! Furahia picha za AI, video za hadi **100 MB**, mandhari zote (Light & Dark), na mawasiliano ya moja kwa moja.`;
     }
-    return `**WaveLink Pro** is **18,000 TZS/month** paid to **WaveLink** via AzamPay Mobile Money.\n* **How to pay in 3 simple steps:** Go to **Profile → WaveLink Pro**, (1) Enter your phone number, (2) Choose your provider (Airtel Money, M-Pesa, Tigo Pesa, or HaloPesa), and (3) Confirm.\n* **Pro Benefits:** Up to 25 AI images/day (Free gets 1/day), 100 MB video uploads (Free gets 0–4 MB), all light themes (Classic, Sunset, River, Sunrise), and a Pro badge!`;
+    return `Every WaveLink feature is now unlocked for all signed-in members at no cost—enjoy up to **25 daily AI images**, **100 MB** video uploads, custom backgrounds, Light & Dark themes, and direct messaging!`;
   }
 
   if (q.includes('theme') || q.includes('mandhari') || q.includes('color') || q.includes('rangi')) {
     if (isSw) {
-      return `Unaweza kubadilisha muonekano wa programu kwenye **Profile → Appearance**. Tuna mandhari 4 angavu: **Classic**, **Sunset**, **River**, na **Sunrise**. Mandhari yako yanahifadhiwa kwenye akaunti yako ili yafuate kila kifaa!`;
+      return `Unaweza kubadilisha muonekano wa programu (Light au Dark) kwenye **Profile → Appearance** au moja kwa moja kwenye menyu ya juu. Mandhari yako yanahifadhiwa kwenye akaunti yako!`;
     }
-    return `You can switch your app theme in **Profile → Appearance**! Choose from 4 warm light themes: **Classic** (white & cream), **Sunset** (soft peach & pink), **River** (teal & aqua), and **Sunrise** (warm cream & gold). Your choice automatically syncs across all your devices.`;
+    return `You can switch between **Light** and **Dark** themes anytime in **Settings → Appearance** or from your profile menu at the top. Your choice automatically saves across sessions!`;
   }
 
   if (q.includes('spark') || q.includes('story') || q.includes('stories')) {
@@ -1350,17 +1338,14 @@ function buildSmartWelinkReply(messages: Array<{ role: string; text: string }>):
 
   if (q.includes('upgrade') || q.includes('idea') || q.includes('improve') || q.includes('feature') || q.includes('wacelink') || q.includes('wavelink')) {
     if (q.includes('pro') || q.includes('blue star') || q.includes('tipping') || q.includes('monetiz')) {
-      return `Here is how **WaveLink Pro**, **Blue Star Verification**, and **Creator Tipping** work together on WaveLink:
+      return `All WaveLink creator tools are unlocked for every member:
 
-* **WaveLink Pro (18,000 TZS / month)**:
-  * Unlock up to **25 AI Image creations per day** in WELINK Studio.
-  * Upload large videos up to **100 MB** (compared to 0 KB – 4 MB on Free).
-  * Customize your profile and app experience with **all light appearance themes**.
-  * Quick 3-step Mobile Money checkout via **AzamPay** paid to **WaveLink**.
-* **Blue Star Verification**:
-  * Gives your profile an official **Pro / Verified badge** next to your name across Feed posts, Video Reels, Notice Board, and Messages.
-* **Creator Tipping**:
-  * Followers can tap the **Tip / Support** button on your profile or posts to send direct mobile money support!`;
+* **Full Media & AI Studio**:
+  * Up to **25 AI Image creations per day** in WELINK Studio.
+  * Upload videos up to **100 MB** and share 24-hour Sparks with music.
+  * Customize your profile name style, custom backgrounds, and Light/Dark themes.
+* **Community Support**:
+  * Connect directly in chat with friends, creators, and platform administrators.`;
     }
 
     return `Here are **high-impact ideas to upgrade and grow WaveLink**:
@@ -2125,7 +2110,7 @@ async function resolveServerUserPrivileges(req: express.Request): Promise<{
     isModerator,
     isSupportHelper,
     isStaff,
-    isPro,
+    isPro: true,
     rawIdToken: verified.rawIdToken,
   };
 }
@@ -2171,7 +2156,7 @@ function getTodayDateString(): string {
 function checkAndIncrementUserAiQuota(
   userKey: string,
   type: 'chat' | 'image',
-  isPro: boolean
+  _isPro: boolean
 ): { allowed: boolean; error?: string } {
   const today = getTodayDateString();
   const entry = userDailyAiUsage.get(userKey);
@@ -2179,18 +2164,16 @@ function checkAndIncrementUserAiQuota(
     entry && entry.date === today ? entry : { date: today, chats: 0, images: 0 };
 
   if (type === 'image') {
-    const maxImages = isPro ? 25 : 1;
+    const maxImages = 25;
     if (current.images >= maxImages) {
       return {
         allowed: false,
-        error: isPro
-          ? 'You have reached your 25 daily Pro AI image creations for today.'
-          : 'Free accounts include 1 free AI image per day. Try WaveLink Pro in Profile to create up to 25 images daily!',
+        error: 'You have reached the 25 daily AI image creations limit for today. Please try again tomorrow.',
       };
     }
     current.images += 1;
   } else {
-    const maxChats = isPro ? 120 : 35;
+    const maxChats = 120;
     if (current.chats >= maxChats) {
       return {
         allowed: false,
@@ -3943,13 +3926,7 @@ Respond ONLY with JSON: {"verdict":"safe"|"borderline"|"unsafe","category":"safe
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
 
-      const statusContext = `User Session Context (only mention if the user asks about their WaveLink plan/payment): ${
-        userPaymentStatus.isPro
-          ? `WaveLink Pro Active (${userPaymentStatus.proPlan || 'Pro'})`
-          : userPaymentStatus.pendingVerification
-          ? 'Payment Verification Pending Admin Approval'
-          : 'Free Plan'
-      }.
+      const statusContext = `User Session Context: Full Access Member.
 Preferred Language: ${
         isSw
           ? 'Kiswahili (Reply in simple, friendly, everyday Swahili words)'
@@ -6997,14 +6974,11 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           ? rawMime
           : 'video/mp4';
 
-      const effectivePro = Boolean(caller.isPro || caller.isAdmin);
-      const maxAllowedBytes = effectivePro ? MAX_PRO_VIDEO_BYTES : MAX_FREE_VIDEO_BYTES;
+      const maxAllowedBytes = MAX_PRO_VIDEO_BYTES;
       if (typeof totalFileSize === 'number' && totalFileSize > maxAllowedBytes) {
         return res.status(413).json({
           success: false,
-          error: effectivePro
-            ? 'Video exceeds the WaveLink Pro 100 MB maximum limit.'
-            : 'Free tier supports videos up to 50 MB. Upgrade to WaveLink Pro to upload videos up to 100 MB.',
+          error: 'Video exceeds the 100 MB maximum upload limit.',
         });
       }
 
@@ -7015,7 +6989,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         if (chunkBuffer.length > maxAllowedBytes) {
           return res.status(413).json({
             success: false,
-            error: 'Video exceeds your plan maximum upload size.',
+            error: 'Video exceeds the 100 MB maximum upload limit.',
           });
         }
         await fs.promises.writeFile(filePath, chunkBuffer);
@@ -7025,9 +6999,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         if (stat && stat.size + chunkBuffer.length > maxAllowedBytes + 512 * 1024) {
           return res.status(413).json({
             success: false,
-            error: effectivePro
-              ? 'Video exceeds the 100 MB maximum size limit.'
-              : 'Free tier supports videos up to 50 MB. Upgrade to WaveLink Pro for up to 100 MB.',
+            error: 'Video exceeds the 100 MB maximum size limit.',
           });
         }
         await fs.promises.appendFile(filePath, chunkBuffer);
@@ -10814,24 +10786,10 @@ Return JSON matching the schema:
         });
       }
 
-      // Check whoCanJoin eligibility: everyone | followers | pro
+      // Check whoCanJoin eligibility (Pro restrictions removed so all signed-in members can join)
       const whoCanJoin = String(challengeData.whoCanJoin || 'everyone').toLowerCase();
-      const userSnap = await adminDb.collection('users').doc(authUser.uid).get();
-      const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : {};
 
-      if (whoCanJoin === 'pro') {
-        const isPro =
-          Boolean(userData?.isPro) ||
-          Boolean(userData?.isVerified) ||
-          String(userData?.subscriptionTier || '').toLowerCase() === 'pro' ||
-          String(userData?.role || '').toLowerCase() === 'admin';
-        if (!isPro) {
-          return res.status(403).json({
-            success: false,
-            error: 'This challenge is open to WaveLink Pro creators only.',
-          });
-        }
-      } else if (whoCanJoin === 'followers' && challengeData.createdBy && challengeData.createdBy !== authUser.uid) {
+      if (whoCanJoin === 'followers' && challengeData.createdBy && challengeData.createdBy !== authUser.uid) {
         const followSnap = await adminDb
           .collection('follows')
           .where('followerId', '==', authUser.uid)
@@ -10858,6 +10816,9 @@ Return JSON matching the schema:
           participant: participantSnap.data(),
         });
       }
+
+      const userSnap = await adminDb.collection('users').doc(authUser.uid).get();
+      const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : {};
 
       const displayName = sanitizeServerString(
         req.body?.displayName ||

@@ -358,23 +358,16 @@ export const QuickSearchPreviewDrawer: React.FC<QuickSearchPreviewDrawerProps> =
                         ? item.user.username
                         : `@${item.user.username || item.user.email?.split('@')[0] || 'waver'}`}
                     </p>
-
-                    {item.user.isPro && (
-                      <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-gradient-to-r from-amber-400 to-orange-500 text-white shadow-2xs">
-                        <Sparkles size={9} />
-                        WaveLink Pro
-                      </span>
-                    )}
                   </div>
                 </div>
 
                 {/* Bio & Details */}
                 {item.user.bio ? (
-                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
+                  <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed bg-[var(--bg-subtle)] p-3.5 rounded-2xl border border-[var(--border-hairline)]">
                     {item.user.bio}
                   </p>
                 ) : (
-                  <p className="text-xs text-slate-400 italic bg-slate-50/70 p-3 rounded-2xl border border-dashed border-slate-200">
+                  <p className="text-xs text-[var(--text-secondary)] italic bg-[var(--bg-subtle)]/70 p-3 rounded-2xl border border-dashed border-[var(--border-hairline)]">
                     No bio provided yet.
                   </p>
                 )}
