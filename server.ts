@@ -7737,7 +7737,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   const getServerFirestore = () => {
     try {
       if (!ensureFirebaseAdminInitialized()) return null;
-      return firestoreDatabaseId
+      return firestoreDatabaseId && firestoreDatabaseId !== '(default)'
         ? getAdminFirestore(getAdminApp(), firestoreDatabaseId)
         : getAdminFirestore(getAdminApp());
     } catch {
@@ -7993,12 +7993,12 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     const authKey = String(raw.keys?.auth || '').trim();
     if (
       !endpoint.startsWith('https://') ||
-      endpoint.length < 16 ||
-      endpoint.length > 2048 ||
-      p256dh.length < 16 ||
-      p256dh.length > 512 ||
-      authKey.length < 8 ||
-      authKey.length > 256
+      endpoint.length < 10 ||
+      endpoint.length > 4096 ||
+      p256dh.length < 8 ||
+      p256dh.length > 1024 ||
+      authKey.length < 4 ||
+      authKey.length > 512
     ) {
       return null;
     }
@@ -8092,26 +8092,66 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     return Array.from(map.values()).slice(-10);
   };
 
+  const extractPushSubscriptionsFromAny = (
+    val: any,
+    depth = 0
+  ): StoredPushSubscription[] => {
+    if (!val || depth > 3) return [];
+    const results: StoredPushSubscription[] = [];
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (item && typeof item === 'object') {
+          const direct = normalizePushSubscription(item);
+          if (direct) {
+            results.push(direct);
+          } else {
+            results.push(...extractPushSubscriptionsFromAny(item, depth + 1));
+          }
+        }
+      }
+      return results;
+    }
+    if (typeof val === 'object') {
+      const direct = normalizePushSubscription(val);
+      if (direct) {
+        results.push(direct);
+        return results;
+      }
+      for (const v of Object.values(val)) {
+        if (v && typeof v === 'object') {
+          results.push(...extractPushSubscriptionsFromAny(v, depth + 1));
+        }
+      }
+    }
+    return results;
+  };
+
   const loadUserPushState = async (
     uid: string,
     bearerToken?: string
   ): Promise<{
     subscriptions: StoredPushSubscription[];
     settings: ServerNotificationSettings;
+    readError?: string;
+    source: 'adminSdk' | 'firestoreRest' | 'memoryOnly';
   }> => {
     let settings: ServerNotificationSettings = {
       ...DEFAULT_SERVER_NOTIFICATION_SETTINGS,
       ...(userNotificationSettingsStore.get(uid) || {}),
     };
     let dbSubs: StoredPushSubscription[] = [];
+    let readError = '';
 
     const adminDb = getServerFirestore();
     let adminReadOk = false;
+    let restReadOk = false;
     if (adminDb) {
       try {
-        const [userSnap, settingsSnap] = await Promise.all([
+        const [userSnap, settingsSnap, subCollSnap1, subCollSnap2] = await Promise.all([
           adminDb.collection('users').doc(uid).get(),
           adminDb.doc(`users/${uid}/settings/notifications`).get(),
+          adminDb.collection('users').doc(uid).collection('pushSubscriptions').get().catch(() => ({ docs: [] })),
+          adminDb.collection('users').doc(uid).collection('subscriptions').get().catch(() => ({ docs: [] })),
         ]);
         adminReadOk = true;
         const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : null;
@@ -8124,21 +8164,51 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           };
           userNotificationSettingsStore.set(uid, settings);
         }
-        const rawCombinedSubs = [
-          ...(Array.isArray(userData?.pushSubscriptions) ? userData.pushSubscriptions : []),
-          ...(Array.isArray(userData?.subscriptions) ? userData.subscriptions : []),
+
+        const collected: StoredPushSubscription[] = [
+          ...extractPushSubscriptionsFromAny(userData?.pushSubscriptions),
+          ...extractPushSubscriptionsFromAny(userData?.subscriptions),
         ];
-        if (rawCombinedSubs.length > 0) {
-          dbSubs = rawCombinedSubs
-            .map((item: any) => normalizePushSubscription(item))
-            .filter((x): x is StoredPushSubscription => Boolean(x));
+
+        for (const docSnap of [...(subCollSnap1.docs || []), ...(subCollSnap2.docs || [])]) {
+          const dData = docSnap.data();
+          if (dData) {
+            collected.push(...extractPushSubscriptionsFromAny(dData));
+          }
         }
+
+        try {
+          const [topByUserId, topByUid, topByRecipient, legacyByUserId] = await Promise.all([
+            adminDb.collection('pushSubscriptions').where('userId', '==', uid).get().catch(() => ({ docs: [] })),
+            adminDb.collection('pushSubscriptions').where('uid', '==', uid).get().catch(() => ({ docs: [] })),
+            adminDb.collection('pushSubscriptions').where('recipientUid', '==', uid).get().catch(() => ({ docs: [] })),
+            adminDb.collection('subscriptions').where('userId', '==', uid).get().catch(() => ({ docs: [] })),
+          ]);
+          for (const docSnap of [
+            ...(topByUserId.docs || []),
+            ...(topByUid.docs || []),
+            ...(topByRecipient.docs || []),
+            ...(legacyByUserId.docs || []),
+          ]) {
+            const dData = docSnap.data();
+            if (dData) {
+              collected.push(...extractPushSubscriptionsFromAny(dData));
+            }
+          }
+        } catch {
+          // ignore top level query errors
+        }
+
+        dbSubs = collected;
       } catch (adminErr: any) {
+        readError = `Admin SDK read failed: ${adminErr?.message || String(adminErr)}`;
         console.warn(
           `[WaveLink Push] Admin SDK GET users/${uid} failed, trying REST fallback:`,
           adminErr?.message || adminErr
         );
       }
+    } else {
+      readError = 'Firebase Admin SDK credentials not configured in server environment.';
     }
 
     if (!adminReadOk && bearerToken) {
@@ -8150,6 +8220,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
             headers: { Authorization: `Bearer ${bearerToken}` },
           });
           if (resp.ok) {
+            restReadOk = true;
+            readError = '';
             const docJson = await resp.json().catch(() => null);
             const fields = docJson?.fields || {};
             if (fields.notificationSettings) {
@@ -8165,23 +8237,27 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
             const parsedLegacySubs = fields.subscriptions
               ? fromFirestoreRestValue(fields.subscriptions)
               : [];
-            const rawCombinedSubs = [
-              ...(Array.isArray(parsedPushSubs) ? parsedPushSubs : []),
-              ...(Array.isArray(parsedLegacySubs) ? parsedLegacySubs : []),
+            dbSubs = [
+              ...extractPushSubscriptionsFromAny(parsedPushSubs),
+              ...extractPushSubscriptionsFromAny(parsedLegacySubs),
             ];
-            if (rawCombinedSubs.length > 0) {
-              dbSubs = rawCombinedSubs
-                .map((item: any) => normalizePushSubscription(item))
-                .filter((x): x is StoredPushSubscription => Boolean(x));
-            }
           } else {
             const errTxt = await resp.text().catch(() => '');
+            let errMsg = errTxt;
+            try {
+              const parsedErr = JSON.parse(errTxt);
+              errMsg = parsedErr?.error?.message || errTxt;
+            } catch {
+              // keep raw text
+            }
+            readError = `Firestore REST GET users/${uid} returned HTTP ${resp.status}: ${String(errMsg || '').slice(0, 220)}`;
             console.warn(
               `[WaveLink Push] Firestore REST GET users/${uid} returned HTTP ${resp.status}:`,
               errTxt.slice(0, 300)
             );
           }
         } catch (restErr: any) {
+          readError = `Firestore REST GET users/${uid} failed: ${restErr?.message || String(restErr)}`;
           console.warn(
             `[WaveLink Push] Firestore REST GET users/${uid} error:`,
             restErr?.message || restErr
@@ -8193,14 +8269,25 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     const memSubs = userPushSubscriptionsStore.get(uid) || [];
     const merged = mergeSubscriptionsByEndpoint(dbSubs, memSubs);
     userPushSubscriptionsStore.set(uid, merged);
+    const source: 'adminSdk' | 'firestoreRest' | 'memoryOnly' = adminReadOk
+      ? 'adminSdk'
+      : restReadOk
+      ? 'firestoreRest'
+      : 'memoryOnly';
     console.info('[WaveLink Push Load]', {
       recipientUid: uid,
-      source: adminReadOk ? 'adminSdk' : bearerToken ? 'firestoreRest' : 'memoryOnly',
+      source,
       dbSubsCount: dbSubs.length,
       memSubsCount: memSubs.length,
       mergedCount: merged.length,
+      ...(readError ? { readError } : {}),
     });
-    return { subscriptions: merged, settings };
+    return {
+      subscriptions: merged,
+      settings,
+      ...(readError ? { readError } : {}),
+      source,
+    };
   };
 
   interface PushPersistenceResult {
@@ -8344,6 +8431,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     title: string;
     body: string;
     url?: string;
+    chatId?: string;
     tag?: string;
     requireInteraction?: boolean;
     actions?: Array<{ action: string; title: string }>;
@@ -8361,9 +8449,10 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     skippedReason?: string;
     errors: string[];
   }> {
-    const activeVapidPublicKey = process.env.VAPID_PUBLIC_KEY || vapidPublicKey;
-    const activeVapidPrivateKey = process.env.VAPID_PRIVATE_KEY || vapidPrivateKey;
-    const activeVapidSubject = process.env.VAPID_SUBJECT || vapidSubject;
+    const activeVapidCfg = getVapidConfig();
+    const activeVapidPublicKey = activeVapidCfg.publicKey || vapidPublicKey;
+    const activeVapidPrivateKey = activeVapidCfg.privateKey || vapidPrivateKey;
+    const activeVapidSubject = activeVapidCfg.subject || vapidSubject;
     if (!params.recipientUid || !activeVapidPublicKey || !activeVapidPrivateKey) {
       console.error('[WaveLink Push Dispatch Error] Missing VAPID configuration or recipientUid:', {
         hasRecipientUid: Boolean(params.recipientUid),
@@ -8397,7 +8486,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       };
     }
 
-    const { subscriptions, settings } = await loadUserPushState(
+    const { subscriptions, settings, readError } = await loadUserPushState(
       params.recipientUid,
       params.bearerToken
     );
@@ -8443,6 +8532,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       console.info('[WaveLink Push Dispatch] No saved pushSubscriptions found:', {
         recipientUid: params.recipientUid,
         type: params.type,
+        ...(readError ? { readError } : {}),
       });
       return {
         subscriptionsFound: 0,
@@ -8450,7 +8540,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         attemptedCount: 0,
         cleanedExpiredCount: 0,
         skippedReason: 'no_subscriptions',
-        errors: [],
+        errors: readError ? [readError] : [],
       };
     }
 
@@ -8475,10 +8565,12 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           settings,
         });
 
+    const effectiveChatId = params.chatId || params.data?.chatId || params.data?.conversationId || '';
     const payloadString = JSON.stringify({
       title: formatted.title,
       body: formatted.body,
       url: launchUrl,
+      ...(effectiveChatId ? { chatId: effectiveChatId } : {}),
       icon: `${appOrigin}/wavelink-logo.png`,
       badge: `${appOrigin}/wavelink-logo.png`,
       tag: params.tag || `wavelink_${params.type}`,
@@ -8487,6 +8579,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       data: {
         type: params.type,
         url: launchUrl,
+        ...(effectiveChatId ? { chatId: effectiveChatId } : {}),
         ...(params.data || {}),
       },
     });
@@ -8512,6 +8605,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       title: formatted.title,
       body: formatted.body,
       url: launchUrl,
+      ...(effectiveChatId ? { chatId: effectiveChatId } : {}),
     });
 
     await Promise.all(
@@ -8570,6 +8664,40 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           remaining,
           params.canMutateRecipientDoc ? params.bearerToken : undefined
         ).catch(() => {});
+      }
+      if (adminDbCleanup) {
+        // Also prune expired endpoints from any subcollection / top-level subscription docs
+        try {
+          const cleanupTargets = await Promise.all([
+            adminDbCleanup
+              .collection('users')
+              .doc(params.recipientUid)
+              .collection('pushSubscriptions')
+              .get()
+              .catch(() => ({ docs: [] })),
+            adminDbCleanup
+              .collection('users')
+              .doc(params.recipientUid)
+              .collection('subscriptions')
+              .get()
+              .catch(() => ({ docs: [] })),
+            adminDbCleanup
+              .collection('pushSubscriptions')
+              .where('userId', '==', params.recipientUid)
+              .get()
+              .catch(() => ({ docs: [] })),
+          ]);
+          for (const snap of cleanupTargets) {
+            for (const d of snap.docs || []) {
+              const extracted = extractPushSubscriptionsFromAny(d.data());
+              if (extracted.some((item) => deadSet.has(item.endpoint))) {
+                await d.ref.delete().catch(() => {});
+              }
+            }
+          }
+        } catch {
+          // non-fatal subcollection cleanup
+        }
       }
     }
 
@@ -8788,14 +8916,21 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     try {
       const authUser = await verifyStrictFirebaseIdToken(req);
       if (!authUser.valid || !authUser.uid) {
+        const errMsg = authUser.error || 'Sign-in required: missing Firebase ID token.';
         const errPayload = {
           ok: false,
           status: 401,
-          error: authUser.error || 'Unauthorized: valid Firebase ID token required.',
+          subscriptionsFound: 0,
+          sentCount: 0,
+          error: errMsg,
+          errors: [errMsg],
         };
         console.warn('[WaveLink /api/notify Failed Response]:', errPayload);
         return res.status(401).json(errPayload);
       }
+
+      const effectiveSenderUid = authUser.uid;
+      const verifiedSenderName = await resolveVerifiedSenderName(authUser);
 
       const rawType = String(req.body?.type || 'message').trim().toLowerCase();
       const allowedTypes = new Set([
@@ -8820,7 +8955,10 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         const errPayload = {
           ok: false,
           status: 400,
+          subscriptionsFound: 0,
+          sentCount: 0,
           error: 'Invalid notification type.',
+          errors: ['Invalid notification type.'],
           receivedType: rawType,
         };
         console.warn('[WaveLink /api/notify Failed Response]:', errPayload);
@@ -8834,18 +8972,24 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         const errPayload = {
           ok: false,
           status: 400,
+          subscriptionsFound: 0,
+          sentCount: 0,
           error: 'Invalid recipientUid.',
+          errors: ['Invalid recipientUid.'],
           recipientUid,
         };
         console.warn('[WaveLink /api/notify Failed Response]:', errPayload);
         return res.status(400).json(errPayload);
       }
 
-      if (recipientUid === authUser.uid) {
+      if (recipientUid === effectiveSenderUid) {
         const errPayload = {
           ok: false,
           status: 400,
+          subscriptionsFound: 0,
+          sentCount: 0,
           error: 'Cannot send push notifications to yourself.',
+          errors: ['Cannot send push notifications to yourself.'],
           recipientUid,
         };
         console.warn('[WaveLink /api/notify Failed Response]:', errPayload);
@@ -8854,23 +8998,29 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
       const senderMinLimit = rawType === 'call' ? 6 : 30;
       const senderChecks = [
-        checkSlidingWindowLimit(`push:s:1m:${rawType}:${authUser.uid}`, senderMinLimit, 60_000),
-        checkSlidingWindowLimit(`push:s:1h:${authUser.uid}`, 180, 3600_000),
+        checkSlidingWindowLimit(`push:s:1m:${rawType}:${effectiveSenderUid}`, senderMinLimit, 60_000),
+        checkSlidingWindowLimit(`push:s:1h:${effectiveSenderUid}`, 180, 3600_000),
       ];
       for (const c of senderChecks) {
         if (!c.allowed) {
           res.setHeader('Retry-After', String(c.retryAfterSec));
+          const limitMsg = `Sender rate limit exceeded. Try again in ${c.retryAfterSec}s.`;
           return res.status(429).json({
             ok: false,
             status: 429,
-            error: `Sender rate limit exceeded. Try again in ${c.retryAfterSec}s.`,
+            subscriptionsFound: 0,
+            sentCount: 0,
+            error: limitMsg,
+            errors: [limitMsg],
             retryAfterSec: c.retryAfterSec,
           });
         }
       }
 
-      const verifiedSenderName = await resolveVerifiedSenderName(authUser);
-      const rawConversationId = sanitizeServerString(req.body?.conversationId || '', 160);
+      const rawConversationId = sanitizeServerString(
+        req.body?.chatId || req.body?.conversationId || '',
+        160
+      );
       const rawCallId = sanitizeServerString(req.body?.callId || '', 160);
       const rawEntityId = sanitizeServerString(req.body?.entityId || '', 160);
       const callType: 'voice' | 'video' =
@@ -8882,13 +9032,13 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
       const effectiveConversationId =
         rawConversationId ||
-        (isChatOrCall ? `dm_${[authUser.uid, recipientUid].sort().join('_')}` : '');
+        (isChatOrCall ? `dm_${[effectiveSenderUid, recipientUid].sort().join('_')}` : '');
 
       let launchUrl = `${appOrigin}/`;
       let title = verifiedSenderName;
       let body = '';
       let actions: Array<{ action: string; title: string }> = [];
-      let tag = `wavelink_${rawType}_${authUser.uid}`;
+      let tag = `wavelink_${rawType}_${effectiveSenderUid}`;
       let preserveExactText = true;
 
       if (rawType === 'call') {
@@ -8896,7 +9046,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         launchUrl = `${appOrigin}/?callAction=answer&openCall=${encodeURIComponent(
           effectiveCallId
         )}&callId=${encodeURIComponent(effectiveCallId)}&callerId=${encodeURIComponent(
-          authUser.uid
+          effectiveSenderUid
         )}&callType=${encodeURIComponent(callType)}`;
         body = callType === 'voice' ? 'Incoming voice call' : 'Incoming video call';
         actions = [
@@ -8909,7 +9059,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           effectiveConversationId
         )}&tab=chat&channelId=${encodeURIComponent(
           effectiveConversationId
-        )}&senderUid=${encodeURIComponent(authUser.uid)}`;
+        )}&senderUid=${encodeURIComponent(effectiveSenderUid)}`;
         body =
           rawType === 'photo'
             ? 'Sent a photo'
@@ -8922,13 +9072,13 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         title = sanitizeServerString(req.body?.title || verifiedSenderName, 80) || verifiedSenderName;
         body = sanitizeServerString(req.body?.body || 'Sent you a notification on WaveLink', 140);
         if (rawType === 'follow') {
-          launchUrl = `${appOrigin}/?tab=settings&userId=${encodeURIComponent(authUser.uid)}`;
+          launchUrl = `${appOrigin}/?tab=settings&userId=${encodeURIComponent(effectiveSenderUid)}`;
         } else if (rawType === 'announcement') {
           launchUrl = `${appOrigin}/?tab=announcements`;
         } else if (rawEntityId) {
           launchUrl = `${appOrigin}/?postId=${encodeURIComponent(rawEntityId)}`;
         }
-        tag = rawEntityId ? `${rawType}_${rawEntityId}` : `${rawType}_${authUser.uid}`;
+        tag = rawEntityId ? `${rawType}_${rawEntityId}` : `${rawType}_${effectiveSenderUid}`;
       }
 
       const dispatchResult = await dispatchWebPushToUser({
@@ -8937,15 +9087,18 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         title,
         body,
         url: launchUrl,
+        ...(effectiveConversationId ? { chatId: effectiveConversationId } : {}),
         tag,
         requireInteraction: rawType === 'call',
         actions,
         data: {
           type: rawType,
           actorName: verifiedSenderName,
-          senderUid: authUser.uid,
+          senderUid: effectiveSenderUid,
           senderName: verifiedSenderName,
-          ...(effectiveConversationId ? { conversationId: effectiveConversationId } : {}),
+          ...(effectiveConversationId
+            ? { conversationId: effectiveConversationId, chatId: effectiveConversationId }
+            : {}),
           ...(rawEntityId ? { entityId: rawEntityId } : {}),
           ...(rawType === 'call'
             ? { callId: rawCallId || effectiveConversationId, callType }
@@ -8978,10 +9131,14 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     } catch (err: any) {
       const details =
         err?.stack || err?.message || String(err) || 'Failed to send push notification.';
+      const errMsg = err?.message || String(err) || 'Failed to send push notification.';
       const errPayload = {
         ok: false,
         status: 500,
-        error: err?.message || String(err) || 'Failed to send push notification.',
+        subscriptionsFound: 0,
+        sentCount: 0,
+        error: errMsg,
+        errors: [errMsg],
       };
       console.error('[WaveLink Web Push /api/notify Error]:', { errPayload, details });
       return res.status(500).json(errPayload);

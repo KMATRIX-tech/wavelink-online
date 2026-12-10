@@ -122,6 +122,13 @@ function uint8ArraysEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 async function getAuthToken(): Promise<string | null> {
+  try {
+    if (typeof (auth as any).authStateReady === 'function') {
+      await (auth as any).authStateReady();
+    }
+  } catch {
+    // ignore authStateReady error
+  }
   const currentUser = auth.currentUser;
   if (!currentUser) return null;
   try {
@@ -252,14 +259,14 @@ function isValidClientPushEntry(item: any): item is PushSubscriptionEntry {
       typeof item === 'object' &&
       typeof item.endpoint === 'string' &&
       item.endpoint.startsWith('https://') &&
-      item.endpoint.length >= 16 &&
-      item.endpoint.length <= 2048 &&
+      item.endpoint.length >= 10 &&
+      item.endpoint.length <= 4096 &&
       item.keys &&
       typeof item.keys === 'object' &&
       typeof item.keys.p256dh === 'string' &&
-      item.keys.p256dh.length >= 16 &&
+      item.keys.p256dh.length >= 8 &&
       typeof item.keys.auth === 'string' &&
-      item.keys.auth.length >= 8
+      item.keys.auth.length >= 4
   );
 }
 
@@ -810,11 +817,25 @@ export async function resyncOneSignalPermissionAndSubscription(uid?: string): Pr
 
 export async function sendOneSignalNotifyRequest(params: TriggerNotifyParams): Promise<any> {
   const token = await getAuthToken();
+  if (!token) {
+    console.warn('[WaveLink Push Notice] Skipped /api/notify because no signed-in Firebase ID token is available yet.', {
+      recipientUid: params.recipientUid,
+      type: params.type
+    });
+    return {
+      ok: false,
+      status: 401,
+      subscriptionsFound: 0,
+      sentCount: 0,
+      errors: ['Sign-in required: missing Firebase ID token.'],
+      skippedReason: 'unauthenticated'
+    };
+  }
   const res = await fetch('/api/notify', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {})
+      Authorization: `Bearer ${token}`
     },
     body: JSON.stringify(params)
   });

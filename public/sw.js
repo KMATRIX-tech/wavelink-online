@@ -41,10 +41,12 @@ self.addEventListener('push', (event) => {
 
   const title = String(data.title || 'WaveLink');
   const rawUrl = String(data.url || (data.data && data.data.url) || '/');
+  const chatId = String(data.chatId || (data.data && (data.data.chatId || data.data.conversationId)) || '');
   const uniqueTag = Date.now().toString();
   const notifData = {
     ...(data.data && typeof data.data === 'object' ? data.data : {}),
     url: rawUrl,
+    ...(chatId ? { chatId } : {}),
     pushTag: uniqueTag
   };
 
