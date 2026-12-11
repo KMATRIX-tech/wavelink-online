@@ -1706,10 +1706,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     const loadKnownContacts = async () => {
       try {
         const contactUidSet = new Set<string>();
-        followingIdsKey.split(',').forEach((id) => {
+        (followingIdsKey || '').split(',').forEach((id) => {
           if (id && id !== currentUser?.uid && id !== SUPPORT_BOT_ID) contactUidSet.add(id);
         });
-        contactIdsKey.split(',').forEach((id) => {
+        (contactIdsKey || '').split(',').forEach((id) => {
           if (id && id !== currentUser?.uid && id !== SUPPORT_BOT_ID) contactUidSet.add(id);
         });
 
@@ -2021,7 +2021,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         activeMeta?.lastMessageSenderId === activeOtherParticipantId &&
         activeMeta?.lastMessageSenderName
           ? activeMeta.lastMessageSenderName
-          : 'Loading...',
+          : 'User',
       photoURL: resolveUserAvatarUrl(
         activeOtherParticipantId,
         undefined,
@@ -4292,7 +4292,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       participants,
       senderEmail: currentUser.email || 'user',
       senderName: senderDisplayName,
-      senderUsername: userProfile?.username || `@${currentUser.email?.split('@')[0] || 'waver'}`,
+      senderUsername: userProfile?.username || `@${(currentUser?.email || '').split('@')[0] || 'waver'}`,
       senderPhotoURL: resolvedSenderPhotoURL,
       text: sanitizedText,
       mediaType: chatMediaType,
@@ -5338,7 +5338,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     writeChatThemeSystemLine(
       activeChannel,
       shareWithOthers && !isChattingWithSupportBot
-        ? `${userProfile?.displayName?.split(' ')[0] || 'Someone'} suggested the ${themeLabel} theme`
+        ? `${((userProfile?.displayName || userProfile?.username || userProfile?.email || 'Someone') + '').split(' ')[0] || 'Someone'} suggested the ${themeLabel} theme`
         : systemText,
       shareWithOthers && !isChattingWithSupportBot ? undefined : currentUser.uid
     ).catch(() => {});
@@ -6458,7 +6458,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             <div className="wavelink-msg-bubble-cluster">
               {/* Left cluster contacts (max 4) */}
               {leftClusterContacts.map((person, idx) => {
-                const firstName = (person.displayName || 'Waver').split(' ')[0];
+                const firstName = (((person?.displayName || person?.username || person?.email || 'User') + '').split(' ')[0] || 'User');
                 const isBot = person.id === SUPPORT_BOT_ID;
                 const contactNote = showNotesInInbox ? getActiveChatNoteText(person.chatNote) : null;
                 const offsetClass =
@@ -6552,7 +6552,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
               {/* Right cluster contacts (max 4) */}
               {rightClusterContacts.map((person, idx) => {
-                const firstName = (person.displayName || 'Waver').split(' ')[0];
+                const firstName = (((person?.displayName || person?.username || person?.email || 'User') + '').split(' ')[0] || 'User');
                 const isBot = person.id === SUPPORT_BOT_ID;
                 const contactNote = showNotesInInbox ? getActiveChatNoteText(person.chatNote) : null;
                 const offsetClass =
@@ -6981,7 +6981,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         const senderPrefix = grpLatest?.text
                           ? grpLatest.senderId === currentUser.uid
                             ? 'You: '
-                            : `${(grpLatest.senderName || 'Member').split(' ')[0]}: `
+                            : `${(((grpLatest?.senderName || (grpLatest as any)?.senderEmail || 'User') + '').split(' ')[0] || 'User')}: `
                           : '';
 
                         return (
@@ -7130,7 +7130,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
                                         </span>
                                         <span className="truncate">
-                                          {grpTypers[0].name.split(' ')[0]} is typing...
+                                          {(((grpTypers[0]?.name || (grpTypers[0] as any)?.email || 'User') + '').split(' ')[0] || 'User')} is typing...
                                         </span>
                                       </span>
                                     ) : (
@@ -8571,8 +8571,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       <p className="text-[11px] sm:text-xs text-emerald-600 dark:text-emerald-400 truncate flex items-center gap-1.5 font-extrabold">
                         <span>
                           {activeChannelTypingUsers.length === 1
-                            ? `${activeChannelTypingUsers[0].name} is typing...`
-                            : `${activeChannelTypingUsers.map((u) => u.name.split(' ')[0]).join(', ')} are typing...`}
+                            ? `${(((activeChannelTypingUsers[0]?.name || (activeChannelTypingUsers[0] as any)?.email || 'User') + '').split(' ')[0] || 'User')} is typing...`
+                            : `${activeChannelTypingUsers.map((u) => ((u?.name || (u as any)?.email || 'User') + '').split(' ')[0] || 'User').join(', ')} are typing...`}
                         </span>
                       </p>
                     ) : (
@@ -8657,7 +8657,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.15s]" />
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
                         </span>
-                        <span>{directRecipient.displayName.split(' ')[0]} is typing...</span>
+                        <span>{(((directRecipient?.displayName || directRecipient?.username || directRecipient?.email || 'User') + '').split(' ')[0] || 'User')} is typing...</span>
                       </p>
                     ) : (
                       <p className="text-xs text-[var(--text-secondary)] truncate mt-0.5 font-medium">
@@ -8943,7 +8943,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 <ChatThemeBadgeIcon themeId={activeSuggestedTheme.themeId} size={15} className="shrink-0" />
                 <span className="text-xs font-bold text-[var(--text-primary)] truncate">
-                  {activeSuggestedTheme.suggestedByName.split(' ')[0]} suggested the{' '}
+                  {(((activeSuggestedTheme?.suggestedByName || 'User') + '').split(' ')[0] || 'User')} suggested the{' '}
                   <strong className="text-[var(--accent-primary)]">
                     {getChatThemeDisplayName(activeSuggestedTheme.themeId)}
                   </strong>{' '}
@@ -9641,7 +9641,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                               {isDirectMessage
                                 ? 'Seen'
                                 : receipt.seenByUsers.length === 1
-                                ? `Seen by ${receipt.seenByUsers[0].name.split(' ')[0]}`
+                                ? `Seen by ${(((receipt.seenByUsers[0]?.name || (receipt.seenByUsers[0] as any)?.email || 'User') + '').split(' ')[0] || 'User')}`
                                 : `Seen by ${receipt.seenCount} members`}
                             </span>
                           </div>
@@ -9702,8 +9702,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 <div className="px-4 py-2.5 rounded-3xl rounded-bl-md bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-xs flex items-center gap-2.5">
                   <span className="text-xs font-bold text-[var(--text-primary)]">
                     {activeChannelTypingUsers.length === 1
-                      ? `${activeChannelTypingUsers[0].name} is typing...`
-                      : `${activeChannelTypingUsers.map((u) => u.name.split(' ')[0]).join(', ')} are typing...`}
+                      ? `${(((activeChannelTypingUsers[0]?.name || (activeChannelTypingUsers[0] as any)?.email || 'User') + '').split(' ')[0] || 'User')} is typing...`
+                      : `${activeChannelTypingUsers.map((u) => ((u?.name || (u as any)?.email || 'User') + '').split(' ')[0] || 'User').join(', ')} are typing...`}
                   </span>
                   <span className="inline-flex items-center gap-1 pt-0.5" aria-label="Typing">
                     <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] animate-bounce [animation-delay:-0.3s]" />
@@ -10104,7 +10104,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       activeGroup
                         ? `Message ${activeGroup.name}...`
                         : directRecipient
-                        ? `Message ${directRecipient.displayName.split(' ')[0]}...`
+                        ? `Message ${(((directRecipient?.displayName || directRecipient?.username || directRecipient?.email || 'User') + '').split(' ')[0] || 'User')}...`
                         : 'Message...'
                     }
                     className="flex-1 min-w-0 resize-none overflow-y-auto px-3"
@@ -10427,7 +10427,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       activeGroup
                         ? `Message ${activeGroup.name}...`
                         : directRecipient
-                        ? `Message ${directRecipient.displayName.split(' ')[0]}...`
+                        ? `Message ${(((directRecipient?.displayName || directRecipient?.username || directRecipient?.email || 'User') + '').split(' ')[0] || 'User')}...`
                         : 'Message...'
                     }
                     className="flex-1 min-w-0 min-h-[44px] max-h-[120px] py-2.5 px-3.5 rounded-3xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-base sm:text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/20 resize-none overflow-y-auto leading-snug transition"

@@ -146,7 +146,7 @@ export const ChatThemePickerModal: React.FC<ChatThemePickerModalProps> = ({
   if (!isOpen) return null;
 
   const canShowShareToggle = canShare && (!isGroup || isGroupAdmin);
-  const shortTargetName = conversationTitle.split(' ')[0] || conversationTitle;
+  const shortTargetName = (((conversationTitle || 'Chat') + '').split(' ')[0] || 'Chat');
 
   const handleSelectPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
