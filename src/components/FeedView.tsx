@@ -54,7 +54,8 @@ import {
 import { Post, PostComment, Announcement, ReactionType, UserProfile } from '../types';
 import {
   normalizePostDocument,
-  mergeRecentlyCreatedPosts
+  mergeRecentlyCreatedPosts,
+  isRecentlyCreatedPost
 } from '../services/postService';
 import {
   syncChallengePostLike,
@@ -214,6 +215,24 @@ const feedSessionCache: {
   suggestedMembers: [],
   suggestedFetchedAt: 0
 };
+
+let isModuleFeedPostListenerAttached = false;
+if (typeof window !== 'undefined' && !isModuleFeedPostListenerAttached) {
+  isModuleFeedPostListenerAttached = true;
+  const syncFeedSessionOnPostEvent = (ev: Event) => {
+    const raw = (ev as CustomEvent<Record<string, any>>)?.detail;
+    if (!raw || !raw.id) return;
+    const created = normalizePostDocument(String(raw.id), raw);
+    if (feedSessionCache.posts[0]?.id === created.id) return;
+    const next = [created, ...feedSessionCache.posts.filter((p) => p.id !== created.id)];
+    feedSessionCache.posts = next;
+    feedSessionCache.postsFetchedAt = Date.now();
+    saveFeedSnapshot(next);
+  };
+  window.addEventListener('wavelink:video-post-created', syncFeedSessionOnPostEvent);
+  window.addEventListener('wavelink:post-created', syncFeedSessionOnPostEvent);
+  window.addEventListener('wavelink:realtime-top-post', syncFeedSessionOnPostEvent);
+}
 
 interface FeedViewProps {
   onNavigateTab?: (tab: string) => void;
@@ -906,7 +925,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
   };
 
-  // Initial load on mount + instant offline snapshot hydration + deep-link support for shared ?post=ID URLs
+  // Initial load on mount + instant offline snapshot hydration + bounded real-time feed listener + deep-link support
   useEffect(() => {
     const uid = currentUser?.uid || null;
     if (feedSessionCache.uid !== uid) {
@@ -920,6 +939,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       feedSessionCache.suggestedFetchedAt = 0;
     }
 
+    let hydrated = false;
     if (
       feedSessionCache.posts.length > 0 &&
       Date.now() - feedSessionCache.postsFetchedAt < FEED_SESSION_CACHE_TTL_MS
@@ -930,14 +950,96 @@ export const FeedView: React.FC<FeedViewProps> = ({
       setLastVisibleDoc(feedSessionCache.lastVisibleDoc);
       setHasMorePosts(feedSessionCache.hasMorePosts);
       setIsLoading(false);
+      hydrated = true;
     } else {
       const cached = loadFeedSnapshot();
       if (cached && cached.posts.length > 0) {
-        setPosts((prev) => (prev.length > 0 ? prev : cached.posts));
+        const syncedOffline = mergeRecentlyCreatedPosts(cached.posts);
+        setPosts((prev) => (prev.length > 0 ? prev : syncedOffline));
         setIsLoading(false);
+        hydrated = true;
       }
-      loadInitialPosts();
     }
+
+    if (!hydrated) {
+      setIsLoading(true);
+    }
+
+    // Bounded real-time listener on the newest 12 posts so newly created posts reconcile cleanly without manual refresh
+    const liveFeedQuery = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(12));
+    const unsubscribeLiveFeed = onSnapshot(
+      liveFeedQuery,
+      (snapshot) => {
+        const liveTopDocs: Post[] = [];
+        snapshot.forEach((docSnap) => {
+          liveTopDocs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
+        });
+        const liveLastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
+        const liveHasMore = snapshot.docs.length === 12;
+
+        setPosts((prev) => {
+          const liveIds = new Set(liveTopDocs.map((p) => p.id));
+          const oldestLiveMs =
+            liveTopDocs.length > 0
+              ? Math.min(
+                  ...liveTopDocs.map((p) => {
+                    const ms = new Date(p.createdAt || 0).getTime();
+                    return Number.isFinite(ms) && ms > 0 ? ms : Date.now();
+                  })
+                )
+              : 0;
+          // Preserve older paginated items below the live top-12 window
+          const olderPaginated = prev.filter((p) => {
+            if (liveIds.has(p.id) || isRecentlyCreatedPost(p.id)) return false;
+            const ms = new Date(p.createdAt || 0).getTime();
+            return oldestLiveMs > 0 && Number.isFinite(ms) && ms < oldestLiveMs;
+          });
+          const merged = mergeRecentlyCreatedPosts([...liveTopDocs, ...olderPaginated]);
+          feedSessionCache.uid = uid;
+          feedSessionCache.posts = merged;
+          feedSessionCache.postsFetchedAt = Date.now();
+          if (!feedSessionCache.lastVisibleDoc && liveLastDoc) {
+            feedSessionCache.lastVisibleDoc = liveLastDoc;
+            feedSessionCache.hasMorePosts = liveHasMore;
+          }
+          saveFeedSnapshot(merged);
+          return merged;
+        });
+
+        setLastVisibleDoc((prevLast) => prevLast || liveLastDoc);
+        setHasMorePosts((prevMore) => (feedSessionCache.lastVisibleDoc ? prevMore : liveHasMore));
+        setFeedLoadError(null);
+        setIsLoading(false);
+        setIsRefreshing(false);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'posts');
+        } catch {
+          // Handled via quota/offline fallback below
+        }
+        const quota = isFirestoreQuotaError(error);
+        if (quota) {
+          notifyQuotaExceeded(error);
+        }
+        const cached = loadFeedSnapshot();
+        if (cached && cached.posts.length > 0) {
+          setPosts((prev) => (prev.length > 0 ? prev : mergeRecentlyCreatedPosts(cached.posts)));
+          setIsLoading(false);
+        } else {
+          setFeedLoadError({
+            isQuota: quota,
+            message: quota
+              ? 'WaveLink hit its temporary database limit. Wait a moment and tap Retry.'
+              : typeof navigator !== 'undefined' && !navigator.onLine
+              ? 'You are offline and no cached posts are saved yet. Reconnect and tap Retry.'
+              : (error as Error)?.message || 'Could not load posts right now.',
+          });
+          setIsLoading(false);
+        }
+      }
+    );
+
     loadTrendingCreatorPost();
 
     if (typeof window !== 'undefined') {
@@ -965,13 +1067,18 @@ export const FeedView: React.FC<FeedViewProps> = ({
       if (raw && raw.id) {
         const created = normalizePostDocument(String(raw.id), raw);
         setPosts((prev) => {
-          if (prev[0]?.id === created.id) return prev;
           const next = [created, ...prev.filter((p) => p.id !== created.id)];
           feedSessionCache.posts = next;
           feedSessionCache.postsFetchedAt = Date.now();
           saveFeedSnapshot(next);
           return next;
         });
+        if (
+          (ev.type === 'wavelink:post-created' || ev.type === 'wavelink:video-post-created') &&
+          created.authorId === currentUser?.uid
+        ) {
+          setFeedMode((prevMode) => (prevMode === 'saved' ? 'all' : prevMode));
+        }
       }
     };
     window.addEventListener('wavelink:video-post-created', handleInstantPostCreated);
@@ -979,6 +1086,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
     window.addEventListener('wavelink:realtime-top-post', handleInstantPostCreated);
 
     return () => {
+      unsubscribeLiveFeed();
       window.removeEventListener('wavelink:video-post-created', handleInstantPostCreated);
       window.removeEventListener('wavelink:post-created', handleInstantPostCreated);
       window.removeEventListener('wavelink:realtime-top-post', handleInstantPostCreated);
@@ -1820,6 +1928,19 @@ export const FeedView: React.FC<FeedViewProps> = ({
       return true;
     })
     .sort((a, b) => {
+      const nowMs = Date.now();
+      const aTimeMs = new Date(a.createdAt || 0).getTime();
+      const bTimeMs = new Date(b.createdAt || 0).getTime();
+      const aIsFresh =
+        isRecentlyCreatedPost(a.id) ||
+        (a.authorId === currentUser?.uid && Number.isFinite(aTimeMs) && nowMs - aTimeMs < 10 * 60 * 1000);
+      const bIsFresh =
+        isRecentlyCreatedPost(b.id) ||
+        (b.authorId === currentUser?.uid && Number.isFinite(bTimeMs) && nowMs - bTimeMs < 10 * 60 * 1000);
+      if (aIsFresh && !bIsFresh) return -1;
+      if (!aIsFresh && bIsFresh) return 1;
+      if (aIsFresh && bIsFresh) return bTimeMs - aTimeMs;
+
       if (feedMode === 'trending') {
         const scoreA = (a.likesCount || 0) + (a.commentsCount || 0) * 2 + (a.sharesCount || 0) * 2;
         const scoreB = (b.likesCount || 0) + (b.commentsCount || 0) * 2 + (b.sharesCount || 0) * 2;
@@ -1834,15 +1955,15 @@ export const FeedView: React.FC<FeedViewProps> = ({
       if (a.isBoosted && !b.isBoosted) return -1;
       if (!a.isBoosted && b.isBoosted) return 1;
       if (userInterests.length > 0) {
-        const ageHoursA = (Date.now() - new Date(a.createdAt).getTime()) / (1000 * 60 * 60);
-        const ageHoursB = (Date.now() - new Date(b.createdAt).getTime()) / (1000 * 60 * 60);
+        const ageHoursA = (nowMs - aTimeMs) / (1000 * 60 * 60);
+        const ageHoursB = (nowMs - bTimeMs) / (1000 * 60 * 60);
         if (ageHoursA <= 72 && ageHoursB <= 72) {
           const scoreA = scorePostByInterests(a, userInterests);
           const scoreB = scorePostByInterests(b, userInterests);
           if (scoreA !== scoreB) return scoreB - scoreA;
         }
       }
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      return bTimeMs - aTimeMs;
     });
 
   const activeFilter = (feedSearchQuery.trim() || internalFilterTag || initialFilterTag || null);
@@ -2463,10 +2584,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   void loadTrendingCreatorPost();
                 }}
                 disabled={isRefreshing || isLoading}
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-xs font-bold transition active:scale-95 cursor-pointer disabled:opacity-50 shrink-0"
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-xs font-bold transition-colors active:opacity-80 cursor-pointer disabled:opacity-50 shrink-0"
                 title={language === "sw" ? "Onyesha upya mlisho" : "Refresh feed"}
               >
-                <RefreshCw size={12} className={isRefreshing ? "animate-spin text-[var(--accent-secondary)]" : ""} />
+                <RefreshCw size={13} className={isRefreshing ? "animate-spin text-[var(--accent-secondary)]" : ""} />
                 <span>
                   {isRefreshing
                     ? language === "sw"
@@ -2491,7 +2612,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 description={feedLoadError.message}
                 onRetry={() => loadInitialPosts(true)}
               />
-            ) : filteredSortedPosts.length === 0 && !bestTrendingCreatorPost ? (
+            ) : filteredSortedPosts.length === 0 ? (
               <EmptyState
                 icon={<Waves size={28} />}
                 title={
@@ -2528,13 +2649,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
             ) : (
               <div className="wavelink-content-first-feed divide-y divide-[var(--border-hairline)]">
                 {(() => {
-                  const orderedStream =
-                    !activeFilter && bestTrendingCreatorPost
-                      ? [
-                          bestTrendingCreatorPost,
-                          ...filteredSortedPosts.filter((p) => p.id !== bestTrendingCreatorPost.id)
-                        ]
-                      : filteredSortedPosts;
+                  const orderedStream = filteredSortedPosts;
 
                   return orderedStream.map((post) => {
                     const reactionInfo = getReactionData(post);
@@ -2743,9 +2858,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
                           </button>
                         </div>
 
-                        {/* 2. MEDIA OR TEXT-ONLY CONTENT (Full-width, natural aspect ratio up to 75dvh, never cropped) */}
+                        {/* 2. MEDIA OR TEXT-ONLY CONTENT (Fixed clean boundaries, lightweight matte frame, never cropped) */}
                         {isVideoPost && (
-                          <div className="-mx-3 sm:mx-0">
+                          <div className="w-full">
                             <SensitiveMediaGate
                               mediaSafety={post.mediaSafety}
                               userProfile={userProfile}
@@ -2769,7 +2884,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                         )}
 
                         {isPhotoPost && (
-                          <div className="-mx-3 sm:mx-0">
+                          <div className="w-full">
                             <SensitiveMediaGate
                               mediaSafety={post.mediaSafety}
                               userProfile={userProfile}
@@ -2786,7 +2901,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                       setDoubleTapHeartPostId((prev) =>
                                         prev === post.id ? null : prev
                                       );
-                                    }, 750);
+                                    }, 650);
                                     if (!isHearted) {
                                       void handleToggleReaction(post, 'heart');
                                     }
@@ -2803,29 +2918,14 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                   });
                                 }}
                                 style={{
-                                  aspectRatio: reservedAspectRatio,
-                                  maxHeight: '75dvh'
+                                  aspectRatio: reservedAspectRatio || '4 / 5',
+                                  maxHeight: '72dvh',
+                                  contain: 'layout paint',
+                                  isolation: 'isolate'
                                 }}
-                                className="relative w-full max-h-[75dvh] bg-[#090D16] sm:rounded-[20px] overflow-hidden flex items-center justify-center select-none cursor-pointer"
+                                className="relative w-full max-h-[72dvh] bg-[#0B101B] rounded-2xl overflow-hidden flex items-center justify-center select-none cursor-pointer"
                               >
-                                {/* Blurred, darkened, scaled copy of the thumbnail IMAGE behind contained photo */}
-                                {backdropThumbUrl && (
-                                  <div
-                                    aria-hidden="true"
-                                    className="absolute inset-0 z-[1] overflow-hidden pointer-events-none"
-                                  >
-                                    <img
-                                      src={backdropThumbUrl}
-                                      alt=""
-                                      loading="lazy"
-                                      decoding="async"
-                                      className="w-full h-full object-cover scale-110 blur-2xl opacity-65 brightness-50"
-                                    />
-                                    <div className="absolute inset-0 bg-black/30" />
-                                  </div>
-                                )}
-
-                                {/* Full natural aspect ratio photo (never cropped, never upscaled past natural resolution) */}
+                                {/* Full natural aspect ratio photo (clean matte frame, zero GPU blur backdrop) */}
                                 <img
                                   src={activePhotoUrl}
                                   alt={captionWithoutHashtags || `Photo by ${authorDisplayName}`}
@@ -2847,26 +2947,18 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                       }));
                                     }
                                   }}
-                                  style={
-                                    knownNaturalSize
-                                      ? {
-                                          maxWidth: `min(100%, ${knownNaturalSize.width}px)`,
-                                          maxHeight: `min(75dvh, ${knownNaturalSize.height}px)`
-                                        }
-                                      : undefined
-                                  }
-                                  className="relative z-[2] w-full h-auto max-h-[75dvh] object-contain block mx-auto"
+                                  className="relative z-[2] w-full h-full max-h-[72dvh] object-contain block mx-auto"
                                 />
 
-                                {/* Double-tap heart burst animation */}
+                                {/* Double-tap heart confirmation */}
                                 {doubleTapHeartPostId === post.id && (
                                   <div
                                     aria-hidden="true"
                                     className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none"
                                   >
                                     <Heart
-                                      size={84}
-                                      className="text-[#F43F5E] fill-[#F43F5E] drop-shadow-[0_6px_22px_rgba(244,63,94,0.65)] animate-ping"
+                                      size={72}
+                                      className="text-[#F43F5E] fill-[#F43F5E]"
                                     />
                                   </div>
                                 )}
@@ -2874,7 +2966,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                 {/* Multi-Photo Carousel Controls */}
                                 {photoList.length > 1 && (
                                   <>
-                                    <span className="absolute top-3 right-3 z-20 px-2.5 py-0.5 rounded-full bg-black/55 backdrop-blur-md text-white text-[11px] font-mono font-bold">
+                                    <span className="absolute top-3 right-3 z-20 px-2.5 py-0.5 rounded-full bg-black/70 text-white text-[11px] font-mono font-bold">
                                       {activeCarouselIdx + 1}/{photoList.length}
                                     </span>
                                     {activeCarouselIdx > 0 && (
@@ -2888,9 +2980,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                           }));
                                         }}
                                         aria-label="Previous photo"
-                                        className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center cursor-pointer"
+                                        className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/70 hover:bg-black/85 text-white flex items-center justify-center cursor-pointer"
                                       >
-                                        <ChevronLeft size={16} />
+                                        <ChevronLeft size={18} />
                                       </button>
                                     )}
                                     {activeCarouselIdx < photoList.length - 1 && (
@@ -2907,15 +2999,15 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                           }));
                                         }}
                                         aria-label="Next photo"
-                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center cursor-pointer"
+                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/70 hover:bg-black/85 text-white flex items-center justify-center cursor-pointer"
                                       >
-                                        <ChevronRight size={16} />
+                                        <ChevronRight size={18} />
                                       </button>
                                     )}
                                   </>
                                 )}
 
-                                {/* Small glass "AI info" icon button on photo media */}
+                                {/* Lightweight "AI info" pill on photo media */}
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -2923,7 +3015,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                     void handleOpenAiInfo(post);
                                   }}
                                   aria-label="Open WELINK AI info summary"
-                                  className="wavelink-glass-overlay-pill absolute left-3 bottom-3 z-20 min-h-[32px] px-2.5 py-1 rounded-full text-white text-[11px] font-extrabold flex items-center gap-1 shadow-md active:scale-95 cursor-pointer"
+                                  className="absolute left-3 bottom-3 z-20 min-h-[34px] px-2.5 py-1 rounded-full bg-black/70 border border-white/15 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                                 >
                                   <Sparkles size={12} className="text-amber-300 shrink-0" />
                                   <span>AI info</span>
@@ -2961,15 +3053,15 @@ export const FeedView: React.FC<FeedViewProps> = ({
                         )}
 
                         {/* 3. ONE CLEAN ACTION ROW UNDER THE MEDIA: Heart, Comment, Share, Tip on left; Listen (TTS) + Save on right */}
-                        <div className="flex items-center justify-between gap-2 pt-2.5 px-1">
-                          <div className="flex items-center gap-4 sm:gap-5">
+                        <div className="flex items-center justify-between gap-2 pt-2 px-1">
+                          <div className="flex items-center gap-3.5 sm:gap-5">
                             {/* Heart (Like) */}
                             <button
                               type="button"
                               disabled={isLikeLocked}
                               onClick={() => void handleToggleReaction(post, 'heart')}
                               aria-label={isHearted ? 'Unlike post' : 'Like post'}
-                              className={`inline-flex items-center gap-1.5 min-h-[38px] text-xs sm:text-sm font-bold transition-transform active:scale-90 cursor-pointer disabled:opacity-60 ${
+                              className={`inline-flex items-center gap-1.5 min-h-[42px] px-1 text-xs sm:text-sm font-bold transition-colors cursor-pointer disabled:opacity-60 ${
                                 isHearted
                                   ? 'text-[#F43F5E]'
                                   : 'text-[var(--text-primary)] hover:text-[#F43F5E]'
@@ -2995,7 +3087,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                               type="button"
                               onClick={() => setActiveCommentsPost(post)}
                               aria-label="Open comments"
-                              className="inline-flex items-center gap-1.5 min-h-[38px] text-xs sm:text-sm font-bold text-[var(--text-primary)] hover:text-[var(--accent-primary)] transition-transform active:scale-90 cursor-pointer"
+                              className="inline-flex items-center gap-1.5 min-h-[42px] px-1 text-xs sm:text-sm font-bold text-[var(--text-primary)] hover:text-[var(--accent-primary)] transition-colors cursor-pointer"
                             >
                               <MessageCircle size={20} />
                               {(post.commentsCount || 0) > 0 && (
@@ -3010,7 +3102,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                               type="button"
                               onClick={() => handleSharePost(post)}
                               aria-label="Share post"
-                              className="inline-flex items-center gap-1.5 min-h-[38px] text-xs sm:text-sm font-bold text-[var(--text-primary)] hover:text-[var(--accent-secondary)] transition-transform active:scale-90 cursor-pointer"
+                              className="inline-flex items-center gap-1.5 min-h-[42px] px-1 text-xs sm:text-sm font-bold text-[var(--text-primary)] hover:text-[var(--accent-secondary)] transition-colors cursor-pointer"
                             >
                               <Share2 size={19} />
                               {(post.sharesCount || 0) > 0 && (
@@ -3026,7 +3118,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                 type="button"
                                 onClick={() => setTippingPost(post)}
                                 aria-label={`Tip ${authorDisplayName}`}
-                                className="inline-flex items-center gap-1 min-h-[38px] text-xs font-extrabold text-[var(--text-primary)] hover:text-amber-500 transition-transform active:scale-90 cursor-pointer"
+                                className="inline-flex items-center gap-1 min-h-[42px] px-1 text-xs font-extrabold text-[var(--text-primary)] hover:text-amber-500 transition-colors cursor-pointer"
                               >
                                 <HandCoins size={19} />
                                 <span className="hidden sm:inline">Tip</span>
@@ -3041,7 +3133,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                             }) && (
                               <span
                                 title="Views"
-                                className="inline-flex items-center gap-1 min-h-[38px] text-xs font-bold text-[var(--text-secondary)] tabular-nums"
+                                className="inline-flex items-center gap-1 min-h-[42px] text-xs font-bold text-[var(--text-secondary)] tabular-nums"
                               >
                                 <Eye size={16} />
                                 <span>{formatViewCount(getPostViewCount(post))}</span>
@@ -3050,14 +3142,14 @@ export const FeedView: React.FC<FeedViewProps> = ({
                           </div>
 
                           {/* Right Side: Listen (TTS) + Save (Bookmark) */}
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-2">
                             {cleanedText && (
                               <button
                                 type="button"
                                 onClick={() => handleToggleListenPost(post)}
                                 aria-label={isSpeakingThis ? 'Stop listening' : 'Listen to post'}
                                 title={isSpeakingThis ? 'Stop listening' : 'Listen (TTS)'}
-                                className={`min-w-[36px] min-h-[38px] inline-flex items-center justify-center gap-1 text-xs font-bold transition-transform active:scale-90 cursor-pointer ${
+                                className={`min-w-[40px] min-h-[42px] inline-flex items-center justify-center gap-1 text-xs font-bold transition-colors cursor-pointer ${
                                   isSpeakingThis
                                     ? 'text-[var(--accent-primary)]'
                                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -3072,7 +3164,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                               disabled={isSaveLocked}
                               onClick={() => void handleToggleSave(post.id)}
                               aria-label={isSaved ? 'Unsave post' : 'Save post'}
-                              className={`inline-flex items-center gap-1 min-h-[38px] text-xs font-bold transition-transform active:scale-90 cursor-pointer disabled:opacity-60 ${
+                              className={`inline-flex items-center gap-1 min-w-[38px] min-h-[42px] px-1 text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 ${
                                 isSaved
                                   ? 'text-[var(--accent-primary)]'
                                   : 'text-[var(--text-primary)] hover:text-[var(--accent-primary)]'

@@ -417,12 +417,10 @@ export const VideoUploadingFeedPostList: React.FC = () => {
           <article
             key={job.id}
             data-wave-feed-item="true"
-            className={`w-full max-w-full overflow-hidden break-words bg-[var(--bg-surface,#FFFFFF)] border rounded-3xl p-4 sm:p-5 transition ${
-              isLiteMode ? 'shadow-xs' : 'shadow-[0_4px_20px_-4px_rgba(15,23,42,0.08)]'
-            } ${
+            className={`w-full max-w-full overflow-hidden break-words bg-[var(--bg-surface)] border rounded-2xl p-4 transition-colors ${
               isFailed
-                ? 'border-rose-300 ring-2 ring-rose-500/15'
-                : 'border-blue-300 ring-2 ring-blue-500/15'
+                ? 'border-rose-400/70'
+                : 'border-[var(--accent-primary)]/45'
             }`}
           >
             {/* Author Header + Posting Status Badge */}
@@ -440,24 +438,24 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <CrystalBadge email={job.authorEmail} name={job.authorName} size="md" />
                     {job.authorUsername && (
-                      <span className="text-xs font-mono text-[#2563EB] font-semibold truncate">
+                      <span className="text-xs font-mono text-[var(--accent-primary)] font-semibold truncate">
                         {job.authorUsername}
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5 flex-wrap">
-                    <span className="inline-flex items-center gap-1 font-bold text-[#2563EB]">
+                  <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] mt-0.5 flex-wrap">
+                    <span className="inline-flex items-center gap-1 font-bold text-[var(--accent-primary)]">
                       {isActive && (
                         <Loader2
-                          className={`w-3 h-3 text-[#2563EB] ${
+                          className={`w-3 h-3 text-[var(--accent-primary)] ${
                             isLiteMode ? '' : 'animate-spin'
                           }`}
                         />
                       )}
                       {isFailed ? (
-                        <span className="text-rose-600">Failed to post — Tap to retry</span>
+                        <span className="text-rose-500">Failed to post — Tap to retry</span>
                       ) : isPaused ? (
-                        <span className="text-amber-600">Paused · {pct}%</span>
+                        <span className="text-amber-500">Paused · {pct}%</span>
                       ) : job.restoredFromSession ? (
                         <span>Finishing your upload... · {pct}%</span>
                       ) : (
@@ -465,8 +463,8 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                       )}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-600">
-                      <HardDrive className="w-3 h-3 text-slate-400" />
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--text-secondary)]">
+                      <HardDrive className="w-3 h-3 opacity-75" />
                       <span>{job.formattedFileSize}</span>
                     </span>
                   </div>
@@ -479,7 +477,7 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => videoUploadQueue.pauseJob(job.id)}
-                    className="min-h-[34px] px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+                    className="min-h-[38px] px-3 py-1 rounded-xl bg-[var(--bg-subtle)] hover:opacity-85 text-[var(--text-primary)] text-xs font-bold flex items-center gap-1 transition cursor-pointer"
                     title="Pause upload"
                   >
                     <Pause className="w-3.5 h-3.5" />
@@ -491,7 +489,7 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => videoUploadQueue.resumeJob(job.id)}
-                    className="min-h-[34px] px-2.5 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#2563EB] text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+                    className="min-h-[38px] px-3 py-1 rounded-xl bg-blue-500/15 text-[var(--accent-primary)] text-xs font-bold flex items-center gap-1 transition cursor-pointer"
                     title="Resume upload"
                   >
                     <Play className="w-3.5 h-3.5" />
@@ -503,7 +501,7 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => videoUploadQueue.retryJob(job.id)}
-                    className="min-h-[34px] px-3 py-1 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                    className="min-h-[38px] px-3.5 py-1 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer"
                     title="Retry"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -514,7 +512,7 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => videoUploadQueue.cancelJob(job.id)}
-                  className="min-h-[34px] px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-600 text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+                  className="min-h-[38px] px-3 py-1 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-rose-500 text-xs font-bold flex items-center gap-1 transition cursor-pointer"
                   title="Cancel upload"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -531,15 +529,15 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                 showEditButton={false}
                 showBookmarkButton={false}
                 className="mb-3"
-                textClassName="text-[#0F172A]"
+                textClassName="text-[var(--text-primary)]"
               />
             )}
 
             {/* Media Preview Frame (hidden in Lite mode to save data/GPU) */}
             {job.mediaType !== 'text' && !isLiteMode && (
               <div
-                className="relative w-full max-h-[70dvh] rounded-2xl overflow-hidden bg-slate-900 border border-slate-200/80 mb-3 flex items-center justify-center"
-                style={{ aspectRatio: String(ratio) }}
+                className="relative w-full max-h-[68dvh] rounded-2xl overflow-hidden bg-[#0B101B] border border-[var(--border-hairline)] mb-3 flex items-center justify-center"
+                style={{ aspectRatio: String(ratio), contain: 'layout paint', isolation: 'isolate' }}
               >
                 {job.mediaType === 'video' && job.videoPreviewUrl ? (
                   <video
@@ -549,13 +547,13 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                     playsInline
                     loop
                     autoPlay
-                    className="w-full h-full max-h-[70dvh] object-cover opacity-80"
+                    className="w-full h-full max-h-[68dvh] object-contain opacity-85"
                   />
                 ) : job.thumbnailUrl || job.thumbnailPreviewDataUrl ? (
                   <img
                     src={job.thumbnailUrl || job.thumbnailPreviewDataUrl}
                     alt="Posting media preview"
-                    className="w-full h-full max-h-[70dvh] object-cover opacity-85"
+                    className="w-full h-full max-h-[68dvh] object-contain opacity-90"
                   />
                 ) : (
                   <div className="flex flex-col items-center justify-center text-white/80 p-6">
@@ -565,7 +563,7 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                 )}
 
                 {/* Top-left Posting Status Badge */}
-                <div className="absolute top-3 left-3 px-3 py-1.5 rounded-full bg-slate-950/80 backdrop-blur-md border border-white/15 text-white text-xs font-extrabold flex items-center gap-2 shadow-lg max-w-[calc(100%-1.5rem)]">
+                <div className="absolute top-3 left-3 px-3 py-1.5 rounded-full bg-black/75 border border-white/15 text-white text-xs font-extrabold flex items-center gap-2 max-w-[calc(100%-1.5rem)]">
                   {isFailed ? (
                     <>
                       <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
@@ -584,18 +582,18 @@ export const VideoUploadingFeedPostList: React.FC = () => {
             )}
 
             {/* Progress Bar with Percentage AND File Size */}
-            <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/90 space-y-2">
+            <div className="p-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-2">
               <div className="flex items-center justify-between gap-2 text-xs min-w-0">
-                <span className="font-bold text-[#0F172A] truncate">{job.statusText}</span>
+                <span className="font-bold text-[var(--text-primary)] truncate">{job.statusText}</span>
                 <div className="flex items-center gap-1.5 shrink-0 font-mono">
-                  <span className="text-slate-600 font-semibold">{job.formattedFileSize}</span>
-                  <span className="px-2 py-0.5 rounded-md bg-blue-50 text-[#2563EB] font-extrabold tabular-nums">
+                  <span className="text-[var(--text-secondary)] font-semibold">{job.formattedFileSize}</span>
+                  <span className="px-2 py-0.5 rounded-md bg-blue-500/15 text-[var(--accent-primary)] font-extrabold tabular-nums">
                     {pct}%
                   </span>
                 </div>
               </div>
 
-              <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div className="w-full h-2 bg-[var(--border-hairline)] rounded-full overflow-hidden">
                 <div
                   className={`h-full rounded-full ${
                     isLiteMode ? '' : 'transition-all duration-300'
@@ -612,22 +610,22 @@ export const VideoUploadingFeedPostList: React.FC = () => {
 
               {/* Real Error Message + Small Technical Reason + Retry Button if Upload Failed */}
               {isFailed && (job.error || job.technicalReason) && (
-                <div className="mt-2 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 space-y-2">
+                <div className="mt-2 p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-200 space-y-2">
                   <div className="flex items-start gap-2 text-xs font-semibold leading-relaxed">
-                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
                     <div className="flex-1 min-w-0 break-words space-y-1">
                       {job.error && <p>{job.error}</p>}
                       {job.technicalReason && (
-                        <p className="text-[11px] font-mono text-rose-700/85 break-all">
+                        <p className="text-[11px] font-mono text-rose-600/90 dark:text-rose-300/90 break-all">
                           {job.technicalReason}
                         </p>
                       )}
                       {job.debugDetails && (
-                        <details className="pt-1 border-t border-rose-200">
-                          <summary className="cursor-pointer text-[11px] font-bold text-rose-700 select-none">
+                        <details className="pt-1 border-t border-rose-500/20">
+                          <summary className="cursor-pointer text-[11px] font-bold text-rose-600 dark:text-rose-300 select-none">
                             Details
                           </summary>
-                          <pre className="mt-1.5 p-2 rounded-xl bg-white/90 border border-rose-200 text-[10px] font-mono text-slate-800 whitespace-pre-wrap break-all max-h-48 overflow-y-auto">
+                          <pre className="mt-1.5 p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[10px] font-mono text-[var(--text-primary)] whitespace-pre-wrap break-all max-h-48 overflow-y-auto">
                             {JSON.stringify(
                               {
                                 projectId: job.debugDetails.projectId,
@@ -651,14 +649,14 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => videoUploadQueue.cancelJob(job.id)}
-                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] text-rose-600 dark:text-rose-300 border border-rose-500/30 text-xs font-bold transition cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
                       onClick={() => videoUploadQueue.retryJob(job.id)}
-                      className="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                      className="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>Retry</span>

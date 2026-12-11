@@ -2702,6 +2702,14 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         { merge: true }
       );
       await batch.commit();
+      if (resolvedRecipientId && resolvedRecipientId !== myUid) {
+        triggerOneSignalNotifyNonBlocking({
+          type: 'message',
+          conversationId: dmChannelId,
+          recipientUid: resolvedRecipientId,
+          body: text.slice(0, 120),
+        });
+      }
     } catch (err) {
       console.warn('[CALL] Could not send in-call DM message:', err);
     }

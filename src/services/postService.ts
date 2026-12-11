@@ -25,6 +25,7 @@ import {
   isValidStorableMediaRef,
   MEDIA_BASE_URL,
 } from '../utils/mediaUrl';
+import { loadFeedSnapshot, saveFeedSnapshot } from '../utils/offlineCache';
 
 export {
   ALLOWED_POST_CREATE_KEYS,
@@ -286,24 +287,94 @@ export function normalizeSparkDocument(id: string, raw: Record<string, any>): Sp
 }
 
 const MAX_RECENTLY_CREATED_POSTS = 25;
-let recentlyCreatedPosts: Post[] = [];
+const RECENTLY_CREATED_POSTS_KEY = 'wavelink_recent_created_posts_v1';
+const RECENTLY_CREATED_TTL_MS = 15 * 60 * 1000;
+
+function readPersistedRecentPosts(): Post[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(RECENTLY_CREATED_POSTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - RECENTLY_CREATED_TTL_MS;
+    return parsed
+      .filter((item) => {
+        if (!item || !item.id) return false;
+        const ts =
+          typeof item._recordedAt === 'number'
+            ? item._recordedAt
+            : new Date(item.createdAt || 0).getTime();
+        return Number.isFinite(ts) && ts >= cutoff;
+      })
+      .slice(0, MAX_RECENTLY_CREATED_POSTS);
+  } catch {
+    return [];
+  }
+}
+
+function writePersistedRecentPosts(posts: Post[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(RECENTLY_CREATED_POSTS_KEY, JSON.stringify(posts));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let recentlyCreatedPosts: Post[] = readPersistedRecentPosts();
+
+function pruneExpiredRecentPosts(): Post[] {
+  const cutoff = Date.now() - RECENTLY_CREATED_TTL_MS;
+  recentlyCreatedPosts = recentlyCreatedPosts.filter((p) => {
+    const ts =
+      typeof (p as any)._recordedAt === 'number'
+        ? (p as any)._recordedAt
+        : new Date(p.createdAt || 0).getTime();
+    return Number.isFinite(ts) && ts >= cutoff;
+  });
+  return recentlyCreatedPosts;
+}
+
+export function isRecentlyCreatedPost(postId: string | null | undefined): boolean {
+  if (!postId) return false;
+  pruneExpiredRecentPosts();
+  return recentlyCreatedPosts.some((p) => p.id === postId);
+}
 
 export function recordRecentlyCreatedPost(post: Post | null | undefined): void {
   if (!post || !post.id) return;
+  pruneExpiredRecentPosts();
+  const normalized: Post = {
+    ...post,
+    createdAt: post.createdAt || new Date().toISOString(),
+  };
+  (normalized as any)._recordedAt = Date.now();
+
   recentlyCreatedPosts = [
-    post,
-    ...recentlyCreatedPosts.filter((p) => p.id !== post.id),
+    normalized,
+    ...recentlyCreatedPosts.filter((p) => p.id !== normalized.id),
   ].slice(0, MAX_RECENTLY_CREATED_POSTS);
+  writePersistedRecentPosts(recentlyCreatedPosts);
+
+  try {
+    const cached = loadFeedSnapshot();
+    const existing = cached?.posts || [];
+    saveFeedSnapshot([normalized, ...existing.filter((p) => p.id !== normalized.id)]);
+  } catch {
+    // ignore cache update errors
+  }
 }
 
 export function getRecentlyCreatedPosts(): Post[] {
-  return [...recentlyCreatedPosts];
+  return [...pruneExpiredRecentPosts()];
 }
 
 export function mergeRecentlyCreatedPosts(existing: Post[]): Post[] {
-  if (recentlyCreatedPosts.length === 0) return existing;
+  const recent = pruneExpiredRecentPosts();
+  if (recent.length === 0) return existing;
   const seenIds = new Set(existing.map((p) => p.id));
-  const missing = recentlyCreatedPosts.filter((p) => !seenIds.has(p.id));
+  const missing = recent.filter((p) => !seenIds.has(p.id));
   if (missing.length === 0) return existing;
   return [...missing, ...existing];
 }

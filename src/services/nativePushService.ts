@@ -166,13 +166,21 @@ async function safeParseJsonResponse(res: Response): Promise<{ data: any; isHtml
   }
 }
 
+function resolveNotifyApiUrl(path: string): string {
+  const base =
+    typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_NOTIFY_API_URL
+      ? String((import.meta as any).env.VITE_NOTIFY_API_URL).trim().replace(/\/+$/, '')
+      : '';
+  return base ? `${base}${path}` : path;
+}
+
 export async function fetchVapidPublicKey(): Promise<string | null> {
   const envFallback =
     typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_VAPID_PUBLIC_KEY
       ? String((import.meta as any).env.VITE_VAPID_PUBLIC_KEY).trim()
       : '';
   try {
-    const res = await fetch('/api/push/vapid-public-key', {
+    const res = await fetch(resolveNotifyApiUrl('/api/push/vapid-public-key'), {
       headers: { Accept: 'application/json' },
       cache: 'no-store'
     });
@@ -385,7 +393,7 @@ async function persistSubscriptionOnBackend(
   let confirmedDeviceCount = 0;
 
   try {
-    const res = await fetch('/api/push/subscribe', {
+    const res = await fetch(resolveNotifyApiUrl('/api/push/subscribe'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -643,7 +651,7 @@ export function subscribeToOneSignalStateChanges(
 export async function checkNotifyServerHealth(): Promise<NotifyServerHealthResult> {
   const t0 = performance.now();
   try {
-    const res = await fetch('/api/push/vapid-public-key', {
+    const res = await fetch(resolveNotifyApiUrl('/api/push/vapid-public-key'), {
       headers: { Accept: 'application/json' },
       cache: 'no-store'
     });
@@ -708,7 +716,7 @@ export async function logoutOneSignalUser(): Promise<void> {
     if (uid && token) {
       let unsubPersisted = false;
       try {
-        const res = await fetch('/api/push/unsubscribe', {
+        const res = await fetch(resolveNotifyApiUrl('/api/push/unsubscribe'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -831,7 +839,7 @@ export async function sendOneSignalNotifyRequest(params: TriggerNotifyParams): P
       skippedReason: 'unauthenticated'
     };
   }
-  const res = await fetch('/api/notify', {
+  const res = await fetch(resolveNotifyApiUrl('/api/notify'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

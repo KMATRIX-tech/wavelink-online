@@ -21,6 +21,24 @@ import { getMessaging as getAdminMessaging } from 'firebase-admin/messaging';
 import { getFirestore as getAdminFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { getAppCheck as getAdminAppCheck } from 'firebase-admin/app-check';
+import {
+  initializeApp as initializeClientApp,
+  getApps as getClientApps,
+  type FirebaseApp
+} from 'firebase/app';
+import {
+  getAuth as getClientAuth,
+  signInWithEmailAndPassword,
+  type Auth as ClientAuth
+} from 'firebase/auth';
+import {
+  getFirestore as getClientFirestore,
+  doc as clientDoc,
+  getDoc as clientGetDoc,
+  setDoc as clientSetDoc,
+  updateDoc as clientUpdateDoc,
+  type Firestore as ClientFirestore
+} from 'firebase/firestore';
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
@@ -599,22 +617,84 @@ function persistOwnerUidOnServer(uid: string): void {
 
 loadPersistedOwnerUids();
 
-function getServerFirebaseConfig(): { projectId: string; firestoreDatabaseId: string } {
+const NAMED_FIRESTORE_DATABASE_ID =
+  'ai-studio-remixremixwaveli-0bcdbee7-e3d1-46ba-ab1a-3448613d34ac';
+const DEFAULT_FIREBASE_PROJECT_ID = 'formal-photon-n48x0';
+
+function getServerFirebaseWebConfig(): {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+  firestoreDatabaseId: string;
+} {
+  let fileCfg: Record<string, any> = {};
   try {
     const cfgPath = path.join(__dirname, 'firebase-applet-config.json');
     if (fs.existsSync(cfgPath)) {
-      const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      return {
-        projectId: String(parsedCfg.projectId || ''),
-        firestoreDatabaseId: String(parsedCfg.firestoreDatabaseId || '(default)')
-      };
+      fileCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) || {};
     }
   } catch {
-    // ignore
+    // ignore missing or unreadable config file
   }
+
+  const rawDbId = String(
+    process.env.FIREBASE_DATABASE_ID ||
+      process.env.FIRESTORE_DATABASE_ID ||
+      process.env.VITE_FIREBASE_DATABASE_ID ||
+      fileCfg.firestoreDatabaseId ||
+      NAMED_FIRESTORE_DATABASE_ID
+  ).trim();
+
+  const resolvedDatabaseId =
+    !rawDbId || rawDbId === '(default)' ? NAMED_FIRESTORE_DATABASE_ID : rawDbId;
+
+  const projectId = String(
+    process.env.FIREBASE_PROJECT_ID ||
+      process.env.VITE_FIREBASE_PROJECT_ID ||
+      fileCfg.projectId ||
+      process.env.GOOGLE_CLOUD_PROJECT ||
+      process.env.GCLOUD_PROJECT ||
+      DEFAULT_FIREBASE_PROJECT_ID
+  ).trim();
+
   return {
-    projectId: process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT || '',
-    firestoreDatabaseId: '(default)'
+    apiKey: String(
+      process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || fileCfg.apiKey || ''
+    ).trim(),
+    authDomain: String(
+      process.env.FIREBASE_AUTH_DOMAIN ||
+        process.env.VITE_FIREBASE_AUTH_DOMAIN ||
+        fileCfg.authDomain ||
+        (projectId ? `${projectId}.firebaseapp.com` : '')
+    ).trim(),
+    projectId,
+    storageBucket: String(
+      process.env.FIREBASE_STORAGE_BUCKET ||
+        process.env.VITE_FIREBASE_STORAGE_BUCKET ||
+        fileCfg.storageBucket ||
+        ''
+    ).trim(),
+    messagingSenderId: String(
+      process.env.FIREBASE_MESSAGING_SENDER_ID ||
+        process.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+        fileCfg.messagingSenderId ||
+        ''
+    ).trim(),
+    appId: String(
+      process.env.FIREBASE_APP_ID || process.env.VITE_FIREBASE_APP_ID || fileCfg.appId || ''
+    ).trim(),
+    firestoreDatabaseId: resolvedDatabaseId,
+  };
+}
+
+function getServerFirebaseConfig(): { projectId: string; firestoreDatabaseId: string } {
+  const webCfg = getServerFirebaseWebConfig();
+  return {
+    projectId: webCfg.projectId,
+    firestoreDatabaseId: webCfg.firestoreDatabaseId,
   };
 }
 
@@ -7688,23 +7768,118 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   });
 
   // ============================================================================
-  // 4B. FIREBASE ADMIN SDK & SERVER-ONLY FCM PUSH NOTIFICATIONS
+  // 4B. FIREBASE CLIENT SDK PUSH BOT & SERVER WEB PUSH NOTIFICATIONS
   // ============================================================================
-  let firebaseProjectId = process.env.FIREBASE_PROJECT_ID || 'formal-photon-n48x0';
-  let firestoreDatabaseId = process.env.FIRESTORE_DATABASE_ID || '';
-  try {
-    const cfgPath = path.join(__dirname, 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-      if (parsedCfg.projectId) firebaseProjectId = parsedCfg.projectId;
-      if (parsedCfg.firestoreDatabaseId) firestoreDatabaseId = parsedCfg.firestoreDatabaseId;
-    }
-  } catch {
-    // fallback to defaults
-  }
+  const serverFirebaseCfg = getServerFirebaseWebConfig();
+  const firebaseProjectId = serverFirebaseCfg.projectId;
+  const firestoreDatabaseId = serverFirebaseCfg.firestoreDatabaseId;
 
-  // Only initialize Firebase Admin SDK when FIREBASE_SERVICE_ACCOUNT_JSON is explicitly configured.
-  ensureFirebaseAdminInitialized();
+  const PUSH_BOT_APP_NAME = 'wavelink-push-bot';
+  let pushBotAppInstance: FirebaseApp | null = null;
+  let pushBotAuthInstance: ClientAuth | null = null;
+  let pushBotDbInstance: ClientFirestore | null = null;
+  let pushBotSignInPromise: Promise<{
+    db: ClientFirestore | null;
+    botUid: string | null;
+    error?: string;
+    errorCode?: 'bot_not_configured' | 'bot_auth_failed';
+  }> | null = null;
+
+  const getPushBotCredentials = () => {
+    const email = String(process.env.PUSH_BOT_EMAIL || '').trim();
+    const password = String(process.env.PUSH_BOT_PASSWORD || '');
+    return { email, password };
+  };
+
+  const getPushBotFirestore = async (
+    forceReauth = false
+  ): Promise<{
+    db: ClientFirestore | null;
+    botUid: string | null;
+    error?: string;
+    errorCode?: 'bot_not_configured' | 'bot_auth_failed';
+  }> => {
+    const { email, password } = getPushBotCredentials();
+    if (!email || !password) {
+      return {
+        db: null,
+        botUid: null,
+        errorCode: 'bot_not_configured',
+        error: 'Push bot credentials not configured (set PUSH_BOT_EMAIL and PUSH_BOT_PASSWORD).',
+      };
+    }
+
+    const webCfg = getServerFirebaseWebConfig();
+    if (!webCfg.apiKey || !webCfg.projectId || !webCfg.appId) {
+      return {
+        db: null,
+        botUid: null,
+        errorCode: 'bot_not_configured',
+        error:
+          'Firebase web config is incomplete (need FIREBASE_API_KEY, FIREBASE_PROJECT_ID, FIREBASE_APP_ID).',
+      };
+    }
+
+    if (!pushBotAppInstance) {
+      pushBotAppInstance =
+        getClientApps().find((a) => a.name === PUSH_BOT_APP_NAME) ||
+        initializeClientApp(
+          {
+            apiKey: webCfg.apiKey,
+            authDomain: webCfg.authDomain,
+            projectId: webCfg.projectId,
+            storageBucket: webCfg.storageBucket || undefined,
+            messagingSenderId: webCfg.messagingSenderId || undefined,
+            appId: webCfg.appId,
+          },
+          PUSH_BOT_APP_NAME
+        );
+    }
+
+    if (!pushBotAuthInstance) {
+      pushBotAuthInstance = getClientAuth(pushBotAppInstance);
+    }
+
+    if (!pushBotDbInstance) {
+      // Connect strictly to the named Firestore database (never "(default)")
+      pushBotDbInstance = getClientFirestore(pushBotAppInstance, webCfg.firestoreDatabaseId);
+    }
+
+    const activeUser = pushBotAuthInstance.currentUser;
+    if (
+      !forceReauth &&
+      activeUser &&
+      String(activeUser.email || '').toLowerCase() === email.toLowerCase()
+    ) {
+      return { db: pushBotDbInstance, botUid: activeUser.uid };
+    }
+
+    if (!pushBotSignInPromise || forceReauth) {
+      pushBotSignInPromise = (async () => {
+        try {
+          const cred = await signInWithEmailAndPassword(pushBotAuthInstance!, email, password);
+          return {
+            db: pushBotDbInstance!,
+            botUid: cred.user.uid,
+          };
+        } catch (err: any) {
+          const code = String(err?.code || '').trim();
+          const msg = err?.message || String(err) || 'Bot sign-in failed.';
+          console.error('[WaveLink Push Bot Auth Error]:', { code, message: msg, email });
+          return {
+            db: null,
+            botUid: null,
+            errorCode: 'bot_auth_failed' as const,
+            error: `Push bot Firebase sign-in failed${code ? ` (${code})` : ''}: ${msg}`,
+          };
+        } finally {
+          pushBotSignInPromise = null;
+        }
+      })();
+    }
+
+    return pushBotSignInPromise;
+  };
 
   const getServerFirestore = () => {
     try {
@@ -8105,7 +8280,8 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     subscriptions: StoredPushSubscription[];
     settings: ServerNotificationSettings;
     readError?: string;
-    source: 'adminSdk' | 'firestoreRest' | 'memoryOnly';
+    botErrorCode?: 'bot_not_configured' | 'bot_auth_failed';
+    source: 'firebaseBotSdk' | 'firestoreRest' | 'memoryOnly';
   }> => {
     let settings: ServerNotificationSettings = {
       ...DEFAULT_SERVER_NOTIFICATION_SETTINGS,
@@ -8113,21 +8289,41 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     };
     let dbSubs: StoredPushSubscription[] = [];
     let readError = '';
+    let botErrorCode: 'bot_not_configured' | 'bot_auth_failed' | undefined;
 
-    const adminDb = getServerFirestore();
-    let adminReadOk = false;
+    let botReadOk = false;
     let restReadOk = false;
-    if (adminDb) {
-      try {
-        const [userSnap, settingsSnap, subCollSnap1, subCollSnap2] = await Promise.all([
-          adminDb.collection('users').doc(uid).get(),
-          adminDb.doc(`users/${uid}/settings/notifications`).get(),
-          adminDb.collection('users').doc(uid).collection('pushSubscriptions').get().catch(() => ({ docs: [] })),
-          adminDb.collection('users').doc(uid).collection('subscriptions').get().catch(() => ({ docs: [] })),
+
+    const botSession = await getPushBotFirestore();
+    if (botSession.db) {
+      const readWithBot = async (botDb: ClientFirestore) => {
+        const [userSnap, settingsSnap] = await Promise.all([
+          clientGetDoc(clientDoc(botDb, 'users', uid)),
+          clientGetDoc(clientDoc(botDb, 'users', uid, 'settings', 'notifications')).catch(() => null),
         ]);
-        adminReadOk = true;
-        const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : null;
-        const subSettings = settingsSnap.exists ? (settingsSnap.data() as Record<string, any>) : null;
+        const userData = userSnap.exists() ? (userSnap.data() as Record<string, any>) : null;
+        const subSettings =
+          settingsSnap && settingsSnap.exists() ? (settingsSnap.data() as Record<string, any>) : null;
+        return { userData, subSettings };
+      };
+
+      try {
+        let fetched: { userData: Record<string, any> | null; subSettings: Record<string, any> | null };
+        try {
+          fetched = await readWithBot(botSession.db);
+        } catch (firstErr: any) {
+          const code = String(firstErr?.code || '');
+          if (code === 'unauthenticated' || code === 'permission-denied') {
+            const retried = await getPushBotFirestore(true);
+            if (!retried.db) throw firstErr;
+            fetched = await readWithBot(retried.db);
+          } else {
+            throw firstErr;
+          }
+        }
+
+        botReadOk = true;
+        const { userData, subSettings } = fetched;
         if (userData?.notificationSettings || subSettings) {
           settings = {
             ...DEFAULT_SERVER_NOTIFICATION_SETTINGS,
@@ -8137,53 +8333,23 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           userNotificationSettingsStore.set(uid, settings);
         }
 
-        const collected: StoredPushSubscription[] = [
+        dbSubs = [
           ...extractPushSubscriptionsFromAny(userData?.pushSubscriptions),
           ...extractPushSubscriptionsFromAny(userData?.subscriptions),
         ];
-
-        for (const docSnap of [...(subCollSnap1.docs || []), ...(subCollSnap2.docs || [])]) {
-          const dData = docSnap.data();
-          if (dData) {
-            collected.push(...extractPushSubscriptionsFromAny(dData));
-          }
-        }
-
-        try {
-          const [topByUserId, topByUid, topByRecipient, legacyByUserId] = await Promise.all([
-            adminDb.collection('pushSubscriptions').where('userId', '==', uid).get().catch(() => ({ docs: [] })),
-            adminDb.collection('pushSubscriptions').where('uid', '==', uid).get().catch(() => ({ docs: [] })),
-            adminDb.collection('pushSubscriptions').where('recipientUid', '==', uid).get().catch(() => ({ docs: [] })),
-            adminDb.collection('subscriptions').where('userId', '==', uid).get().catch(() => ({ docs: [] })),
-          ]);
-          for (const docSnap of [
-            ...(topByUserId.docs || []),
-            ...(topByUid.docs || []),
-            ...(topByRecipient.docs || []),
-            ...(legacyByUserId.docs || []),
-          ]) {
-            const dData = docSnap.data();
-            if (dData) {
-              collected.push(...extractPushSubscriptionsFromAny(dData));
-            }
-          }
-        } catch {
-          // ignore top level query errors
-        }
-
-        dbSubs = collected;
-      } catch (adminErr: any) {
-        readError = `Admin SDK read failed: ${adminErr?.message || String(adminErr)}`;
+      } catch (botReadErr: any) {
+        readError = `Firebase Client SDK read failed: ${botReadErr?.message || String(botReadErr)}`;
         console.warn(
-          `[WaveLink Push] Admin SDK GET users/${uid} failed, trying REST fallback:`,
-          adminErr?.message || adminErr
+          `[WaveLink Push] Bot Client SDK GET users/${uid} failed:`,
+          botReadErr?.message || botReadErr
         );
       }
-    } else {
-      readError = 'Firebase Admin SDK credentials not configured in server environment.';
+    } else if (botSession.error) {
+      readError = botSession.error;
+      botErrorCode = botSession.errorCode;
     }
 
-    if (!adminReadOk && bearerToken) {
+    if (!botReadOk && bearerToken) {
       const restUrl = getFirestoreRestDocUrl('users', uid);
       if (restUrl) {
         try {
@@ -8194,6 +8360,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           if (resp.ok) {
             restReadOk = true;
             readError = '';
+            botErrorCode = undefined;
             const docJson = await resp.json().catch(() => null);
             const fields = docJson?.fields || {};
             if (fields.notificationSettings) {
@@ -8213,7 +8380,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
               ...extractPushSubscriptionsFromAny(parsedPushSubs),
               ...extractPushSubscriptionsFromAny(parsedLegacySubs),
             ];
-          } else {
+          } else if (!readError) {
             const errTxt = await resp.text().catch(() => '');
             let errMsg = errTxt;
             try {
@@ -8223,17 +8390,11 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
               // keep raw text
             }
             readError = `Firestore REST GET users/${uid} returned HTTP ${resp.status}: ${String(errMsg || '').slice(0, 220)}`;
-            console.warn(
-              `[WaveLink Push] Firestore REST GET users/${uid} returned HTTP ${resp.status}:`,
-              errTxt.slice(0, 300)
-            );
           }
         } catch (restErr: any) {
-          readError = `Firestore REST GET users/${uid} failed: ${restErr?.message || String(restErr)}`;
-          console.warn(
-            `[WaveLink Push] Firestore REST GET users/${uid} error:`,
-            restErr?.message || restErr
-          );
+          if (!readError) {
+            readError = `Firestore REST GET users/${uid} failed: ${restErr?.message || String(restErr)}`;
+          }
         }
       }
     }
@@ -8241,14 +8402,15 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     const memSubs = userPushSubscriptionsStore.get(uid) || [];
     const merged = mergeSubscriptionsByEndpoint(dbSubs, memSubs);
     userPushSubscriptionsStore.set(uid, merged);
-    const source: 'adminSdk' | 'firestoreRest' | 'memoryOnly' = adminReadOk
-      ? 'adminSdk'
+    const source: 'firebaseBotSdk' | 'firestoreRest' | 'memoryOnly' = botReadOk
+      ? 'firebaseBotSdk'
       : restReadOk
       ? 'firestoreRest'
       : 'memoryOnly';
     console.info('[WaveLink Push Load]', {
       recipientUid: uid,
       source,
+      databaseId: firestoreDatabaseId,
       dbSubsCount: dbSubs.length,
       memSubsCount: memSubs.length,
       mergedCount: merged.length,
@@ -8258,6 +8420,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       subscriptions: merged,
       settings,
       ...(readError ? { readError } : {}),
+      ...(botErrorCode ? { botErrorCode } : {}),
       source,
     };
   };
@@ -8266,13 +8429,14 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     persistedToDb: boolean;
     statusCode?: number;
     error?: string;
-    via?: 'adminSdk' | 'firestoreRest' | 'none';
+    via?: 'firebaseBotSdk' | 'firestoreRest' | 'none';
   }
 
   const saveUserPushSubscriptions = async (
     uid: string,
     subscriptions: StoredPushSubscription[],
-    bearerToken?: string
+    bearerToken?: string,
+    options?: { allowBotWrite?: boolean }
   ): Promise<PushPersistenceResult> => {
     const cleaned = subscriptions
       .map((item) => normalizePushSubscription(item))
@@ -8281,19 +8445,33 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
     userPushSubscriptionsStore.set(uid, cleaned);
     const nowIso = new Date().toISOString();
-    let adminErrMsg = '';
+    let botErrMsg = '';
 
-    const adminDb = getServerFirestore();
-    if (adminDb) {
-      try {
-        await adminDb
-          .collection('users')
-          .doc(uid)
-          .set({ pushSubscriptions: cleaned, updatedAt: nowIso }, { merge: true });
-        return { persistedToDb: true, via: 'adminSdk' };
-      } catch (err: any) {
-        adminErrMsg = err?.message || String(err) || 'Admin SDK write failed';
-        console.warn('[WaveLink Push] Admin SDK save failed, trying REST fallback:', adminErrMsg);
+    if (options?.allowBotWrite !== false) {
+      const botSession = await getPushBotFirestore();
+      if (botSession.db) {
+        try {
+          await clientUpdateDoc(clientDoc(botSession.db, 'users', uid), {
+            pushSubscriptions: cleaned,
+            updatedAt: nowIso,
+          }).catch(async (updateErr: any) => {
+            if (String(updateErr?.code || '') === 'not-found') {
+              await clientSetDoc(
+                clientDoc(botSession.db!, 'users', uid),
+                { pushSubscriptions: cleaned, updatedAt: nowIso },
+                { merge: true }
+              );
+              return;
+            }
+            throw updateErr;
+          });
+          return { persistedToDb: true, via: 'firebaseBotSdk' };
+        } catch (err: any) {
+          botErrMsg = err?.message || String(err) || 'Firebase Client SDK write failed';
+          console.warn('[WaveLink Push] Bot Client SDK save failed:', botErrMsg);
+        }
+      } else if (botSession.error) {
+        botErrMsg = botSession.error;
       }
     }
 
@@ -8350,11 +8528,11 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     }
 
     const fallbackMsg =
-      adminErrMsg || 'No Firestore Admin credentials or user bearer token available to persist pushSubscriptions.';
+      botErrMsg || 'No Firestore push bot credentials or user bearer token available to persist pushSubscriptions.';
     console.error('[WaveLink Push] Persistence failed:', fallbackMsg);
     return {
       persistedToDb: false,
-      statusCode: adminErrMsg ? 403 : 500,
+      statusCode: botErrMsg ? 403 : 500,
       error: fallbackMsg,
       via: 'none',
     };
@@ -8373,7 +8551,9 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     // Deduplicate strictly by endpoint so distinct devices/browsers never overwrite each other
     const filtered = subscriptions.filter((existing) => existing.endpoint !== sub.endpoint);
     const nextList = [...filtered, sub].slice(-10);
-    const persistence = await saveUserPushSubscriptions(uid, nextList, bearerToken);
+    const persistence = await saveUserPushSubscriptions(uid, nextList, bearerToken, {
+      allowBotWrite: !bearerToken,
+    });
     return { subscriptions: nextList, persistence };
   };
 
@@ -8393,7 +8573,9 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       return true;
     });
     if (endpoint) deadPushEndpoints.add(endpoint);
-    const persistence = await saveUserPushSubscriptions(uid, nextList, bearerToken);
+    const persistence = await saveUserPushSubscriptions(uid, nextList, bearerToken, {
+      allowBotWrite: !bearerToken,
+    });
     return { subscriptions: nextList, persistence };
   };
 
@@ -8458,7 +8640,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       };
     }
 
-    const { subscriptions, settings, readError } = await loadUserPushState(
+    const { subscriptions, settings, readError, botErrorCode } = await loadUserPushState(
       params.recipientUid,
       params.bearerToken
     );
@@ -8511,7 +8693,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         sentCount: 0,
         attemptedCount: 0,
         cleanedExpiredCount: 0,
-        skippedReason: 'no_subscriptions',
+        skippedReason: botErrorCode || 'no_subscriptions',
         errors: readError ? [readError] : [],
       };
     }
@@ -8629,47 +8811,20 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       const deadSet = new Set(deadEndpoints);
       const remaining = subscriptions.filter((s) => !deadSet.has(s.endpoint));
       userPushSubscriptionsStore.set(params.recipientUid, remaining);
-      const adminDbCleanup = getServerFirestore();
-      if (adminDbCleanup || params.canMutateRecipientDoc) {
-        await saveUserPushSubscriptions(
-          params.recipientUid,
-          remaining,
-          params.canMutateRecipientDoc ? params.bearerToken : undefined
-        ).catch(() => {});
-      }
-      if (adminDbCleanup) {
-        // Also prune expired endpoints from any subcollection / top-level subscription docs
-        try {
-          const cleanupTargets = await Promise.all([
-            adminDbCleanup
-              .collection('users')
-              .doc(params.recipientUid)
-              .collection('pushSubscriptions')
-              .get()
-              .catch(() => ({ docs: [] })),
-            adminDbCleanup
-              .collection('users')
-              .doc(params.recipientUid)
-              .collection('subscriptions')
-              .get()
-              .catch(() => ({ docs: [] })),
-            adminDbCleanup
-              .collection('pushSubscriptions')
-              .where('userId', '==', params.recipientUid)
-              .get()
-              .catch(() => ({ docs: [] })),
-          ]);
-          for (const snap of cleanupTargets) {
-            for (const d of snap.docs || []) {
-              const extracted = extractPushSubscriptionsFromAny(d.data());
-              if (extracted.some((item) => deadSet.has(item.endpoint))) {
-                await d.ref.delete().catch(() => {});
-              }
-            }
-          }
-        } catch {
-          // non-fatal subcollection cleanup
-        }
+      const cleanupRes = await saveUserPushSubscriptions(
+        params.recipientUid,
+        remaining,
+        params.canMutateRecipientDoc ? params.bearerToken : undefined,
+        { allowBotWrite: true }
+      ).catch((cleanupErr: any) => ({
+        persistedToDb: false,
+        error: cleanupErr?.message || String(cleanupErr),
+      }));
+      if (!cleanupRes.persistedToDb) {
+        console.warn('[WaveLink Push] Could not persist 404/410 cleanup to Firestore:', {
+          recipientUid: params.recipientUid,
+          error: cleanupRes.error || 'Unknown cleanup error',
+        });
       }
     }
 
@@ -8712,10 +8867,10 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
     if (!resolved) {
       try {
-        const adminDb = getServerFirestore();
-        if (adminDb) {
-          const snap = await adminDb.collection('users').doc(authUser.uid).get();
-          if (snap.exists) {
+        const botSession = await getPushBotFirestore();
+        if (botSession.db) {
+          const snap = await clientGetDoc(clientDoc(botSession.db, 'users', authUser.uid));
+          if (snap.exists()) {
             const data = snap.data() || {};
             resolved = clean(data.displayName || data.username);
           }
@@ -8758,12 +8913,16 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
   // Fast public health check for Render keep-alive pings and Notification Doctor
   app.get(['/health', '/api/health'], (_req, res) => {
     const cfg = getVapidConfig();
+    const botCreds = getPushBotCredentials();
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       status: 'ok',
       ok: true,
       service: 'wavelink-notify',
       vapidConfigured: Boolean(cfg.publicKey && cfg.privateKey),
+      pushBotConfigured: Boolean(botCreds.email && botCreds.password),
+      projectId: firebaseProjectId,
+      databaseId: firestoreDatabaseId,
       timestamp: new Date().toISOString(),
     });
   });
@@ -9027,17 +9186,24 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         ];
         tag = `call_${effectiveCallId}`;
       } else if (rawType === 'message' || rawType === 'photo' || rawType === 'voice') {
-        launchUrl = `${appOrigin}/?openChat=${encodeURIComponent(
-          effectiveConversationId
-        )}&tab=chat&channelId=${encodeURIComponent(
-          effectiveConversationId
-        )}&senderUid=${encodeURIComponent(effectiveSenderUid)}`;
+        const customUrl = sanitizeServerString(req.body?.url || '', 300);
+        const customTitle = sanitizeServerString(req.body?.title || '', 80);
+        const customBody = sanitizeServerString(req.body?.body || '', 140);
+        launchUrl =
+          customUrl ||
+          `${appOrigin}/?openChat=${encodeURIComponent(
+            effectiveConversationId
+          )}&tab=chat&channelId=${encodeURIComponent(
+            effectiveConversationId
+          )}&senderUid=${encodeURIComponent(effectiveSenderUid)}`;
+        title = customTitle || verifiedSenderName;
         body =
-          rawType === 'photo'
+          customBody ||
+          (rawType === 'photo'
             ? 'Sent a photo'
             : rawType === 'voice'
             ? 'Voice note'
-            : 'New message';
+            : 'New message');
         tag = `chat_${effectiveConversationId}`;
       } else {
         preserveExactText = false;
@@ -9082,24 +9248,33 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       });
 
       res.setHeader('Cache-Control', 'no-store');
+      const errorList = dispatchResult.errors || [];
+      const firstError = errorList.length > 0 ? errorList[0] : undefined;
+      const isFatalConfigError =
+        dispatchResult.skippedReason === 'bot_not_configured' ||
+        dispatchResult.skippedReason === 'bot_auth_failed' ||
+        dispatchResult.skippedReason === 'vapid_not_configured' ||
+        dispatchResult.skippedReason === 'vapid_invalid';
+
       const responsePayload = {
-        ok: true,
+        ok: !isFatalConfigError,
         subscriptionsFound: dispatchResult.subscriptionsFound,
         sentCount: dispatchResult.sentCount,
-        errors: dispatchResult.errors || [],
+        errors: errorList,
+        ...(firstError ? { error: firstError } : {}),
         recipients: dispatchResult.sentCount,
         attempted: dispatchResult.subscriptionsFound,
         cleanedExpiredCount: dispatchResult.cleanedExpiredCount || 0,
         ...(dispatchResult.skippedReason ? { skippedReason: dispatchResult.skippedReason } : {}),
       };
-      if (responsePayload.errors.length > 0 || responsePayload.sentCount === 0) {
+      if (isFatalConfigError || errorList.length > 0 || dispatchResult.sentCount === 0) {
         console.warn('[WaveLink /api/notify Result]:', {
           recipientUid,
           type: rawType,
           ...responsePayload,
         });
       }
-      return res.status(200).json(responsePayload);
+      return res.status(isFatalConfigError ? 500 : 200).json(responsePayload);
     } catch (err: any) {
       const details =
         err?.stack || err?.message || String(err) || 'Failed to send push notification.';

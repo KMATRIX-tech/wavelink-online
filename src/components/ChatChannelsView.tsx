@@ -141,7 +141,6 @@ import {
   Copy
 } from 'lucide-react';
 import { ADMIN_EMAIL, isSuperAdminEmail, getAuthHeaders } from '../firebase';
-import { MobileMoneyPaymentModal } from './MobileMoneyPaymentModal';
 import { ChatThemePickerModal } from './ChatThemePickerModal';
 import {
   ChatThemeBadgeIcon,
@@ -149,7 +148,7 @@ import {
   getChatThemeDisplayName
 } from '../utils/chatThemes';
 import { sendNotification, toggleFollowUser } from '../services/notificationService';
-import { getTeenRestrictionState, triggerParentalAlert } from '../services/parentalService';
+import { getTeenRestrictionState } from '../services/parentalService';
 import {
   detectUpgradeIdea,
   recordUpgradeFeedback,
@@ -868,8 +867,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     isAdmin,
     isSuperAdmin,
     isSubAdmin,
-    canTalkToAdmin,
-    isProEffective,
     updateUserProfile,
     toggleBlockUser,
     reportContent,
@@ -935,7 +932,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const [replyingTo, setReplyingTo] = useState<ChannelMessage | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
-  const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [chatReportTarget, setChatReportTarget] = useState<ReportModalTarget | null>(null);
 
   // Real-time typing indicator state: channelId -> Record<userId, TypingStatusEntry>
@@ -1452,7 +1448,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   useBackCloseLayer('chat_settings_modal', Boolean(isChatSettingsModalOpen), () => setIsChatSettingsModalOpen(false));
   useBackCloseLayer('chat_confirm_delete', Boolean(confirmDeleteChannelId), () => setConfirmDeleteChannelId(null));
   useBackCloseLayer('chat_row_action_menu', Boolean(actionMenuRowId), () => setActionMenuRowId(null));
-  useBackCloseLayer('chat_payment_modal', Boolean(showPaymentModal), () => setShowPaymentModal(false));
   useBackCloseLayer('chat_report_modal', Boolean(chatReportTarget), () => setChatReportTarget(null));
 
   // Preserve Chat Inbox scroll position when opening a conversation and returning to Inbox
@@ -1805,6 +1800,12 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             where('username', '>=', '@' + lowerQ),
             where('username', '<=', '@' + lowerQ + '\uf8ff'),
             limit(10)
+          ),
+          query(
+            collection(db, 'users'),
+            where('usernameLower', '>=', lowerQ),
+            where('usernameLower', '<=', lowerQ + '\uf8ff'),
+            limit(10)
           )
         ];
         if (capQ !== cleanQ) {
@@ -2041,7 +2042,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const isChattingWithSuperAdmin =
     isDirectMessage &&
     !isChattingWithSupportBot &&
-    Boolean(directRecipient && isSuperAdminEmail(directRecipient.email, directRecipient.role));
+    Boolean(
+      directRecipient &&
+        (isSuperAdminEmail(directRecipient.email, directRecipient.role) ||
+          (directRecipient as any).isOwner ||
+          directRecipient.isSubAdmin ||
+          ['admin', 'super_admin', 'sub_admin', 'subadmin', 'moderator'].includes(
+            String(directRecipient.role || '').toLowerCase()
+          ))
+    );
   const isBlockedFromAdminChat = false;
   const isRecipientBlocked = Boolean(
     directRecipient &&
@@ -2098,57 +2107,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     const recipientLabel = directRecipient.displayName || 'This person';
     if (isRecipientBlocked) {
       return `You blocked ${recipientLabel}. Unblock them to send a message.`;
-    }
-    if (isBlockedByRecipient && !isAdmin) {
-      return `You can't send messages to ${recipientLabel} right now.`;
-    }
-    const selfTeen = getTeenRestrictionState(userProfile);
-    const targetTeen = getTeenRestrictionState(directRecipient);
-    const areMutualFriends = recipientFollowsOrContactsMe && isFollowingRecipient;
-
-    if (selfTeen.isTeen) {
-      if (selfTeen.messagingPolicy === 'nobody') {
-        return 'Direct messages are currently disabled by Parental Control.';
-      }
-      if (!areMutualFriends && !isAdmin) {
-        return 'Teen Account Safety: You can only message approved mutual friends.';
-      }
-    }
-
-    if (targetTeen.isTeen && !isAdmin) {
-      if (targetTeen.messagingPolicy === 'nobody') {
-        return 'This teen account does not accept direct messages right now.';
-      }
-      if (!areMutualFriends) {
-        return 'Teen Account Safety: This person only accepts messages from approved friends.';
-      }
-    }
-
-    if (isChattingWithSuperAdmin) return null;
-
-    if (!isAdmin) {
-      const activeMeta = channelMetaMap[activeChannel];
-      if (
-        activeMeta &&
-        activeMeta.requestStatus === 'pending' &&
-        activeMeta.initiatedBy === currentUser?.uid &&
-        !(activeMeta.acceptedBy || []).includes(directRecipient.id) &&
-        (activeMeta.senderMessageCount || 0) >= 2
-      ) {
-        return `Waiting for ${recipientLabel} to accept your request.`;
-      }
-      const dmPref = directRecipient.privacySettings?.allowDirectMessages || 'everyone';
-      if (dmPref === 'none' && !hasExistingDmHistoryWithRecipient) {
-        return `${recipientLabel} isn't accepting new messages right now.`;
-      }
-      if (
-        dmPref === 'followers' &&
-        !hasExistingDmHistoryWithRecipient &&
-        !recipientFollowsOrContactsMe &&
-        !isFollowingRecipient
-      ) {
-        return `${recipientLabel} only accepts messages from people they follow.`;
-      }
     }
     return null;
   })();
@@ -3019,14 +2977,17 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             }
           });
           if (confirmedServerIds.length > 0) {
-            setPendingOutgoingByChannel((prev) => ({
-              ...prev,
-              [activeChannel]: []
-            }));
+            const confirmedSet = new Set(confirmedServerIds);
+            setPendingOutgoingByChannel((prev) => {
+              const list = prev[activeChannel];
+              if (!list || list.length === 0) return prev;
+              const remaining = list.filter((item) => !confirmedSet.has(item.id));
+              if (remaining.length === list.length) return prev;
+              return { ...prev, [activeChannel]: remaining };
+            });
             setFailedMessagesByChannel((prev) => {
               const list = prev[activeChannel];
               if (!list || list.length === 0) return prev;
-              const confirmedSet = new Set(confirmedServerIds);
               const remaining = list.filter((item) => !confirmedSet.has(item.id));
               if (remaining.length === list.length) return prev;
               return { ...prev, [activeChannel]: remaining };
@@ -4249,7 +4210,19 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
   // Send message (atomic writeBatch for message + parent channel metadata, serverTimestamp createdAt, real delivery confirmation)
   const handleSendMessage = async (customGifUrl?: string) => {
-    if ((!inputText.trim() && !customGifUrl && !chatMediaUrl) || !currentUser || !activeChannel) return;
+    const activeDomValue =
+      typeof document !== 'undefined' && document.activeElement === mobileChatInputRef.current
+        ? mobileChatInputRef.current?.value
+        : typeof document !== 'undefined' && document.activeElement === chatInputRef.current
+          ? chatInputRef.current?.value
+          : (mobileChatInputRef.current?.offsetParent !== null
+              ? mobileChatInputRef.current?.value
+              : chatInputRef.current?.value) ?? '';
+    const effectiveRawText =
+      typeof activeDomValue === 'string' && activeDomValue.trim().length > 0
+        ? activeDomValue
+        : inputText;
+    if ((!effectiveRawText.trim() && !customGifUrl && !chatMediaUrl) || !currentUser || !activeChannel) return;
     if (isSendingMessageRef.current) return;
     isSendingMessageRef.current = true;
     window.setTimeout(() => {
@@ -4258,13 +4231,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     if (dmPrivacyBlockReason) {
       isSendingMessageRef.current = false;
       setChatMediaNotice(dmPrivacyBlockReason);
-      if (isDirectMessage && directRecipient && getTeenRestrictionState(directRecipient).isTeen) {
-        triggerParentalAlert(
-          directRecipient.id,
-          'new_chat_request',
-          userProfile?.displayName || currentUser.displayName || 'A WaveLink user'
-        ).catch(() => {});
-      }
       return;
     }
 
@@ -4278,7 +4244,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       return;
     }
 
-    const rawInputText = inputText;
+    const rawInputText = effectiveRawText;
     const nowIso = new Date().toISOString();
     const sanitizedText = sanitizeUserText(rawInputText.trim(), 2000);
     const spokenTranscript = sanitizeUserText(voiceTranscriptRef.current.trim(), 2000);
@@ -4475,9 +4441,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       }
     }
     if (chatInputRef.current) {
+      chatInputRef.current.value = '';
       chatInputRef.current.style.height = '44px';
     }
     if (mobileChatInputRef.current) {
+      mobileChatInputRef.current.value = '';
       mobileChatInputRef.current.style.height = '44px';
     }
     setChatMediaUrl('');
@@ -4621,11 +4589,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               message: botPromptText,
               channelId: pinnedBotChannel,
               language: activeLang,
-              history: historyForBot,
-              userPaymentStatus: {
-                isPro: true,
-                proPlan: 'Member'
-              }
+              history: historyForBot
             })
           });
           botJson = await safeReadApiJson(resp);
@@ -10096,6 +10060,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   <textarea
                     ref={mobileChatInputRef}
                     rows={1}
+                    enterKeyHint="send"
                     data-chat-input="true"
                     value={inputText}
                     onChange={(e) => handleInputTextChange(e.target.value, e.currentTarget)}
@@ -10130,7 +10095,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       }, 120);
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         handleSendMessage();
                       }
@@ -10158,10 +10123,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       }
                     }}
                     onClick={() => {
-                      if (Date.now() - lastTouchSendMsRef.current < 450) return;
+                      if (Date.now() - lastTouchSendMsRef.current < 900) return;
                       void handleSendMessage();
                     }}
-                    className="wavelink-mobile-convo-send wavelink-mobile-convo-send--active w-11 h-11 min-w-[44px] min-h-[44px] active:scale-95 cursor-pointer shrink-0"
+                    className="wavelink-mobile-convo-send wavelink-mobile-convo-send--active w-11 h-11 min-w-[44px] min-h-[44px] active:scale-95 cursor-pointer shrink-0 touch-manipulation"
                     title="Send message"
                     aria-label="Send message"
                   >
@@ -10453,7 +10418,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       }, 120);
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         handleSendMessage();
                       }
@@ -10481,14 +10446,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         }
                       }}
                       onClick={() => {
-                        if (Date.now() - lastTouchSendMsRef.current < 450) return;
+                        if (Date.now() - lastTouchSendMsRef.current < 900) return;
                         void handleSendMessage();
                       }}
                       style={{
                         background:
                           'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
                       }}
-                      className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-2xl text-white font-bold hover:opacity-95 shadow-sm active:scale-95 transition flex items-center justify-center shrink-0 cursor-pointer"
+                      className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-2xl text-white font-bold hover:opacity-95 shadow-sm active:scale-95 transition flex items-center justify-center shrink-0 cursor-pointer touch-manipulation"
                       title="Send message"
                       aria-label="Send message"
                     >
@@ -11384,17 +11349,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           isGroup={Boolean(activeGroup)}
           isGroupAdmin={Boolean(isCurrentUserGroupAdmin)}
           canShare={!isChattingWithSupportBot}
-          isPro={Boolean(isProEffective)}
           initialPreference={savedActiveChatTheme}
           appActiveTheme={activeTheme}
           onPreviewChange={setPreviewChatTheme}
           onSave={handleSaveChatTheme}
           onResetToDefault={handleResetChatTheme}
-          onOpenProUpgrade={() => {
-            setIsThemePickerOpen(false);
-            setPreviewChatTheme(null);
-            setShowPaymentModal(true);
-          }}
           onClose={() => {
             setPreviewChatTheme(null);
             setIsThemePickerOpen(false);
@@ -11558,16 +11517,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             </div>
           </div>
         </div>
-      )}
-
-      {/* Subscription Checkout Modal */}
-      {showPaymentModal && (
-        <MobileMoneyPaymentModal
-          onClose={() => setShowPaymentModal(false)}
-          onSuccess={() => {
-            setShowPaymentModal(false);
-          }}
-        />
       )}
     </div>
   );

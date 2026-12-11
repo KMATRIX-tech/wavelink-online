@@ -56,6 +56,7 @@ self.addEventListener('push', (event) => {
     badge: '/wavelink-logo.png',
     tag: uniqueTag,
     renotify: true,
+    vibrate: [200, 100, 200],
     requireInteraction: Boolean(data.requireInteraction),
     actions: Array.isArray(data.actions) ? data.actions : [],
     data: notifData

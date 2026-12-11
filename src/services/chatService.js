@@ -3,6 +3,7 @@ import {
   doc,
   setDoc,
   addDoc,
+  writeBatch,
   query,
   orderBy,
   limit,
@@ -91,9 +92,15 @@ export async function sendMessage(fromUid, toUid, text, extraFields = {}) {
     ...(chatMetaExtra && typeof chatMetaExtra === 'object' ? chatMetaExtra : {})
   });
 
-  await setDoc(chatRef, chatDocData, { merge: true });
-
   const messagesColRef = collection(db, 'chats', chatId, 'messages');
+  const preferredMsgId =
+    typeof messageExtra?.id === 'string' && messageExtra.id.trim()
+      ? messageExtra.id.trim()
+      : '';
+  const msgDocRef = preferredMsgId
+    ? doc(messagesColRef, preferredMsgId)
+    : doc(messagesColRef);
+
   const messagePayload = cleanFirestoreData({
     ...messageExtra,
     from: cleanFrom,
@@ -106,7 +113,11 @@ export async function sendMessage(fromUid, toUid, text, extraFields = {}) {
     timestamp: serverTimestamp()
   });
 
-  const msgDocRef = await addDoc(messagesColRef, messagePayload);
+  const batch = writeBatch(db);
+  batch.set(chatRef, chatDocData, { merge: true });
+  batch.set(msgDocRef, messagePayload);
+  await batch.commit();
+
   return msgDocRef;
 }
 

@@ -32,7 +32,6 @@ interface ChatThemePickerModalProps {
   isGroup: boolean;
   isGroupAdmin: boolean;
   canShare: boolean;
-  isPro: boolean;
   initialPreference: ChatThemePreference | null;
   appActiveTheme: AppearanceTheme;
   onPreviewChange: (draft: ChatThemePreference | null) => void;
@@ -42,7 +41,6 @@ interface ChatThemePickerModalProps {
     customPhotoFile: File | null;
   }) => Promise<void>;
   onResetToDefault: () => Promise<void>;
-  onOpenProUpgrade?: () => void;
   onClose: () => void;
 }
 
@@ -53,12 +51,10 @@ export const ChatThemePickerModal: React.FC<ChatThemePickerModalProps> = ({
   isGroup,
   isGroupAdmin,
   canShare,
-  isPro,
   initialPreference,
   onPreviewChange,
   onSave,
   onResetToDefault,
-  onOpenProUpgrade,
   onClose
 }) => {
   const [selectedThemeId, setSelectedThemeId] = useState<ChatThemeId>(

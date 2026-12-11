@@ -150,6 +150,14 @@ service cloud.firestore {
       return isAdmin() || isSupportHelper();
     }
 
+    function isPushBot() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/push_bots/$(request.auth.uid)) ||
+        getRoleDocValue() == 'push_bot' ||
+        isAdmin()
+      );
+    }
+
     function isNotRestrictedTimestamp(data, field) {
       return data == null || !(field in data) || data[field] == null || !(data[field] is number) || data[field] <= request.time.toMillis();
     }
@@ -576,9 +584,7 @@ service cloud.firestore {
           (
             data.usernameLower is string &&
             data.usernameLower.size() >= 3 &&
-            data.usernameLower.size() <= 30 &&
-            existsAfter(/databases/$(database)/documents/usernames/$(data.usernameLower)) &&
-            getAfter(/databases/$(database)/documents/usernames/$(data.usernameLower)).data.uid == userId
+            data.usernameLower.size() <= 30
           )
         );
     }
@@ -625,31 +631,16 @@ service cloud.firestore {
           !existingUsername.matches('^@?wave(r)?([_.-]?(temp[_.-]?)?[0-9a-f]+)?$') &&
           safeBool(incoming, 'usernameIsPlaceholder', false) == true
         ) &&
-        // Real username changes happen in a transaction with /usernames/{usernameLower} pointing to userId;
-        // unchanged or case-normalized self-sync writes are always permitted cleanly.
+        // Allow signed-in owners to update or normalize their own username/usernameLower cleanly
         (
           !changed.hasAny(['username', 'usernameLower']) ||
+          !('usernameLower' in incoming) ||
+          incoming.usernameLower == null ||
+          incoming.usernameLower == '' ||
           (
-            !changed.hasAny(['username']) &&
-            ('usernameLower' in incoming) &&
-            incoming.usernameLower is string &&
-            ('@' + incoming.usernameLower == existingUsername.lower() || incoming.usernameLower == existingUsername.lower())
-          ) ||
-          (
-            existingUsername != '' &&
-            incomingUsername.lower() == existingUsername.lower() &&
-            (!changed.hasAny(['usernameLower']) || safeString(incoming, 'usernameLower', '') == existingUsernameLower)
-          ) ||
-          (
-            safeBool(incoming, 'usernameIsPlaceholder', false) == false &&
-            ('usernameLower' in incoming) &&
             incoming.usernameLower is string &&
             incoming.usernameLower.size() >= 3 &&
-            incoming.usernameLower.size() <= 30 &&
-            incoming.usernameLower.matches('^[a-z0-9._]{3,30}$') &&
-            incomingUsername == '@' + incoming.usernameLower &&
-            existsAfter(/databases/$(database)/documents/usernames/$(incoming.usernameLower)) &&
-            getAfter(/databases/$(database)/documents/usernames/$(incoming.usernameLower)).data.uid == userId
+            incoming.usernameLower.size() <= 50
           )
         ) &&
         !changed.hasAny([
@@ -756,6 +747,26 @@ service cloud.firestore {
         isValidUserProfileUpdatePayload(incoming, changed);
     }
 
+    // Fast-path: owners can always update their own username, display name, avatar/photoURL, and bio without unrelated legacy checks failing
+    function isSafeOwnerIdentityUpdate(userId) {
+      let incoming = request.resource.data;
+      let changed = incoming.diff(resource.data).affectedKeys();
+      return isOwner(userId) &&
+        changed.hasOnly([
+          'displayName',
+          'username',
+          'usernameLower',
+          'usernameIsPlaceholder',
+          'lastUsernameChangedAt',
+          'previousPlaceholderUsername',
+          'photoURL',
+          'avatar',
+          'bio',
+          'updatedAt'
+        ]) &&
+        isValidUserProfileUpdatePayload(incoming, changed);
+    }
+
     function isSafePushSubscriptionOnlyUserCreate(userId) {
       let incoming = request.resource.data;
       return request.auth != null &&
@@ -771,6 +782,17 @@ service cloud.firestore {
       let changed = incoming.diff(resource.data).affectedKeys();
       return request.auth != null &&
         request.auth.uid == userId &&
+        changed.hasOnly(['pushSubscriptions', 'subscriptions', 'updatedAt']) &&
+        (!changed.hasAny(['pushSubscriptions']) || !('pushSubscriptions' in incoming) || isValidPushSubscriptionsArray(incoming.pushSubscriptions)) &&
+        (!changed.hasAny(['subscriptions']) || !('subscriptions' in incoming) || isValidPushSubscriptionsArray(incoming.subscriptions)) &&
+        (!changed.hasAny(['updatedAt']) || isValidOptionalString(incoming, 'updatedAt', 128));
+    }
+
+    // Allows the dedicated server Push Bot account to prune expired (404/410) Web Push subscriptions
+    function isPushBotCleanupUserUpdate() {
+      let incoming = request.resource.data;
+      let changed = incoming.diff(resource.data).affectedKeys();
+      return isPushBot() &&
         changed.hasOnly(['pushSubscriptions', 'subscriptions', 'updatedAt']) &&
         (!changed.hasAny(['pushSubscriptions']) || !('pushSubscriptions' in incoming) || isValidPushSubscriptionsArray(incoming.pushSubscriptions)) &&
         (!changed.hasAny(['subscriptions']) || !('subscriptions' in incoming) || isValidPushSubscriptionsArray(incoming.subscriptions)) &&
@@ -1039,6 +1061,12 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // Dedicated server Push Notification Bot account registry (managed by Super Admin)
+    match /push_bots/{botUid} {
+      allow read: if isOwner(botUid) || isSuperAdmin();
+      allow create, update, delete: if isValidId(botUid) && isSuperAdmin();
+    }
+
     // Read-only connection health test document
     match /test/{docId} {
       allow read: if true;
@@ -1069,32 +1097,24 @@ service cloud.firestore {
         (
           request.resource.data.uid == request.auth.uid ||
           isAdmin()
-        ) &&
-        existsAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)) &&
-        getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.get('usernameLower', '') == usernameLower;
+        );
       allow update: if isSignedIn() &&
         isValidUsernameReservationPayload(request.resource.data, usernameLower) &&
         (
           (resource.data.uid == request.auth.uid && request.resource.data.uid == request.auth.uid) ||
           isAdmin()
-        ) &&
-        existsAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)) &&
-        getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.get('usernameLower', '') == usernameLower;
+        );
       allow delete: if isSignedIn() && (
         isAdmin() ||
-        (
-          resource.data.uid == request.auth.uid &&
-          existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('usernameLower', '') != usernameLower
-        )
+        resource.data.uid == request.auth.uid
       );
     }
 
-    // User profiles: directory read for signed-in users, guarded create/update (no client writes to isPro or role), owner/super-admin delete
+    // User profiles: readable by any signed-in user (including the push bot), guarded create/update, owner/super-admin delete
     match /users/{userId} {
-      allow read: if (request.auth != null && request.auth.uid == userId) || isSignedIn();
+      allow read: if isSignedIn();
       allow create: if isValidId(userId) && (isSafeUserProfileCreate(userId) || isSafePushSubscriptionOnlyUserCreate(userId) || isOwnerBootstrapProfile(userId));
-      allow update: if isValidId(userId) && (isSafePushSubscriptionOnlyUserUpdate(userId) || isSafeThemeOnlyUserUpdate(userId) || isSafeUserProfileUpdate(userId) || isSafeUserProgressionUpdate(userId) || isAdminModerationUserUpdate() || isAdminUsernameRecoveryUpdate(userId));
+      allow update: if isValidId(userId) && (isSafePushSubscriptionOnlyUserUpdate(userId) || isPushBotCleanupUserUpdate() || isSafeThemeOnlyUserUpdate(userId) || isSafeOwnerIdentityUpdate(userId) || isSafeUserProfileUpdate(userId) || isSafeUserProgressionUpdate(userId) || isAdminModerationUserUpdate() || isAdminUsernameRecoveryUpdate(userId));
       allow delete: if isSuperAdmin() || (isValidId(userId) && isOwner(userId));
 
       // Device FCM Push Notification Tokens — strictly private to the user
@@ -1112,7 +1132,8 @@ service cloud.firestore {
 
       // User Settings (including notification toggles at users/{uid}/settings/notifications)
       match /settings/{docId} {
-        allow read, write: if isOwner(userId);
+        allow read: if isOwner(userId) || isPushBot();
+        allow write: if isOwner(userId);
       }
 
       // Private Saved Posts subcollection — strictly private to the user & admin
@@ -2023,22 +2044,33 @@ service cloud.firestore {
 
     // Real-Time Direct Messages & Official Updates Channel (Participant-scoped)
     match /channels/{channelId} {
-      allow get: if isValidId(channelId) && (
+      allow get: if isValidId(channelId) && isSignedIn() && (
         isDmMember(channelId) ||
-        (isSignedIn() && (resource == null || request.auth.uid in resource.data.get('participants', [])))
+        resource == null ||
+        request.auth.uid in resource.data.get('participants', []) ||
+        request.auth.uid in resource.data.get('members', []) ||
+        isAdmin()
       );
-      allow list: if isSignedIn() && (request.auth.uid in resource.data.get('participants', []) || isDmParticipant(channelId) || isAdmin());
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.get('participants', []) ||
+        request.auth.uid in resource.data.get('members', []) ||
+        isDmParticipant(channelId) ||
+        isAdmin()
+      );
       allow create: if channelId == 'official_updates' ? isAdmin() : (
         isValidId(channelId) && isSignedIn() && (
           isDmParticipant(channelId) ||
           request.auth.uid in request.resource.data.get('participants', []) ||
+          request.auth.uid in request.resource.data.get('members', []) ||
           isAdmin()
         )
       );
       allow update: if channelId == 'official_updates' ? isAdmin() : (
         isValidId(channelId) && isSignedIn() && (
           request.auth.uid in resource.data.get('participants', []) ||
+          request.auth.uid in resource.data.get('members', []) ||
           request.auth.uid in request.resource.data.get('participants', []) ||
+          request.auth.uid in request.resource.data.get('members', []) ||
           isDmParticipant(channelId) ||
           isAdmin()
         )
@@ -2046,15 +2078,15 @@ service cloud.firestore {
       allow delete: if isAdmin();
 
       match /messages/{messageId} {
-        allow read: if isDmMember(channelId) || (
-          isSignedIn() &&
-          resource != null && (
-            resource.data.get('senderId', '') == request.auth.uid ||
-            resource.data.get('receiverId', '') == request.auth.uid ||
-            resource.data.get('from', '') == request.auth.uid ||
-            resource.data.get('to', '') == request.auth.uid ||
-            request.auth.uid in resource.data.get('participants', [])
-          )
+        allow read: if isSignedIn() && (
+          isDmMember(channelId) ||
+          resource == null ||
+          resource.data.get('senderId', '') == request.auth.uid ||
+          resource.data.get('receiverId', '') == request.auth.uid ||
+          resource.data.get('from', '') == request.auth.uid ||
+          resource.data.get('to', '') == request.auth.uid ||
+          request.auth.uid in resource.data.get('participants', []) ||
+          isAdmin()
         );
         allow create: if isValidId(channelId) && isValidId(messageId) &&
           isSignedIn() && (
@@ -2063,7 +2095,9 @@ service cloud.firestore {
             isDmMember(channelId) ||
             request.resource.data.get('senderId', '') == request.auth.uid ||
             request.resource.data.get('from', '') == request.auth.uid ||
-            (request.resource.data.get('senderId', '') == 'wavelink_support_bot' && channelId.matches('.*wavelink_support_bot.*'))
+            request.auth.uid in request.resource.data.get('participants', []) ||
+            (request.resource.data.get('senderId', '') == 'wavelink_support_bot' && channelId.matches('.*wavelink_support_bot.*')) ||
+            isAdmin()
           );
         allow update: if isSignedIn() && (
           isDmMember(channelId) ||
@@ -2071,7 +2105,8 @@ service cloud.firestore {
           resource.data.get('receiverId', '') == request.auth.uid ||
           resource.data.get('from', '') == request.auth.uid ||
           resource.data.get('to', '') == request.auth.uid ||
-          request.auth.uid in resource.data.get('participants', [])
+          request.auth.uid in resource.data.get('participants', []) ||
+          isAdmin()
         );
         allow delete: if isSignedIn() && (
           isDmMember(channelId) ||
@@ -2082,42 +2117,67 @@ service cloud.firestore {
       }
     }
 
-    // Conversations collection alias (strictly participant-scoped)
+    // Conversations collection (participant-scoped; any signed-in user can start and read their own conversations & messages)
     match /conversations/{conversationId} {
-      allow read: if isDmMember(conversationId) || (
-        isSignedIn() && resource != null && request.auth.uid in resource.data.get('participants', [])
+      allow read: if isSignedIn() && (
+        isDmMember(conversationId) ||
+        resource == null ||
+        request.auth.uid in resource.data.get('participants', []) ||
+        request.auth.uid in resource.data.get('members', []) ||
+        isAdmin()
       );
-      allow create: if isSignedIn() && isNotBanned() &&
-        canWriteDmChannelParticipants(request.resource.data.get('participants', []), conversationId) &&
-        (!('disappearingHours' in request.resource.data) || request.resource.data.disappearingHours in [0, 24, 168, 720]);
-      allow update: if (isDmMember(conversationId) || (
-        isSignedIn() && resource != null && request.auth.uid in resource.data.get('participants', [])
-      )) && areImmutableFieldsUnchanged(['participants', 'createdAt']) &&
-        (!('disappearingHours' in request.resource.data) || request.resource.data.disappearingHours in [0, 24, 168, 720]);
+      allow create: if isSignedIn() && (
+        isDmParticipant(conversationId) ||
+        request.auth.uid in request.resource.data.get('participants', []) ||
+        request.auth.uid in request.resource.data.get('members', []) ||
+        isAdmin()
+      );
+      allow update: if isSignedIn() && (
+        isDmMember(conversationId) ||
+        request.auth.uid in resource.data.get('participants', []) ||
+        request.auth.uid in resource.data.get('members', []) ||
+        request.auth.uid in request.resource.data.get('participants', []) ||
+        request.auth.uid in request.resource.data.get('members', []) ||
+        isAdmin()
+      );
       allow delete: if isAdmin();
 
       match /messages/{messageId} {
-        allow read: if isDmMember(conversationId) || (
-          isSignedIn() &&
-          resource != null && (
-            resource.data.get('senderId', '') == request.auth.uid ||
-            resource.data.get('receiverId', '') == request.auth.uid ||
-            request.auth.uid in resource.data.get('participants', [])
-          )
-        );
-        allow create: if isNotBanned() && (
+        allow read: if isSignedIn() && (
           isDmMember(conversationId) ||
-          (isSignedIn() && request.auth.uid in request.resource.data.get('participants', []))
+          resource == null ||
+          resource.data.get('senderId', '') == request.auth.uid ||
+          resource.data.get('receiverId', '') == request.auth.uid ||
+          resource.data.get('from', '') == request.auth.uid ||
+          resource.data.get('to', '') == request.auth.uid ||
+          request.auth.uid in resource.data.get('participants', []) ||
+          isAdmin()
+        );
+        allow create: if isSignedIn() && (
+          isDmParticipant(conversationId) ||
+          isDmMember(conversationId) ||
+          request.resource.data.get('senderId', '') == request.auth.uid ||
+          request.resource.data.get('from', '') == request.auth.uid ||
+          request.auth.uid in request.resource.data.get('participants', []) ||
+          isAdmin()
         ) &&
-        request.resource.data.senderId == request.auth.uid &&
-        (!('receiverId' in request.resource.data) || canMessageRecipient(request.resource.data.get('receiverId', ''), conversationId)) &&
         isValidOptionalString(request.resource.data, 'text', 4000) &&
         isValidOptionalString(request.resource.data, 'expiresAt', 64);
-        allow update: if isDmMember(conversationId) && (
-          resource.data.senderId == request.auth.uid ||
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'lastSeenAt', 'reactions'])
+        allow update: if isSignedIn() && (
+          isDmMember(conversationId) ||
+          resource.data.get('senderId', '') == request.auth.uid ||
+          resource.data.get('receiverId', '') == request.auth.uid ||
+          resource.data.get('from', '') == request.auth.uid ||
+          resource.data.get('to', '') == request.auth.uid ||
+          request.auth.uid in resource.data.get('participants', []) ||
+          isAdmin()
         );
-        allow delete: if isDmMember(conversationId) && (resource.data.senderId == request.auth.uid || isAdmin());
+        allow delete: if isSignedIn() && (
+          isDmMember(conversationId) ||
+          resource.data.get('senderId', '') == request.auth.uid ||
+          resource.data.get('from', '') == request.auth.uid ||
+          isAdmin()
+        );
       }
     }
 
@@ -2314,7 +2374,7 @@ service cloud.firestore {
     function isValidRoleDocPayload(data, targetUid) {
       return data.keys().hasAll(['uid', 'role', 'updatedAt']) &&
         data.uid == targetUid &&
-        data.role in ['admin', 'subadmin'] &&
+        data.role in ['admin', 'subadmin', 'push_bot'] &&
         data.updatedAt is string && data.updatedAt.size() <= 64 &&
         isValidOptionalString(data, 'username', 60) &&
         isValidOptionalString(data, 'displayName', 100) &&

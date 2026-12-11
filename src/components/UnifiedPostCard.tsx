@@ -600,20 +600,6 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
           compact={true}
           className="absolute inset-0 w-full h-full"
         >
-          {/* Blurred, darkened, scaled copy of the thumbnail IMAGE behind contained media */}
-          {posterUrl && !useCoverInCard && (
-            <div aria-hidden="true" className="absolute inset-0 overflow-hidden pointer-events-none">
-              <img
-                src={posterUrl}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                className="w-full h-full object-cover scale-110 blur-xl opacity-65 brightness-50"
-              />
-              <div className="absolute inset-0 bg-black/30" />
-            </div>
-          )}
-
           {posterUrl ? (
             <img
               src={posterUrl}
@@ -626,24 +612,16 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
                   setMediaDims({ width: img.naturalWidth, height: img.naturalHeight });
                 }
               }}
-              className={`absolute inset-0 w-full h-full ${fitClass} transition-transform duration-300 group-hover:scale-[1.01] ${
+              className={`absolute inset-0 w-full h-full ${fitClass} ${
                 isPreviewActive && isVideoReady ? 'opacity-0' : 'opacity-100'
               }`}
             />
-          ) : isVideo && resolvedVideoUrl ? (
-            <video
-              src={`${resolvedVideoUrl}#t=0.5`}
-              muted
-              playsInline
-              preload="metadata"
-              onLoadedMetadata={(e) => {
-                const vid = e.currentTarget;
-                if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-                  setMediaDims({ width: vid.videoWidth, height: vid.videoHeight });
-                }
-              }}
-              className={`absolute inset-0 w-full h-full ${fitClass} pointer-events-none`}
-            />
+          ) : isVideo ? (
+            <div className="absolute inset-0 w-full h-full bg-[#0B101B] flex items-center justify-center">
+              <div className="w-10 h-10 rounded-full bg-white/15 flex items-center justify-center">
+                <Play size={18} className="ml-0.5 fill-white text-white" />
+              </div>
+            </div>
           ) : (
             <div
               className="absolute inset-0 w-full h-full"

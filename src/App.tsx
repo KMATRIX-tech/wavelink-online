@@ -56,6 +56,7 @@ import { VideoUploadProgressChip } from './components/VideoUploadProgressChip';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { validateFrontendEnvironment } from './utils/envValidation';
 import { setDataSaverPreference } from './services/dataSaverService';
+import { triggerOneSignalNotifyNonBlocking } from './services/oneSignalService';
 import { SimpleModeProvider, useSimpleMode } from './context/SimpleModeContext';
 import {
   ProfileSheetProvider,
@@ -2046,6 +2047,14 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         { merge: true }
       );
       await batch.commit();
+      if (targetCallerId && targetCallerId !== currentUser.uid) {
+        triggerOneSignalNotifyNonBlocking({
+          type: 'message',
+          conversationId: dmChannelId,
+          recipientUid: targetCallerId,
+          body: replyText.slice(0, 120)
+        });
+      }
     } catch (err) {
       console.warn('[CALL] Failed to send quick reply message:', err);
     }

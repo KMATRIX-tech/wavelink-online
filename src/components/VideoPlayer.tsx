@@ -96,25 +96,42 @@ interface RegisteredPlayerEntry {
 const registeredPlayers = new Map<string, RegisteredPlayerEntry>();
 let activePlayingInstanceId: string | null = null;
 let coordinatorRafId: number | null = null;
+let coordinatorThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
  * Coordinates all feed video players so that:
- * 1. Strictly ONLY ONE video plays at a time (the one > 60% on screen or manually tapped).
- * 2. Off-screen videos are lazy-loaded (only the video in view and immediate next one load metadata/stream;
- *    all other off-screen videos show their thumbnail first).
+ * 1. Strictly ONLY ONE video plays at a time (the one visible in viewport or manually tapped).
+ * 2. Off-screen videos are paused and unloaded from hardware decoders to stay smooth on low-end phones.
  */
-function scheduleCoordinatorEvaluation(): void {
+function scheduleCoordinatorEvaluation(immediate = false): void {
   if (typeof window === 'undefined') return;
-  if (coordinatorRafId !== null) return;
-  coordinatorRafId = window.requestAnimationFrame(() => {
-    coordinatorRafId = null;
-    evaluateFeedVideoPlayers();
-  });
+  if (immediate) {
+    if (coordinatorThrottleTimer !== null) {
+      clearTimeout(coordinatorThrottleTimer);
+      coordinatorThrottleTimer = null;
+    }
+    if (coordinatorRafId !== null) return;
+    coordinatorRafId = window.requestAnimationFrame(() => {
+      coordinatorRafId = null;
+      evaluateFeedVideoPlayers();
+    });
+    return;
+  }
+  if (coordinatorThrottleTimer !== null) return;
+  coordinatorThrottleTimer = setTimeout(() => {
+    coordinatorThrottleTimer = null;
+    if (coordinatorRafId !== null) return;
+    coordinatorRafId = window.requestAnimationFrame(() => {
+      coordinatorRafId = null;
+      evaluateFeedVideoPlayers();
+    });
+  }, 90);
 }
 
 function evaluateFeedVideoPlayers(): void {
   if (registeredPlayers.size === 0) return;
 
+  const viewportHeight = window.innerHeight || 800;
   const entries = Array.from(registeredPlayers.values())
     .map((entry) => {
       const el = entry.getContainer();
@@ -130,7 +147,7 @@ function evaluateFeedVideoPlayers(): void {
 
   if (entries.length === 0) return;
 
-  const viewportCenter = (window.innerHeight || 800) / 2;
+  const viewportCenter = viewportHeight / 2;
 
   // 1. Find the best visible candidate when scrolled into view (ratio >= 0.35)
   let bestVisibleIndex = -1;
@@ -155,7 +172,7 @@ function evaluateFeedVideoPlayers(): void {
     }
   });
 
-  // 2. If no video is >= 60% visible yet, find the one closest to the viewport center for metadata preloading
+  // 2. If no video is >= 35% visible yet, find the nearest one within 1.2x viewport height
   let primaryLoadIndex = bestVisibleIndex;
   if (primaryLoadIndex === -1) {
     let minDistance = Infinity;
@@ -163,18 +180,20 @@ function evaluateFeedVideoPlayers(): void {
       if (!item.rect) return;
       const center = item.rect.top + item.rect.height / 2;
       const dist = Math.abs(center - viewportCenter);
-      if (dist < minDistance) {
+      if (dist < minDistance && item.rect.bottom > -viewportHeight * 0.5 && item.rect.top < viewportHeight * 1.5) {
         minDistance = dist;
         primaryLoadIndex = idx;
       }
     });
   }
 
-  // 3. Lazy-load off-screen videos: only allow the current visible video and immediate next one to load
+  // 3. On mobile (< 1024px) or Data Saver, keep at most ONE active video decoded; on desktop allow +1 prefetch
+  const allowNextPrefetch = window.innerWidth >= 1024 && !shouldBlockVideoAutoplay();
   entries.forEach((item, idx) => {
-    const isCurrentOrNext =
-      primaryLoadIndex !== -1 && (idx === primaryLoadIndex || idx === primaryLoadIndex + 1);
-    item.entry.setAllowedToLoad(isCurrentOrNext);
+    const isNear =
+      primaryLoadIndex !== -1 &&
+      (idx === primaryLoadIndex || (allowNextPrefetch && idx === primaryLoadIndex + 1));
+    item.entry.setAllowedToLoad(isNear);
   });
 
   // 4. Enforce single active playing video
@@ -286,7 +305,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isActivePlayTarget, setIsActivePlayTarget] = useState<boolean>(false);
 
   const { enabled: isDataSaverOn, blockAutoplay, qualityTier } = useDataSaver();
-  const { t, language } = useLanguage();
+  const { language } = useLanguage();
 
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
     if (
@@ -536,7 +555,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
 
     registeredPlayers.set(instanceId, entry);
-    scheduleCoordinatorEvaluation();
+    scheduleCoordinatorEvaluation(true);
 
     const el = containerRef.current;
     if (!el) {
@@ -555,17 +574,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         reg.isIntersecting = obsEntry.isIntersecting;
         reg.intersectionRatio = obsEntry.intersectionRatio;
 
-        // Pause when scrolled away (< 0.25 visible)
+        // Pause immediately when scrolled away (< 0.25 visible)
         if (!obsEntry.isIntersecting || obsEntry.intersectionRatio < 0.25) {
           userPausedRef.current = false;
           reg.userPaused = false;
           pauseVideo();
         }
 
-        scheduleCoordinatorEvaluation();
+        scheduleCoordinatorEvaluation(true);
       },
       {
-        threshold: [0, 0.25, 0.35, 0.5, 0.6, 0.75, 0.9],
+        threshold: [0, 0.25, 0.35, 0.6, 0.85],
         rootMargin: '0px',
       }
     );
@@ -573,7 +592,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     observer.observe(el);
 
     const handleScrollOrResize = () => {
-      scheduleCoordinatorEvaluation();
+      scheduleCoordinatorEvaluation(false);
     };
     window.addEventListener('scroll', handleScrollOrResize, { passive: true });
     window.addEventListener('resize', handleScrollOrResize, { passive: true });
@@ -590,7 +609,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [postId, autoPlayOnVisible, pauseVideo]);
 
-  // Resolve video URL only when this video is in view or is the immediate next video
+  // Release hardware decoder & buffer whenever video goes off-screen or unmounts
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!allowedToLoad && vid) {
+      try {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+      } catch {
+        // ignore cleanup errors
+      }
+      setIsPlaying(false);
+      setIsVideoReady(false);
+      setIsBuffering(false);
+    }
+  }, [allowedToLoad]);
+
+  useEffect(() => {
+    return () => {
+      const vid = videoRef.current;
+      if (vid) {
+        try {
+          vid.pause();
+          vid.removeAttribute('src');
+          vid.load();
+        } catch {
+          // ignore unmount cleanup errors
+        }
+      }
+    };
+  }, []);
+
+  // Resolve video URL only when this video is active/near viewport
   useEffect(() => {
     if (!allowedToLoad) return;
 
@@ -807,19 +858,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setIsBuffering(false);
   };
 
-  const rawPosterSrc =
-    posterUrl ||
-    (!allowedToLoad &&
-    resolvedSrc &&
-    (resolvedSrc.startsWith('https://') || resolvedSrc.startsWith('http://'))
-      ? `${resolvedSrc}#t=0.001`
-      : undefined);
-  const effectivePosterSrc = rawPosterSrc
-    ? getOptimizedImagePreviewUrl(rawPosterSrc, isDataSaverOn, userManuallyStarted)
+  const optimizedPosterUrl = posterUrl
+    ? getOptimizedImagePreviewUrl(posterUrl, isDataSaverOn, userManuallyStarted)
     : undefined;
-
-  const showSoftPlaceholder =
-    (!isVideoReady && !isPosterLoaded) || (isBuffering && !isPlaying && !isPosterLoaded);
 
   const handleToggleFullscreen = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -861,29 +902,32 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100))
       : 0;
 
+  const clampedRatio = naturalRatio
+    ? Math.max(0.5625, Math.min(1.91, naturalRatio))
+    : 16 / 9;
+
   return (
     <div
       ref={containerRef}
       onClick={handleVideoSurfaceTap}
       style={
         {
-          '--video-aspect-ratio': naturalRatio ? String(naturalRatio) : '16 / 9',
-          '--video-max-h': isFullscreen ? '100dvh' : '75dvh',
-          aspectRatio: naturalRatio ? String(naturalRatio) : '16 / 9',
-          maxHeight: isFullscreen ? '100dvh' : '75dvh',
+          aspectRatio: isFullscreen ? undefined : String(clampedRatio),
+          maxHeight: isFullscreen ? '100dvh' : '72dvh',
+          contain: 'layout paint',
+          isolation: 'isolate',
+          transform: 'translateZ(0)',
           minWidth: 0,
           maxWidth: '100%'
         } as React.CSSProperties
       }
-      className={`wavelink-glass-media-frame relative w-full min-w-0 max-w-full ${
+      className={`relative w-full min-w-0 max-w-full ${
         isFullscreen
-          ? 'fixed inset-0 z-50 !max-h-[100dvh] !h-[100dvh] !rounded-none'
-          : 'max-h-[75dvh] rounded-none sm:rounded-[20px]'
-      } overflow-hidden bg-[#090D16] flex items-center justify-center select-none cursor-pointer ${
-        !naturalRatio ? 'min-h-[240px]' : ''
-      } ${className}`}
+          ? 'fixed inset-0 z-50 h-[100dvh] rounded-none'
+          : 'rounded-2xl'
+      } overflow-hidden bg-[#0B101B] flex items-center justify-center select-none cursor-pointer ${className}`}
     >
-      {/* Top-Left & Top-Right Glass Overlays inside the floating media frame */}
+      {/* Top-Left & Top-Right Overlays when enabled */}
       {showGlassOverlays && (
         <div
           className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none"
@@ -896,7 +940,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 e.stopPropagation();
                 onAuthorClick?.();
               }}
-              className="wavelink-glass-overlay-pill pointer-events-auto min-h-[42px] pl-1.5 pr-3.5 py-1 rounded-full flex items-center gap-2 text-white shadow-md transition-transform active:scale-96 cursor-pointer max-w-[74%]"
+              className="pointer-events-auto min-h-[44px] pl-1.5 pr-3.5 py-1 rounded-full bg-black/70 border border-white/15 flex items-center gap-2 text-white cursor-pointer max-w-[74%]"
               title={authorName}
             >
               <Avatar
@@ -911,7 +955,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 showStatus={showStatus}
                 className="shrink-0"
               />
-              <span className="text-xs sm:text-sm font-bold tracking-tight text-white truncate drop-shadow-xs">
+              <span className="text-xs sm:text-sm font-bold tracking-tight text-white truncate">
                 {authorName}
               </span>
             </button>
@@ -926,7 +970,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }}
               aria-label="More options"
               title="More options"
-              className="wavelink-glass-overlay-pill pointer-events-auto min-w-[44px] min-h-[44px] w-10 h-10 rounded-full flex items-center justify-center text-white shadow-md transition-transform active:scale-96 cursor-pointer ml-auto"
+              className="pointer-events-auto min-w-[44px] min-h-[44px] rounded-full bg-black/70 border border-white/15 flex items-center justify-center text-white cursor-pointer ml-auto"
             >
               <MoreHorizontal size={18} />
             </button>
@@ -934,41 +978,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Soft Loading Placeholder while the video buffers */}
-      {showSoftPlaceholder && (
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 z-[2] bg-gradient-to-br from-slate-800/80 via-slate-900/70 to-slate-800/80 animate-pulse pointer-events-none"
-        />
-      )}
-
-      {/* Subtle top buffering shimmer bar when mid-stream buffering occurs */}
+      {/* Subtle top progress line only while mid-stream buffering */}
       {isBuffering && (isPosterLoaded || isVideoReady) && (
         <div
           aria-hidden="true"
-          className="absolute top-0 inset-x-0 h-1 z-[4] bg-white/30 overflow-hidden pointer-events-none"
+          className="absolute top-0 inset-x-0 h-1 z-[4] bg-white/25 overflow-hidden pointer-events-none"
         >
-          <div className="w-1/2 h-full bg-white/85 animate-pulse rounded-full" />
-        </div>
-      )}
-
-      {/* Blurred, darkened, scaled copy of the thumbnail IMAGE (never a second <video> element) behind contained video */}
-      {posterUrl && (
-        <div aria-hidden="true" className="absolute inset-0 z-[1] overflow-hidden pointer-events-none">
-          <img
-            src={posterUrl}
-            alt=""
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover scale-110 blur-2xl opacity-65 brightness-50"
-          />
-          <div className="absolute inset-0 bg-black/30" />
+          <div className="w-1/2 h-full bg-white/80 rounded-full" />
         </div>
       )}
 
       {/* First-frame poster image for off-screen videos & instant display before playback */}
-      {posterUrl && (!isPlaying || !isVideoReady || !allowedToLoad) && (
+      {optimizedPosterUrl && (!isPlaying || !isVideoReady || !allowedToLoad) && (
         <img
-          src={posterUrl}
+          src={optimizedPosterUrl}
           alt="Video thumbnail preview"
           loading="lazy"
           decoding="async"
@@ -987,16 +1010,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
             }
           }}
-          className={`relative z-[2] w-full h-full ${isFullscreen ? 'max-h-[100dvh]' : 'max-h-[75dvh]'} object-contain block pointer-events-none`}
+          className="relative z-[2] w-full h-full object-contain block pointer-events-none"
         />
       )}
 
-      {/* Only mount & load the video stream when this video is in view or is the immediate next one */}
+      {/* Only mount & load the video stream when this video is in view (unloads completely off-screen) */}
       {allowedToLoad && resolvedSrc && !hasError ? (
         <video
           ref={videoRef}
           src={resolvedSrc}
-          poster={posterUrl}
+          poster={optimizedPosterUrl}
           playsInline
           webkit-playsinline="true"
           preload="metadata"
@@ -1039,43 +1062,30 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             setHasError(true);
             setIsBuffering(false);
           }}
-          className={`relative z-[2] w-full h-full ${isFullscreen ? 'max-h-[100dvh]' : 'max-h-[75dvh]'} object-contain block`}
+          className="relative z-[2] w-full h-full object-contain block"
         />
       ) : (
-        !posterUrl &&
-        effectivePosterSrc && (
-          <video
-            src={effectivePosterSrc}
-            preload="metadata"
-            playsInline
-            webkit-playsinline="true"
-            muted
-            onLoadedMetadata={(e) => {
-              const vid = e.currentTarget;
-              if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-                const exactRatio = vid.videoWidth / vid.videoHeight;
-                videoAspectRatioCache.set(postId, exactRatio);
-                setNaturalRatio(exactRatio);
-                setNaturalSize({ width: vid.videoWidth, height: vid.videoHeight });
-              }
-              setIsPosterLoaded(true);
-            }}
-            onLoadedData={(e) => {
-              captureFirstFramePosterIfNeeded(e.currentTarget);
-              setIsPosterLoaded(true);
-            }}
-            className="relative z-[2] w-full h-full max-h-[75dvh] object-contain block pointer-events-none"
-          />
+        !posterUrl && (
+          <div className="relative z-[2] flex flex-col items-center justify-center gap-2 text-white/80 pointer-events-none">
+            <div className="w-12 h-12 rounded-full bg-white/15 flex items-center justify-center">
+              <Play size={20} className="ml-0.5 fill-white text-white" />
+            </div>
+            {effectiveDuration > 0 && (
+              <span className="text-[11px] font-mono font-bold text-white/75">
+                {formatCompactTime(effectiveDuration)}
+              </span>
+            )}
+          </div>
         )
       )}
 
-      {/* Center Replay Glass Pill when video ends */}
+      {/* Center Replay Pill when video ends */}
       {hasEnded && (
-        <div className="absolute inset-0 z-[12] flex items-center justify-center bg-black/35 pointer-events-none">
+        <div className="absolute inset-0 z-[12] flex items-center justify-center bg-black/40 pointer-events-none">
           <button
             type="button"
             onClick={handleReplayClick}
-            className="wavelink-glass-overlay-pill pointer-events-auto min-h-[48px] px-5 py-2.5 rounded-full text-white font-extrabold text-sm flex items-center gap-2 shadow-xl transition-transform active:scale-96 cursor-pointer"
+            className="pointer-events-auto min-h-[48px] px-5 py-2.5 rounded-full bg-black/80 border border-white/20 text-white font-extrabold text-sm flex items-center gap-2 cursor-pointer"
           >
             <RotateCcw size={17} />
             <span>{language === 'sw' ? 'Cheza Tena' : 'Replay'}</span>
@@ -1085,18 +1095,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       {/* Data Saver Tap-to-Play Overlay when Data Saver is enabled */}
       {!isPlaying && !hasEnded && (blockAutoplay || isDataSaverOn) && (
-        <div className="absolute inset-0 z-[8] flex flex-col items-center justify-center bg-black/25 pointer-events-none">
-          <div className="wavelink-glass-overlay-pill w-13 h-13 rounded-full text-white flex items-center justify-center shadow-lg mb-2">
+        <div className="absolute inset-0 z-[8] flex flex-col items-center justify-center bg-black/30 pointer-events-none">
+          <div className="w-12 h-12 rounded-full bg-black/75 border border-white/20 text-white flex items-center justify-center mb-2">
             <Play size={22} className="ml-0.5 fill-white" />
           </div>
-          <span className="wavelink-glass-overlay-pill inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-white text-xs font-bold">
+          <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-black/75 border border-white/15 text-white text-xs font-bold">
             <Zap size={12} className="text-teal-300" />
-            <span>Data Saver • Tap to play</span>
+            <span>Data Saver · Tap to play</span>
           </span>
         </div>
       )}
 
-      {/* Bottom-Left "AI info" Glass Pill on the media */}
+      {/* Bottom-Left "AI info" Pill */}
       {onOpenAiInfo && (
         <button
           type="button"
@@ -1105,8 +1115,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             onOpenAiInfo(e);
           }}
           aria-label="Open WELINK AI info summary"
-          className={`wavelink-glass-overlay-pill absolute left-3 z-20 min-h-[34px] px-3 py-1 rounded-full text-white text-[11px] font-extrabold flex items-center gap-1.5 shadow-md transition-opacity duration-200 active:scale-96 cursor-pointer ${
-            controlsVisible || !isPlaying || hasEnded ? 'bottom-14' : 'bottom-3'
+          className={`absolute left-3 z-20 min-h-[34px] px-3 py-1 rounded-full bg-black/70 border border-white/15 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${
+            controlsVisible || !isPlaying || hasEnded ? 'bottom-15' : 'bottom-3'
           }`}
         >
           <Sparkles size={12} className="text-amber-300 shrink-0" />
@@ -1114,22 +1124,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </button>
       )}
 
-      {/* Floating Glass Control Bar inside the video (Play/Pause, Thin Progress Bar, Mute/Unmute, Replay when ended)
-          Fades out after 2.5 seconds of playback; shows on tap */}
+      {/* Lightweight Video Control Bar */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`wavelink-glass-video-controls absolute left-3 right-3 bottom-3 z-20 rounded-full px-2.5 py-1.5 flex items-center gap-2.5 text-white transition-all duration-300 ${
+        className={`absolute left-2.5 right-2.5 bottom-2.5 z-20 rounded-full bg-black/75 border border-white/15 px-2 py-1 flex items-center gap-2 text-white transition-opacity duration-200 ${
           controlsVisible || !isPlaying || hasEnded
-            ? 'opacity-100 translate-y-0 pointer-events-auto'
-            : 'opacity-0 translate-y-1.5 pointer-events-none'
+            ? 'opacity-100 pointer-events-auto'
+            : 'opacity-0 pointer-events-none'
         }`}
       >
-        {/* Play / Pause / Replay Button */}
         <button
           type="button"
           onClick={handleTogglePlayPauseButton}
           aria-label={hasEnded ? 'Replay video' : isPlaying ? 'Pause video' : 'Play video'}
-          className="min-w-[38px] min-h-[38px] w-9 h-9 rounded-full bg-white/18 hover:bg-white/28 flex items-center justify-center text-white shrink-0 transition-transform active:scale-95 cursor-pointer"
+          className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 cursor-pointer"
         >
           {hasEnded ? (
             <RotateCcw size={15} />
@@ -1140,7 +1148,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           )}
         </button>
 
-        {/* Thin Interactive Progress Bar */}
+        {/* Seek Bar */}
         <div
           onClick={handleSeekBarClick}
           role="slider"
@@ -1148,22 +1156,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           aria-valuemin={0}
           aria-valuemax={Math.round(effectiveDuration || 100)}
           aria-valuenow={Math.round(currentTime)}
-          className="flex-1 h-6 flex items-center cursor-pointer group/seek"
+          className="flex-1 h-8 flex items-center cursor-pointer"
         >
-          <div className="w-full h-1.5 group-hover/seek:h-2 rounded-full bg-white/28 overflow-hidden transition-all relative">
+          <div className="w-full h-1.5 rounded-full bg-white/30 overflow-hidden relative">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-[#60A5FA] via-[#2DD4BF] to-[#FFFFFF] transition-all duration-150"
+              className="h-full rounded-full bg-[#3B82F6]"
               style={{ width: `${hasEnded ? 100 : progressPercent}%` }}
             />
           </div>
         </div>
 
-        {/* Compact Time or Replay Label */}
         {hasEnded ? (
           <button
             type="button"
             onClick={handleReplayClick}
-            className="px-2.5 py-1 rounded-full bg-white/20 hover:bg-white/30 text-[11px] font-extrabold text-white shrink-0 transition-transform active:scale-95 cursor-pointer"
+            className="px-2.5 py-1 rounded-full bg-white/20 text-[11px] font-bold text-white shrink-0 cursor-pointer"
           >
             {language === 'sw' ? 'Rudia' : 'Replay'}
           </button>
@@ -1175,24 +1182,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           )
         )}
 
-        {/* Mute / Unmute Button */}
         <button
           type="button"
           onClick={handleToggleSound}
           aria-label={isMuted ? 'Unmute video' : 'Mute video'}
           title={isMuted ? 'Unmute' : 'Mute'}
-          className="min-w-[38px] min-h-[38px] w-9 h-9 rounded-full bg-white/18 hover:bg-white/28 flex items-center justify-center text-white shrink-0 transition-transform active:scale-95 cursor-pointer"
+          className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 cursor-pointer"
         >
           {isMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
         </button>
 
-        {/* Fullscreen Toggle Button */}
         <button
           type="button"
           onClick={handleToggleFullscreen}
           aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
           title={isFullscreen ? 'Exit full screen' : 'Full screen'}
-          className="min-w-[38px] min-h-[38px] w-9 h-9 rounded-full bg-white/18 hover:bg-white/28 flex items-center justify-center text-white shrink-0 transition-transform active:scale-95 cursor-pointer"
+          className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 cursor-pointer"
         >
           {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
         </button>
