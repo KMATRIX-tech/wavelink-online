@@ -526,6 +526,7 @@ interface ChatChannelsViewProps {
   onOpenCall: (type: 'video' | 'voice', recipient?: CallRecipient) => void;
   activeConversationId: string;
   onSelectConversation: (conversationId: string) => void;
+  focusInputNonce?: number;
 }
 
 const EMOJI_LIST = [
@@ -859,7 +860,8 @@ const ChatPersonGridCard: React.FC<ChatPersonGridCardProps> = ({
 export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   onOpenCall,
   activeConversationId,
-  onSelectConversation
+  onSelectConversation,
+  focusInputNonce = 0
 }) => {
   const {
     currentUser,
@@ -905,6 +907,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const lastMarkedSeenKeyRef = useRef<string>('');
   const [chatLoadError, setChatLoadError] = useState<string | null>(null);
   const [retryTrigger, setRetryTrigger] = useState<number>(0);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      (window as any).__wavelinkActiveChatId =
+        activeChannel && (!showMobileChannels || window.innerWidth >= 768) ? activeChannel : '';
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        (window as any).__wavelinkActiveChatId = '';
+      }
+    };
+  }, [activeChannel, showMobileChannels]);
 
   useEffect(() => {
     const handleOnline = () => setIsBrowserOnline(true);
@@ -1519,6 +1533,33 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       }, 20);
     }
   }, [replyingTo]);
+
+  // Auto-focus message input when opening a chat via notification "Reply" action
+  const lastHandledFocusNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!focusInputNonce || !activeChannel) return;
+    if (lastHandledFocusNonceRef.current === focusInputNonce) return;
+    lastHandledFocusNonceRef.current = focusInputNonce;
+
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setIsMobileComposerOpen(true);
+      const t1 = window.setTimeout(() => {
+        mobileChatInputRef.current?.focus();
+      }, 80);
+      const t2 = window.setTimeout(() => {
+        mobileChatInputRef.current?.focus();
+      }, 280);
+      return () => {
+        window.clearTimeout(t1);
+        window.clearTimeout(t2);
+      };
+    } else {
+      const t1 = window.setTimeout(() => {
+        chatInputRef.current?.focus();
+      }, 60);
+      return () => window.clearTimeout(t1);
+    }
+  }, [focusInputNonce, activeChannel]);
 
   // Detect virtual keyboard open/close on mobile via window.visualViewport and adjust chat bounds without clipping
   useEffect(() => {

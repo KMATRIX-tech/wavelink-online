@@ -580,6 +580,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   } = useAdminUpdates(currentUser?.uid, userProfile?.lastSeenUpdateAt, updateUserProfile);
   const [unreadNotificationIds, setUnreadNotificationIds] = useState<string[]>([]);
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [chatFocusNonce, setChatFocusNonce] = useState<number>(0);
   const [hasNewPosts, setHasNewPosts] = useState<boolean>(false);
   const lastFeedVisitAtRef = useRef<number>((() => {
     try {
@@ -1179,11 +1180,21 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           : '');
       const actorId = payloadData.actorId || (nType === 'follow' ? payloadData.entityId : '');
 
+      const wantsFocusInput =
+        payloadData.focusInput === 'true' ||
+        payloadData.focusInput === '1' ||
+        payloadData.action === 'reply' ||
+        (typeof payloadData.url === 'string' && payloadData.url.includes('focusInput=true'));
+
       if (
-        (nType === 'message' || nType === 'photo' || nType === 'voice') &&
-        (channelId || payloadData.conversationId || actorId || payloadData.senderUid)
+        (nType === 'message' ||
+          nType === 'photo' ||
+          nType === 'video' ||
+          nType === 'voice' ||
+          nType === 'file') &&
+        (channelId || payloadData.conversationId || payloadData.chatId || actorId || payloadData.senderUid)
       ) {
-        const rawConv = payloadData.conversationId || channelId;
+        const rawConv = payloadData.conversationId || payloadData.chatId || channelId;
         const rawSender = payloadData.senderUid || actorId;
         const resolvedConvId = rawConv
           ? normalizeChatConversationId(rawConv)
@@ -1194,6 +1205,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           handleSelectChatConversation(resolvedConvId);
         }
         setActiveTabState('chat');
+        if (wantsFocusInput) {
+          setChatFocusNonce((n) => n + 1);
+        }
         try {
           localStorage.setItem('wavelink_last_active_tab', 'chat');
         } catch {
@@ -1206,6 +1220,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         setActiveTabState('feed');
       } else if (nType === 'missed_call' && actorId) {
         handleStartChatWithUser(actorId);
+        if (wantsFocusInput) {
+          setChatFocusNonce((n) => n + 1);
+        }
       } else if (payloadData.url) {
         try {
           const parsed = new URL(payloadData.url, window.location.origin);
@@ -1216,11 +1233,20 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             parsed.searchParams.get('channelId');
           const uParam = parsed.searchParams.get('userId') || parsed.searchParams.get('senderUid');
           const pParam = parsed.searchParams.get('postId');
+          const urlFocus =
+            parsed.searchParams.get('focusInput') === 'true' ||
+            parsed.searchParams.get('focusInput') === '1';
           if (chParam) {
             handleSelectChatConversation(chParam);
             setActiveTabState('chat');
+            if (wantsFocusInput || urlFocus) {
+              setChatFocusNonce((n) => n + 1);
+            }
           } else if (uParam && tabParam === 'chat') {
             handleStartChatWithUser(uParam);
+            if (wantsFocusInput || urlFocus) {
+              setChatFocusNonce((n) => n + 1);
+            }
           } else {
             if (uParam && tabParam === 'settings') setViewedProfileUserId(uParam);
             if (pParam) setFocusedPostId(pParam);
@@ -2140,11 +2166,13 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       const urlChannelId = params.get('openChat') || params.get('channelId');
       const urlUserId = params.get('userId') || params.get('senderUid');
       const urlPostId = params.get('postId');
+      const urlFocusInput =
+        params.get('focusInput') === 'true' || params.get('focusInput') === '1';
 
       if (urlCallAction === 'answer' || urlCallAction === 'decline' || urlOpenCall) {
         const resolvedAction = urlCallAction === 'decline' ? 'decline' : 'answer';
         executeCallActionById(resolvedAction, urlCallId, urlCallerId, undefined, urlCallType);
-        ['callAction', 'callId', 'openCall', 'callerId', 'senderUid', 'callType'].forEach((k) =>
+        ['callAction', 'callId', 'openCall', 'callerId', 'senderUid', 'callType', 'focusInput'].forEach((k) =>
           params.delete(k)
         );
         const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
@@ -2153,8 +2181,14 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         if (urlChannelId) {
           handleSelectChatConversation(urlChannelId);
           setActiveTabState('chat');
+          if (urlFocusInput) {
+            setChatFocusNonce((n) => n + 1);
+          }
         } else if (urlUserId && urlTab === 'chat') {
           handleStartChatWithUser(urlUserId);
+          if (urlFocusInput) {
+            setChatFocusNonce((n) => n + 1);
+          }
         } else if (urlUserId && urlTab === 'settings') {
           setViewedProfileUserId(urlUserId);
           setActiveTabState('settings');
@@ -2164,7 +2198,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         } else if (urlTab) {
           setActiveTabState(urlTab);
         }
-        ['tab', 'openChat', 'channelId', 'userId', 'senderUid', 'postId'].forEach((k) =>
+        ['tab', 'openChat', 'channelId', 'userId', 'senderUid', 'postId', 'focusInput'].forEach((k) =>
           params.delete(k)
         );
         if (urlChannelId || (urlUserId && urlTab === 'chat')) {
@@ -2210,8 +2244,45 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       } else if (data && data.type === 'WAVELINK_NOTIFICATION_CLICK') {
         navigateFromNotificationPayload({
           ...(data.data || {}),
-          ...(data.url ? { url: data.url } : {})
+          ...(data.url ? { url: data.url } : {}),
+          ...(data.action ? { action: data.action } : {}),
+          ...(data.focusInput ? { focusInput: 'true' } : {})
         });
+      } else if (data && data.type === 'WAVELINK_INLINE_REPLY') {
+        // Fallback when Service Worker couldn't post the reply directly while closed:
+        // open the chat straight with input focused
+        navigateFromNotificationPayload({
+          ...(data.data || {}),
+          ...(data.chatId ? { conversationId: data.chatId } : {}),
+          ...(data.url ? { url: data.url } : {}),
+          focusInput: 'true'
+        });
+      } else if (data && data.type === 'WAVELINK_MARK_READ') {
+        const rawChatId = String(data.chatId || '').trim();
+        if (rawChatId && currentUser?.uid) {
+          const normId = normalizeChatConversationId(rawChatId);
+          const nowIso = new Date().toISOString();
+          if (normId.startsWith('dm_')) {
+            setDoc(
+              doc(db, 'channels', normId),
+              {
+                lastSeen: { [currentUser.uid]: nowIso },
+                unread: { [currentUser.uid]: 0 },
+                unreadCounts: { [currentUser.uid]: 0 },
+                updatedAt: nowIso
+              },
+              { merge: true }
+            ).catch(() => {});
+          } else if (normId) {
+            setDoc(
+              doc(db, 'groups', normId),
+              {
+                lastSeen: { [currentUser.uid]: nowIso }
+              },
+              { merge: true }
+            ).catch(() => {});
+          }
+        }
       } else if (data && data.type === 'WAVELINK_FOREGROUND_PUSH') {
         markSwPushDisplayed(data.data || {});
         const pType = data.data?.type || '';
@@ -2565,6 +2636,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                   onOpenCall={handleOpenCall}
                   activeConversationId={activeChatId}
                   onSelectConversation={handleSelectChatConversation}
+                  focusInputNonce={chatFocusNonce}
                 />
               </Suspense>
             </ErrorBoundary>

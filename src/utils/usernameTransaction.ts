@@ -16,24 +16,32 @@ export const USERNAME_COOLDOWN_MS = USERNAME_COOLDOWN_DAYS * 24 * 60 * 60 * 1000
 
 const PENDING_SIGNUP_USERNAME_STORAGE_KEY = 'wavelink_pending_chosen_username_v1';
 
-export function isAuthTokenOrPermissionError(err: unknown): boolean {
+export function isAuthTokenExpiredError(err: unknown): boolean {
   const code = String((err as any)?.code || '').toLowerCase();
   const msg = String((err as any)?.message || err || '').toLowerCase();
   return (
-    code.includes('permission-denied') ||
     code.includes('unauthenticated') ||
     code.includes('requires-recent-login') ||
     code.includes('user-token-expired') ||
     code.includes('id-token-expired') ||
     code.includes('invalid-user-token') ||
-    msg.includes('permission-denied') ||
-    msg.includes('missing or insufficient permissions') ||
     msg.includes('unauthenticated') ||
     msg.includes('requires-recent-login') ||
     msg.includes('token-expired') ||
     msg.includes('user-token-expired') ||
     msg.includes('id-token-expired') ||
     msg.includes('reauth_required')
+  );
+}
+
+export function isAuthTokenOrPermissionError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    isAuthTokenExpiredError(err) ||
+    code.includes('permission-denied') ||
+    msg.includes('permission-denied') ||
+    msg.includes('missing or insufficient permissions')
   );
 }
 
@@ -532,19 +540,15 @@ export async function claimUsernameInTransaction(params: {
       }
 
       // 5. Create/update the /usernames/{cleanLower} reservation document
-      tx.set(
-        newReservationRef,
-        {
-          uid,
-          username: formatted,
-          usernameLower: cleanLower,
-          createdAt: newResSnap.exists()
-            ? newResSnap.data()?.createdAt || nowIso
-            : nowIso,
-          updatedAt: nowIso
-        },
-        { merge: true }
-      );
+      tx.set(newReservationRef, {
+        uid,
+        username: formatted,
+        usernameLower: cleanLower,
+        createdAt: newResSnap.exists()
+          ? newResSnap.data()?.createdAt || nowIso
+          : nowIso,
+        updatedAt: nowIso
+      });
 
       // 6. Delete old reservation document if it belonged to this user
       if (oldReservationRef && shouldDeleteOldReservation) {
@@ -635,20 +639,22 @@ export async function claimUsernameInTransaction(params: {
         error: `Real usernames can only be changed once every 30 days. You can change yours again in ${days} day(s).`
       };
     }
-    if (isAuthTokenOrPermissionError(err)) {
+    if (isAuthTokenExpiredError(err)) {
       return {
         success: false,
         username: formatted,
         usernameLower: cleanLower,
         requiresReauth: true,
         errorCode: 'REAUTH_REQUIRED',
-        error: 'Please confirm your sign-in session to save your username.'
+        error: err?.message || 'Your sign-in session expired. Please sign in again.'
       };
     }
     return {
       success: false,
       username: formatted,
       usernameLower: cleanLower,
+      requiresReauth: false,
+      errorCode: typeof err?.code === 'string' ? err.code : undefined,
       error: err?.message || 'Could not save username right now. Please try again.'
     };
   }

@@ -995,6 +995,15 @@ export async function showForegroundSystemNotification(params: {
     return false;
   }
 
+  const notifData = params.data && typeof params.data === 'object' ? params.data : {};
+  const chatId = String(notifData.chatId || notifData.conversationId || notifData.entityId || '');
+  if (
+    chatId &&
+    (window as any).__wavelinkActiveChatId === chatId &&
+    document.visibilityState === 'visible'
+  ) {
+    return false; // Suppress notification if chat is currently open and visible
+  }
   const title = String(params.title || 'WaveLink');
   const targetUrl = String(params.url || '/');
   const notifOptions: NotificationOptions = {

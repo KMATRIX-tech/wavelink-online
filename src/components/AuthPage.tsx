@@ -1294,33 +1294,11 @@ export const AuthPage: React.FC = () => {
           )
           .catch(() => {});
 
-        await signInRes.user.reload();
-        const hasGoogleProvider = signInRes.user.providerData.some(
-          (p) => p.providerId === 'google.com'
-        );
-        if (!signInRes.user.emailVerified && !hasGoogleProvider) {
-          try {
-            sessionStorage.setItem('wavelink_signup_verification_pending', 'true');
-          } catch {
-            // ignore
-          }
-          setAuthMode('signup');
-          setEmailInput(signInRes.user.email || resolvedEmail);
-          setIsEmailVerified(false);
-          setVerificationLinkSent(true);
-          try {
-            await sendEmailVerification(signInRes.user);
-            setResendCooldownSeconds(60);
-            setVerificationNotice('Verification link sent. Open it in your inbox, then tap "I\'ve verified".');
-            setStatusMessage('Verification link sent. Check your inbox and spam folder.');
-          } catch {
-            setVerificationNotice('Tap "Send verification link" or confirm after verifying your email.');
-            setStatusMessage(null);
-          }
-          setError(
-            'Your email address is not verified yet. Please verify your email using the link sent to your inbox, then tap "I\'ve verified".'
-          );
-          return;
+        await signInRes.user.reload().catch(() => {});
+        try {
+          sessionStorage.removeItem('wavelink_signup_verification_pending');
+        } catch {
+          // ignore
         }
 
         await completeVerifiedAuthSession();

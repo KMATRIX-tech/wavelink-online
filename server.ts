@@ -8588,7 +8588,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     chatId?: string;
     tag?: string;
     requireInteraction?: boolean;
-    actions?: Array<{ action: string; title: string }>;
+    actions?: Array<{ action: string; title: string; type?: string; placeholder?: string }>;
     data?: Record<string, string>;
     bearerToken?: string;
     canMutateRecipientDoc?: boolean;
@@ -9067,9 +9067,14 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       const allowedTypes = new Set([
         'message',
         'photo',
+        'video',
         'voice',
+        'file',
         'call',
+        'missed_call',
         'follow',
+        'new_post',
+        'followed_post',
         'post_like',
         'post_reaction',
         'spark_like',
@@ -9168,27 +9173,29 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       let launchUrl = `${appOrigin}/`;
       let title = verifiedSenderName;
       let body = '';
-      let actions: Array<{ action: string; title: string }> = [];
+      let actions: Array<{ action: string; title: string; type?: string; placeholder?: string }> = [];
       let tag = `wavelink_${rawType}_${effectiveSenderUid}`;
       let preserveExactText = true;
 
-      if (rawType === 'call') {
+      if (rawType === 'call' || rawType === 'missed_call') {
         const effectiveCallId = rawCallId || effectiveConversationId;
-        launchUrl = `${appOrigin}/?callAction=answer&openCall=${encodeURIComponent(
-          effectiveCallId
-        )}&callId=${encodeURIComponent(effectiveCallId)}&callerId=${encodeURIComponent(
-          effectiveSenderUid
-        )}&callType=${encodeURIComponent(callType)}`;
-        body = callType === 'voice' ? 'Incoming voice call' : 'Incoming video call';
-        actions = [
-          { action: 'answer_call', title: 'Answer' },
-          { action: 'decline_call', title: 'Decline' },
-        ];
+        launchUrl = `${appOrigin}/?openChat=${encodeURIComponent(
+          effectiveConversationId
+        )}&tab=chat&channelId=${encodeURIComponent(effectiveConversationId)}`;
+        if (rawType === 'missed_call') {
+          body = callType === 'voice' ? `Missed voice call from ${verifiedSenderName}` : `Missed video call from ${verifiedSenderName}`;
+        } else {
+          body = callType === 'voice' ? 'Incoming voice call' : 'Incoming video call';
+          actions = [
+            { action: 'answer_call', title: 'Answer' },
+            { action: 'decline_call', title: 'Decline' },
+          ];
+        }
         tag = `call_${effectiveCallId}`;
-      } else if (rawType === 'message' || rawType === 'photo' || rawType === 'voice') {
+      } else if (rawType === 'message' || rawType === 'photo' || rawType === 'video' || rawType === 'voice' || rawType === 'file') {
         const customUrl = sanitizeServerString(req.body?.url || '', 300);
         const customTitle = sanitizeServerString(req.body?.title || '', 80);
-        const customBody = sanitizeServerString(req.body?.body || '', 140);
+        const customBody = sanitizeServerString(req.body?.body || '', 200);
         launchUrl =
           customUrl ||
           `${appOrigin}/?openChat=${encodeURIComponent(
@@ -9197,23 +9204,52 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
             effectiveConversationId
           )}&senderUid=${encodeURIComponent(effectiveSenderUid)}`;
         title = customTitle || verifiedSenderName;
+        const cleanMsgText = customBody
+          .replace(/^.*sent you a (private )?message:\s*/i, '')
+          .replace(/^["']|["']$/g, '')
+          .trim();
         body =
-          customBody ||
-          (rawType === 'photo'
+          rawType === 'photo'
             ? 'Sent a photo'
+            : rawType === 'video'
+            ? 'Sent a video'
             : rawType === 'voice'
-            ? 'Voice note'
-            : 'New message');
+            ? 'Sent a voice note'
+            : rawType === 'file'
+            ? 'Sent a file'
+            : cleanMsgText.length > 100
+            ? `${cleanMsgText.slice(0, 100).trim()}…`
+            : cleanMsgText || 'New message';
         tag = `chat_${effectiveConversationId}`;
+        actions = [
+          { action: 'reply', title: 'Reply', type: 'text', placeholder: 'Type a reply' },
+          { action: 'mark_read', title: 'Mark as read' },
+        ];
+      } else if (rawType === 'follow') {
+        preserveExactText = false;
+        title = verifiedSenderName;
+        body = `${verifiedSenderName} started following you`;
+        launchUrl = `${appOrigin}/?tab=profile&userId=${encodeURIComponent(effectiveSenderUid)}`;
+        tag = `follow_${effectiveSenderUid}`;
+      } else if (rawType === 'new_post' || rawType === 'followed_post') {
+        preserveExactText = false;
+        title = `${verifiedSenderName} posted`;
+        const postText = sanitizeServerString(req.body?.body || '', 140);
+        body = postText.length > 100 ? `${postText.slice(0, 100).trim()}…` : postText || 'Published a new post on WaveLink';
+        launchUrl = rawEntityId ? `${appOrigin}/?postId=${encodeURIComponent(rawEntityId)}` : `${appOrigin}/`;
+        tag = `post_${rawEntityId || effectiveSenderUid}`;
+      } else if (rawType === 'announcement') {
+        preserveExactText = false;
+        title = sanitizeServerString(req.body?.title || 'WaveLink Announcement', 80) || 'WaveLink Announcement';
+        const annText = sanitizeServerString(req.body?.body || '', 160);
+        body = annText.length > 120 ? `${annText.slice(0, 120).trim()}…` : annText || 'New platform announcement';
+        launchUrl = `${appOrigin}/?tab=announcements`;
+        tag = `announcement_${rawEntityId || Date.now()}`;
       } else {
         preserveExactText = false;
         title = sanitizeServerString(req.body?.title || verifiedSenderName, 80) || verifiedSenderName;
         body = sanitizeServerString(req.body?.body || 'Sent you a notification on WaveLink', 140);
-        if (rawType === 'follow') {
-          launchUrl = `${appOrigin}/?tab=settings&userId=${encodeURIComponent(effectiveSenderUid)}`;
-        } else if (rawType === 'announcement') {
-          launchUrl = `${appOrigin}/?tab=announcements`;
-        } else if (rawEntityId) {
+        if (rawEntityId) {
           launchUrl = `${appOrigin}/?postId=${encodeURIComponent(rawEntityId)}`;
         }
         tag = rawEntityId ? `${rawType}_${rawEntityId}` : `${rawType}_${effectiveSenderUid}`;

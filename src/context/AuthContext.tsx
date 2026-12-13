@@ -56,6 +56,7 @@ import {
   readPendingChosenUsername,
   savePendingChosenUsername,
   claimUsernameInTransaction,
+  isAuthTokenExpiredError,
   isAuthTokenOrPermissionError
 } from '../utils/usernameTransaction';
 
@@ -73,7 +74,7 @@ export function isReauthRequiredError(err: unknown): boolean {
   if (err instanceof AuthReauthRequiredError || (err as any)?.requiresReauth === true) {
     return true;
   }
-  return isAuthTokenOrPermissionError(err);
+  return isAuthTokenExpiredError(err);
 }
 import {
   UserProfile,
@@ -708,17 +709,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Transition a verified Firebase Auth user into the active WaveLink session after verification
+  // Transition an authenticated Firebase Auth user into the active WaveLink session
   const completeVerifiedAuthSession = async (customName?: string, customUsername?: string): Promise<void> => {
     const activeUser = auth.currentUser;
     if (!activeUser) {
       throw new Error('Please sign in first.');
     }
-    await activeUser.reload();
-    const hasGoogleProvider = activeUser.providerData.some((p) => p.providerId === 'google.com');
-    if (!activeUser.emailVerified && !hasGoogleProvider) {
-      throw new Error('Please verify your email address before completing sign-up.');
-    }
+    await activeUser.reload().catch(() => {});
     await activeUser.getIdToken(true).catch(() => {});
     try {
       if (typeof window !== 'undefined') {
@@ -1453,11 +1450,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setIsLoading(false);
             return;
           }
-          const hasGoogleProvider = user.providerData.some((p) => p.providerId === 'google.com');
-          if (
-            sessionStorage.getItem('wavelink_signup_verification_pending') === 'true' ||
-            (!user.emailVerified && !hasGoogleProvider)
-          ) {
+          if (sessionStorage.getItem('wavelink_signup_verification_pending') === 'true') {
             setCurrentUser(null);
             setIsLoading(false);
             return;
@@ -2159,7 +2152,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             enforceCooldown: false
           });
           if (!claimRes.success) {
-            if (claimRes.requiresReauth || claimRes.errorCode === 'REAUTH_REQUIRED') {
+            if (claimRes.requiresReauth === true) {
               throw new AuthReauthRequiredError(claimRes.error || 'Please confirm your sign-in session to save your username.');
             }
             throw new Error(claimRes.error || 'Could not update username.');

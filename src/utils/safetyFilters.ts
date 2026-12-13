@@ -227,12 +227,23 @@ export function sanitizeUserFacingError(
   fallbackMessage = 'Something went wrong. Please check your internet and tap Try again.'
 ): string {
   if (!error) return fallbackMessage;
-  const raw =
+  let raw =
     error instanceof Error
       ? error.message
       : typeof error === 'string'
       ? error
       : fallbackMessage;
+
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: unknown; path?: unknown };
+      if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+        raw = parsed.path ? `${parsed.error.trim()} (${String(parsed.path)})` : parsed.error.trim();
+      }
+    } catch {
+      // fall through
+    }
+  }
 
   const lower = raw.toLowerCase();
   if (
@@ -241,10 +252,10 @@ export function sanitizeUserFacingError(
     lower.includes('user-token-expired') ||
     lower.includes('id-token-expired')
   ) {
-    return 'Please confirm your sign-in session to save these changes.';
+    return raw.replace(/^REAUTH_REQUIRED:\s*/i, '').trim() || 'Your sign-in session expired. Please sign in again.';
   }
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return 'You cannot do that right now. Please sign in again and tap Try again.';
+    return raw.slice(0, 260).trim();
   }
   if (lower.includes('quota') || lower.includes('resource-exhausted')) {
     return 'WaveLink is busy right now. Please wait a moment and tap Try again.';
@@ -256,19 +267,16 @@ export function sanitizeUserFacingError(
     return 'You tapped too fast. Please wait a minute and tap Try again.';
   }
 
-  // Strip JSON blobs, stack traces, or Firebase internal prefixes
-  if (raw.startsWith('{') || raw.includes('at ') || raw.includes('Error:')) {
+  // Strip raw JSON blobs or stack traces while keeping readable error text
+  if (raw.startsWith('{') || /\n\s*at\s+/.test(raw)) {
     return fallbackMessage;
   }
 
   return (
     raw
       .replace(/^Firebase:\s*/i, '')
-      .replace(/\([a-z0-9_-]+\/[a-z0-9_-]+\)\.?/gi, '')
-      .replace(/\b(?:auth|storage|firestore|functions|cloudinary)\/[a-z0-9_-]+\b/gi, '')
-      .replace(/\b(?:HTTP|Error|Status|Code)\s*\d{3,}\b/gi, '')
       .replace(/https?:\/\/\S+/gi, '')
-      .slice(0, 220)
+      .slice(0, 260)
       .trim() || fallbackMessage
   );
 }

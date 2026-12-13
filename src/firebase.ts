@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, onIdTokenChanged } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
@@ -47,6 +47,87 @@ export const db = firestoreDb;
 export const auth = getAuth(app);
 
 // ============================================================================
+// SERVICE WORKER SESSION SYNC (IndexedDB)
+// Stores the signed-in user's session so /sw.js can send inline replies & mark read
+// ============================================================================
+const SW_SESSION_DB_NAME = 'wavelink_sw_session_db';
+const SW_SESSION_STORE_NAME = 'session';
+const SW_SESSION_KEY = 'current';
+
+function writeSwSessionRecord(record: Record<string, any> | null): void {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) return;
+  try {
+    const req = window.indexedDB.open(SW_SESSION_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const dbInst = req.result;
+      if (!dbInst.objectStoreNames.contains(SW_SESSION_STORE_NAME)) {
+        dbInst.createObjectStore(SW_SESSION_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => {
+      try {
+        const dbInst = req.result;
+        const tx = dbInst.transaction(SW_SESSION_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(SW_SESSION_STORE_NAME);
+        if (record) {
+          store.put(record, SW_SESSION_KEY);
+        } else {
+          store.delete(SW_SESSION_KEY);
+        }
+        tx.oncomplete = () => dbInst.close();
+        tx.onerror = () => dbInst.close();
+      } catch {
+        // ignore IndexedDB transaction error
+      }
+    };
+  } catch {
+    // ignore IndexedDB open error
+  }
+}
+
+async function syncAuthUserToSwSession(user: ReturnType<typeof getAuth>['currentUser']): Promise<void> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) return;
+  if (!user) {
+    writeSwSessionRecord(null);
+    return;
+  }
+  try {
+    const tokenResult = await user.getIdTokenResult(false).catch(() => null);
+    const idToken = tokenResult?.token || (await user.getIdToken(false).catch(() => ''));
+    const cachedProf = userProfileMemoryCache.get(user.uid)?.profile;
+    const notifyApiBase =
+      typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_NOTIFY_API_URL
+        ? String((import.meta as any).env.VITE_NOTIFY_API_URL).trim().replace(/\/+$/, '')
+        : '';
+    const expiresAt = tokenResult?.expirationTime
+      ? new Date(tokenResult.expirationTime).getTime()
+      : Date.now() + 50 * 60 * 1000;
+    writeSwSessionRecord({
+      uid: user.uid,
+      email: user.email || '',
+      displayName: cachedProf?.displayName || user.displayName || '',
+      photoURL: cachedProf?.photoURL || user.photoURL || '',
+      idToken,
+      refreshToken: user.refreshToken || '',
+      expiresAt,
+      apiKey: firebaseConfig.apiKey || '',
+      projectId: firebaseConfig.projectId || 'formal-photon-n48x0',
+      databaseId: targetDatabaseId,
+      notifyApiBase,
+      updatedAt: Date.now()
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+if (typeof window !== 'undefined' && 'indexedDB' in window) {
+  onIdTokenChanged(auth, (user) => {
+    void syncAuthUserToSwSession(user);
+  });
+}
+
+// ============================================================================
 // CLOUDINARY UPLOAD ERROR FORMATTER (Zero Firebase Storage anywhere)
 // ============================================================================
 export function formatCloudinaryUploadError(
@@ -55,7 +136,17 @@ export function formatCloudinaryUploadError(
 ): { code: string; message: string; friendlyMessage: string } {
   const errObj = error as { code?: unknown; message?: unknown };
   const rawCode = typeof errObj?.code === 'string' && errObj.code.trim() ? errObj.code.trim() : '';
-  const rawMessage = error instanceof Error ? error.message : String(error || 'Unknown error');
+  let rawMessage = error instanceof Error ? error.message : String(error || 'Unknown error');
+  if (rawMessage.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawMessage) as { error?: unknown; path?: unknown };
+      if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+        rawMessage = parsed.path ? `${parsed.error.trim()} (${String(parsed.path)})` : parsed.error.trim();
+      }
+    } catch {
+      // keep rawMessage
+    }
+  }
   const lower = rawMessage.toLowerCase();
 
   let code = rawCode || 'cloudinary/upload-failed';
@@ -63,7 +154,7 @@ export function formatCloudinaryUploadError(
 
   if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
     code = 'firestore/permission-denied';
-    friendlyMessage = 'Profile save blocked by Firestore permissions. Please sign in again and tap Retry.';
+    friendlyMessage = rawMessage;
   } else if (lower.includes('network') || lower.includes('failed to fetch')) {
     code = 'cloudflare/network-error';
     friendlyMessage = 'Network error while uploading via Cloudflare. Check your internet connection and tap Retry.';
@@ -372,6 +463,9 @@ export function setCachedUserProfile(userId: string, profile: UserProfile): void
   if (!userId || !profile) return;
   const normalized = normalizeUserProfileData(userId, profile as Record<string, any>);
   userProfileMemoryCache.set(userId, { profile: normalized, timestamp: Date.now() });
+  if (auth.currentUser && auth.currentUser.uid === userId) {
+    void syncAuthUserToSwSession(auth.currentUser);
+  }
 }
 
 export function batchCacheUserProfiles(profiles: UserProfile[]): void {

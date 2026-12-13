@@ -1122,17 +1122,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (err: any) {
       console.error('Failed to update profile:', err);
+      const rawErrMsg = err instanceof Error ? err.message : String(err || '');
+      let readableErr = rawErrMsg;
+      if (rawErrMsg.trim().startsWith('{')) {
+        try {
+          const parsed = JSON.parse(rawErrMsg) as { error?: unknown; path?: unknown };
+          if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+            readableErr = parsed.path
+              ? `${parsed.error.trim()} (${String(parsed.path)})`
+              : parsed.error.trim();
+          }
+        } catch {
+          // keep rawErrMsg
+        }
+      }
       if (isReauthRequiredError(err)) {
         setProfileNeedsReauth(true);
         setProfileSaveError(
-          'Your sign-in session needs a quick confirmation before saving profile changes.'
+          readableErr.replace(/^REAUTH_REQUIRED:\s*/i, '').trim() ||
+            'Your sign-in session needs a quick confirmation before saving profile changes.'
         );
       } else {
         setProfileSaveError(
-          sanitizeUserFacingError(
-            err,
-            'We could not save your profile changes. Please check your internet connection and tap Try again.'
-          )
+          readableErr.trim() ||
+            sanitizeUserFacingError(
+              err,
+              'We could not save your profile changes. Please try again.'
+            )
         );
       }
     } finally {
@@ -2662,8 +2678,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                     {currentUser?.emailVerified || reloadedEmailVerified
-                      ? `Your email (${currentUser?.email}) is verified for posting and messaging.`
-                      : `Verify ${currentUser?.email || 'your email'} via Firebase Authentication email verification link.`}
+                      ? `Your email (${currentUser?.email}) is verified.`
+                      : `Optional: send a verification email to ${currentUser?.email || 'your email'}.`}
                   </p>
                 </div>
               </div>
