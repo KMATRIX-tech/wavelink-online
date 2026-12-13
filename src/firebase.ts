@@ -3,8 +3,7 @@ import { getAuth } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentSingleTabManager,
+  memoryLocalCache,
   setLogLevel,
   doc,
   getDoc,
@@ -23,23 +22,23 @@ setLogLevel('silent');
 
 const app = initializeApp(firebaseConfig);
 
-// Enable Firestore offline persistence with forceOwnership to prevent multi-tab deadlock hangs
+const targetDatabaseId = firebaseConfig.firestoreDatabaseId || 'ai-studio-remixremixwaveli-0bcdbee7-e3d1-46ba-ab1a-3448613d34ac';
+
+// Initialize Firestore once with memory cache to prevent multi-tab offline assertion failures
 let firestoreDb: ReturnType<typeof getFirestore>;
 try {
   firestoreDb = initializeFirestore(
     app,
     {
-      localCache: persistentLocalCache({
-        tabManager: persistentSingleTabManager({ forceOwnership: true })
-      })
+      localCache: memoryLocalCache()
     },
-    firebaseConfig.firestoreDatabaseId
+    targetDatabaseId
   );
 } catch {
   try {
-    firestoreDb = initializeFirestore(app, {}, firebaseConfig.firestoreDatabaseId);
+    firestoreDb = initializeFirestore(app, {}, targetDatabaseId);
   } catch {
-    firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    firestoreDb = getFirestore(app, targetDatabaseId);
   }
 }
 
