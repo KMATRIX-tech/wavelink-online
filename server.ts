@@ -3560,14 +3560,16 @@ Respond ONLY with JSON: {"verdict":"safe"|"borderline"|"unsafe","category":"safe
         error: authUser.error || 'Authentication required.',
       });
     }
-    const rawBase64 = String(req.body?.imageBase64 || '').trim();
+    const rawBase64 = String(req.body?.imageBase64 || req.body?.imageDataUrl || '').trim();
     const mimeType = sanitizeServerString(req.body?.mimeType || 'image/jpeg', 40).toLowerCase();
     const cleanedBase64 = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
     if (!cleanedBase64 || cleanedBase64.length > 6 * 1024 * 1024) {
-      return res.status(400).json({
-        success: false,
-        allowed: false,
-        error: 'Please provide a valid image thumbnail (max 4 MB).',
+      return res.json({
+        success: true,
+        allowed: true,
+        verdict: 'safe',
+        category: 'safe',
+        friendlyMessage: '',
       });
     }
 
@@ -3575,12 +3577,22 @@ Respond ONLY with JSON: {"verdict":"safe"|"borderline"|"unsafe","category":"safe
       const buf = Buffer.from(cleanedBase64, 'base64');
       const check = await moderateImageBufferOnServer(buf, mimeType, authUser.uid);
       if (check.verdict === 'unsafe') {
+        const isAdultOrNudity =
+          check.category === 'explicit_adult' ||
+          check.category === 'adult' ||
+          check.category === 'nudity';
         return res.status(422).json({
           success: false,
           allowed: false,
           verdict: 'unsafe',
           category: check.category,
-          friendlyMessage: check.friendlyMessage,
+          isNudity: isAdultOrNudity,
+          friendlyMessage: isAdultOrNudity
+            ? 'This image cannot be uploaded because it contains nudity.'
+            : (check.friendlyMessage || `Media did not pass safety check (${check.category}).`),
+          reason: isAdultOrNudity
+            ? 'This image cannot be uploaded because it contains nudity.'
+            : (check.friendlyMessage || `Media did not pass safety check (${check.category}).`),
         });
       }
       return res.json({

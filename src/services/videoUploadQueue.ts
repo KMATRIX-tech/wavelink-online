@@ -175,7 +175,7 @@ const IDB_STORE = 'upload_jobs';
 const IDB_VERSION = 1;
 const QUEUE_PURGE_MIGRATION_KEY = 'wavelink_upload_queue_purge_v2';
 const STALE_STUCK_JOB_MS = 5 * 60 * 1000;
-const MAX_AUTO_RETRY_ATTEMPTS = 5;
+const MAX_AUTO_RETRY_ATTEMPTS = 1;
 const NO_PROGRESS_TIMEOUT_MS = 30000;
 
 interface PersistedUploadJobRecord {
@@ -1104,120 +1104,92 @@ class VideoUploadQueueManager {
   }
 
   private async runJobWithRetries(jobId: string): Promise<void> {
-    let attempt = 0;
-    while (attempt < MAX_AUTO_RETRY_ATTEMPTS) {
-      const current = this.jobs.find((j) => j.id === jobId);
-      if (!current || current.status === 'cancelled' || current.status === 'paused') {
+    const current = this.jobs.find((j) => j.id === jobId);
+    if (!current || current.status === 'cancelled' || current.status === 'paused') {
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.updateJob(jobId, {
+        status: 'waiting_network',
+        statusText: 'Offline — will resume automatically when online',
+      });
+      return;
+    }
+
+    this.updateJob(
+      jobId,
+      {
+        attempts: 1,
+        error: undefined,
+        technicalReason: undefined,
+        debugDetails: undefined,
+      },
+      false
+    );
+
+    try {
+      await this.executeSingleAttempt(jobId, 1);
+      return;
+    } catch (error: any) {
+      this.activeHandles.delete(jobId);
+      const afterAttemptJob = this.jobs.find((j) => j.id === jobId);
+      if (!afterAttemptJob || afterAttemptJob.status === 'cancelled' || afterAttemptJob.status === 'paused') {
+        return;
+      }
+
+      const rawMsg = error instanceof Error ? error.message : String(error || '');
+      if (rawMsg === 'UPLOAD_CANCELLED') {
+        this.cancelJob(jobId);
         return;
       }
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         this.updateJob(jobId, {
           status: 'waiting_network',
-          statusText: 'Offline — will resume automatically when online',
+          statusText: 'Connection dropped — waiting for internet to resume...',
         });
         return;
       }
 
-      attempt += 1;
-      this.updateJob(
+      // Final failure state — stop automatic retry loop; retry at most once when user taps Retry
+      const formattedError = formatVideoUploadError(error, {
+        fileSize: afterAttemptJob.fileSize,
+        maxAllowedSeconds: afterAttemptJob.kind === 'spark' ? 30 : 90,
+        isProUser: afterAttemptJob.isProUser,
+        storagePath: `wavelink/${afterAttemptJob.authorId}/${afterAttemptJob.postId}`,
+      });
+      const { friendly, technical } = extractTechnicalReason(formattedError);
+
+      const hasUploadedLink = isValidStorableMediaRef(afterAttemptJob.uploadedVideoUrl);
+
+      console.error('[WaveLink Upload Queue Failed]', {
         jobId,
-        {
-          attempts: attempt,
-          error: undefined,
-          technicalReason: undefined,
-          debugDetails: undefined,
-        },
-        false
-      );
+        postId: afterAttemptJob.postId,
+        kind: afterAttemptJob.kind,
+        mediaType: afterAttemptJob.mediaType,
+        fileSize: afterAttemptJob.fileSize,
+        friendlyError: friendly,
+        technicalReason: technical || rawMsg,
+        error,
+      });
 
-      try {
-        await this.executeSingleAttempt(jobId, attempt);
-        return;
-      } catch (error: any) {
-        this.activeHandles.delete(jobId);
-        const afterAttemptJob = this.jobs.find((j) => j.id === jobId);
-        if (!afterAttemptJob || afterAttemptJob.status === 'cancelled' || afterAttemptJob.status === 'paused') {
-          return;
-        }
+      this.updateJob(jobId, {
+        status: 'failed',
+        error: friendly,
+        technicalReason: technical || (rawMsg !== friendly ? rawMsg : undefined),
+        debugDetails: error?.debugDetails,
+        statusText: hasUploadedLink
+          ? 'Failed to post — Tap Retry to save (media already uploaded)'
+          : 'Failed to post — Tap Retry',
+      });
 
-        const rawMsg = error instanceof Error ? error.message : String(error || '');
-        if (rawMsg === 'UPLOAD_CANCELLED') {
-          this.cancelJob(jobId);
-          return;
-        }
-
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          this.updateJob(jobId, {
-            status: 'waiting_network',
-            statusText: 'Connection dropped — waiting for internet to resume...',
-          });
-          return;
-        }
-
-        const isNonRetryableRuleOrModerationError =
-          rawMsg.includes('permission-denied') ||
-          rawMsg.includes('Database rules blocked') ||
-          rawMsg.includes('[Reason:') ||
-          rawMsg.includes('not allowed on WaveLink') ||
-          rawMsg.includes('too big') ||
-          rawMsg.includes('up to 90 seconds') ||
-          rawMsg.includes('up to 30 seconds');
-
-        if (!isNonRetryableRuleOrModerationError && attempt < MAX_AUTO_RETRY_ATTEMPTS) {
-          const backoffMs = Math.min(24000, 1500 * Math.pow(2, attempt - 1));
-          const waitSec = Math.round(backoffMs / 1000);
-          this.updateJob(
-            jobId,
-            {
-              status: 'uploading',
-              statusText: `Connection hiccup — retrying (${attempt}/${MAX_AUTO_RETRY_ATTEMPTS}) in ${waitSec}s...`,
-            },
-            false
-          );
-          await new Promise((r) => setTimeout(r, backoffMs));
-          continue;
-        }
-
-        // Final failure state — keep job in IndexedDB and visible on screen until user taps Retry or Cancel
-        const formattedError = formatVideoUploadError(error, {
-          fileSize: afterAttemptJob.fileSize,
-          maxAllowedSeconds: afterAttemptJob.kind === 'spark' ? 30 : 90,
-          isProUser: afterAttemptJob.isProUser,
-          storagePath: `wavelink/${afterAttemptJob.authorId}/${afterAttemptJob.postId}`,
-        });
-        const { friendly, technical } = extractTechnicalReason(formattedError);
-
-        const hasUploadedLink = isValidStorableMediaRef(afterAttemptJob.uploadedVideoUrl);
-
-        console.error('[WaveLink Upload Queue Failed]', {
-          jobId,
-          postId: afterAttemptJob.postId,
-          kind: afterAttemptJob.kind,
-          mediaType: afterAttemptJob.mediaType,
-          fileSize: afterAttemptJob.fileSize,
-          friendlyError: friendly,
-          technicalReason: technical || rawMsg,
-          error
-        });
-
-        this.updateJob(jobId, {
-          status: 'failed',
-          error: friendly,
-          technicalReason: technical || (rawMsg !== friendly ? rawMsg : undefined),
-          debugDetails: error?.debugDetails,
-          statusText: hasUploadedLink
-            ? 'Failed to post — Tap to retry (media already uploaded)'
-            : 'Failed to post — Tap to retry',
-        });
-
-        if (afterAttemptJob.input.onError) {
-          try {
-            afterAttemptJob.input.onError(formattedError, jobId);
-          } catch {}
-        }
-        return;
+      if (afterAttemptJob.input.onError) {
+        try {
+          afterAttemptJob.input.onError(formattedError, jobId);
+        } catch {}
       }
+      return;
     }
   }
 
@@ -1789,6 +1761,7 @@ class VideoUploadQueueManager {
         mediaSafety: MediaSafetyLevel;
         message?: string;
         thumbDataUrl?: string;
+        isNudityConfirmed?: boolean;
       }> => {
         try {
           let thumbData =
@@ -1807,8 +1780,10 @@ class VideoUploadQueueManager {
             mediaSafety: check.mediaSafety,
             message: check.reason,
             thumbDataUrl: thumbData,
+            isNudityConfirmed: check.isNudityConfirmed,
           };
         } catch {
+          // If moderation check fails or times out, fail open and let the post go through
           return { allowed: true, mediaSafety: 'safe' };
         }
       })();
@@ -1856,6 +1831,27 @@ class VideoUploadQueueManager {
       });
 
       if (firebaseVideoUpload && firebaseVideoUpload.downloadUrl.startsWith('https://')) {
+        const safeStorableVideoUrl = toStorableMediaPath(firebaseVideoUpload.downloadUrl, 'mediaUrl');
+        finalVideoUrl = safeStorableVideoUrl;
+        finalStoragePath = firebaseVideoUpload.storagePath || '';
+        finalDuration = Math.max(
+          1,
+          Math.min(maxAllowedSeconds, Math.round(prepared.durationSeconds * 10) / 10)
+        );
+        finalWidth = prepared.width || 720;
+        finalHeight = prepared.height || 1280;
+
+        // Cache the uploaded video URL immediately so it is never re-uploaded if post saving fails or is retried!
+        this.updateJob(jobId, {
+          uploadedVideoUrl: finalVideoUrl,
+          uploadedStoragePath: finalStoragePath,
+          durationSeconds: finalDuration,
+          videoWidth: finalWidth,
+          videoHeight: finalHeight,
+          progress: 96,
+          statusText: 'Video uploaded (100%) — finalizing post...',
+        });
+
         const thumbSafetyResult = await thumbSafetyPromise;
         let uploadedThumbHttps = '';
         if (thumbSafetyResult.thumbDataUrl && thumbSafetyResult.thumbDataUrl.startsWith('data:image/')) {
@@ -1886,10 +1882,11 @@ class VideoUploadQueueManager {
           width: prepared.width,
           height: prepared.height,
         };
-        if (!thumbSafetyResult.allowed) {
+
+        // Only block if moderation clearly returned a confirmed positive result for nudity
+        if (!thumbSafetyResult.allowed && thumbSafetyResult.isNudityConfirmed) {
           throw new Error(
-            thumbSafetyResult.message ||
-              'This video thumbnail includes imagery that is not allowed on WaveLink.'
+            thumbSafetyResult.message || 'This image cannot be uploaded because it contains nudity.'
           );
         }
         finalMediaSafety = thumbSafetyResult.mediaSafety === 'borderline' ? 'borderline' : 'safe';
@@ -1943,13 +1940,34 @@ class VideoUploadQueueManager {
         const [cloudinaryResult, thumbSafety] = await Promise.all([handle.promise, thumbSafetyPromise]);
         this.activeHandles.delete(jobId);
 
-        if (!thumbSafety.allowed) {
+        uploadResult = cloudinaryResult;
+        const safeStorableVideoUrl = toStorableMediaPath(uploadResult.videoUrl, 'mediaUrl');
+        finalVideoUrl = safeStorableVideoUrl;
+        finalStoragePath = uploadResult.storagePath || '';
+        finalDuration = Math.max(
+          1,
+          Math.min(maxAllowedSeconds, Math.round(uploadResult.durationSeconds * 10) / 10)
+        );
+        finalWidth = uploadResult.width || prepared.width || 720;
+        finalHeight = uploadResult.height || prepared.height || 1280;
+
+        // Cache the uploaded video URL immediately so it is never re-uploaded if post saving fails or is retried!
+        this.updateJob(jobId, {
+          uploadedVideoUrl: finalVideoUrl,
+          uploadedStoragePath: finalStoragePath,
+          durationSeconds: finalDuration,
+          videoWidth: finalWidth,
+          videoHeight: finalHeight,
+          progress: 96,
+          statusText: 'Video uploaded (100%) — finalizing post...',
+        });
+
+        // Only block if moderation clearly returned a confirmed positive result for nudity
+        if (!thumbSafety.allowed && thumbSafety.isNudityConfirmed) {
           throw new Error(
-            thumbSafety.message ||
-              'This video thumbnail includes imagery that is not allowed on WaveLink.'
+            thumbSafety.message || 'This image cannot be uploaded because it contains nudity.'
           );
         }
-        uploadResult = cloudinaryResult;
         finalMediaSafety = thumbSafety.mediaSafety === 'borderline' ? 'borderline' : 'safe';
       }
 
@@ -2013,37 +2031,43 @@ class VideoUploadQueueManager {
 
     // If Spark video, save to sparks collection
     if (kind === 'spark') {
-      const nowMs = Date.now();
-      const savedSpark = await saveSparkDocument({
-        id: postId,
-        authorId: activeUid,
-        authorEmail: input.authorEmail || auth.currentUser?.email || '',
-        authorName: input.authorName || auth.currentUser?.displayName || 'Creator',
-        authorUsername: input.authorUsername || '@waver',
-        authorPhoto: safeAuthorPhotoUrl,
-        authorPhotoURL: safeAuthorPhotoUrl,
-        kind: 'spark',
-        type: 'video',
-        mediaType: 'video',
-        text: cleanedCaption.slice(0, 600),
-        caption: cleanedCaption.slice(0, 600),
-        legendaryTag: '✨ Spark',
-        mediaUrl: finalVideoUrl,
-        thumbUrl: finalThumbUrl,
-        thumbnailUrl: finalThumbUrl || undefined,
-        duration: Math.min(30, finalDuration),
-        videoDurationSeconds: Math.min(30, finalDuration),
-        audience: input.audience || 'public',
-        commentsOn: input.allowComments !== undefined ? input.allowComments : true,
-        songTitle: input.songTitle,
-        songArtist: input.songArtist,
-        songAlbumArt: sanitizeOptionalHttpUrl(input.songAlbumArt),
-        songPreviewUrl: sanitizeOptionalHttpUrl(input.songPreviewUrl),
-        createdAt: new Date(nowMs).toISOString(),
-        expiresAt: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
-      });
-      this.completeJobSuccess(jobId, postId, undefined, savedSpark);
-      return;
+      try {
+        const nowMs = Date.now();
+        const savedSpark = await saveSparkDocument({
+          id: postId,
+          authorId: activeUid,
+          authorEmail: input.authorEmail || auth.currentUser?.email || '',
+          authorName: input.authorName || auth.currentUser?.displayName || 'Creator',
+          authorUsername: input.authorUsername || '@waver',
+          authorPhoto: safeAuthorPhotoUrl,
+          authorPhotoURL: safeAuthorPhotoUrl,
+          kind: 'spark',
+          type: 'video',
+          mediaType: 'video',
+          text: cleanedCaption.slice(0, 600),
+          caption: cleanedCaption.slice(0, 600),
+          legendaryTag: '✨ Spark',
+          mediaUrl: finalVideoUrl,
+          thumbUrl: finalThumbUrl,
+          thumbnailUrl: finalThumbUrl || undefined,
+          duration: Math.min(30, finalDuration),
+          videoDurationSeconds: Math.min(30, finalDuration),
+          audience: input.audience || 'public',
+          commentsOn: input.allowComments !== undefined ? input.allowComments : true,
+          songTitle: input.songTitle,
+          songArtist: input.songArtist,
+          songAlbumArt: sanitizeOptionalHttpUrl(input.songAlbumArt),
+          songPreviewUrl: sanitizeOptionalHttpUrl(input.songPreviewUrl),
+          createdAt: new Date(nowMs).toISOString(),
+          expiresAt: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
+        });
+        this.completeJobSuccess(jobId, postId, undefined, savedSpark);
+        return;
+      } catch (sparkErr: any) {
+        console.error('[WaveLink Video Spark Firestore Error]', sparkErr);
+        const errMsg = sparkErr?.message || String(sparkErr || 'Database error');
+        throw new Error(`Upload finished but saving the post failed: ${errMsg}`);
+      }
     }
 
     // Step 3: Save Post/Reel to Firestore with immediate fast fallback tags, then run AI tagging asynchronously in background
@@ -2146,12 +2170,13 @@ class VideoUploadQueueManager {
     let savedPost: Post;
     try {
       savedPost = await savePostDocument(postPayload);
-    } catch (firestoreErr) {
+    } catch (firestoreErr: any) {
       console.error('[WaveLink Video Post Firestore Error]', firestoreErr);
       try {
         handleFirestoreError(firestoreErr, OperationType.CREATE, `posts/${postId}`);
       } catch {}
-      throw firestoreErr;
+      const errMsg = firestoreErr?.message || String(firestoreErr || 'Database error');
+      throw new Error(`Upload finished but saving the post failed: ${errMsg}`);
     }
 
     // Complete the job immediately so the user sees "Posted — View" without waiting on AI tagging

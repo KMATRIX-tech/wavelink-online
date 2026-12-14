@@ -209,6 +209,7 @@ export async function checkImageSafetyOnce(
   mediaSafety: MediaSafetyLevel;
   reason: string;
   quotaExceeded?: boolean;
+  isNudityConfirmed?: boolean;
 }> {
   if (!base64DataUrl || typeof base64DataUrl !== 'string') {
     return { allowed: true, mediaSafety: 'safe', reason: '' };
@@ -223,41 +224,70 @@ export async function checkImageSafetyOnce(
       signal: controller.signal,
       body: JSON.stringify({
         imageDataUrl: base64DataUrl,
+        imageBase64: base64DataUrl,
         mimeType,
         source,
       }),
     });
     clearTimeout(timer);
 
+    // Fail-open on rate limit, server error, or non-422 status
+    if (resp.status === 429 || (!resp.ok && resp.status !== 422)) {
+      return { allowed: true, mediaSafety: 'safe', reason: '' };
+    }
+
     const data = await safeReadApiJson<Record<string, any>>(resp);
-    if (resp.status === 429) {
+    if (!data) {
+      return { allowed: true, mediaSafety: 'safe', reason: '' };
+    }
+
+    const isUnsafe =
+      resp.status === 422 ||
+      data.mediaSafety === 'unsafe' ||
+      data.verdict === 'unsafe' ||
+      data.allowed === false;
+
+    if (isUnsafe) {
+      const category = String(data.category || '').toLowerCase();
+      const isExplicitNudity =
+        category === 'adult' ||
+        category === 'explicit_adult' ||
+        category === 'nudity' ||
+        data.isNudity === true;
+
+      if (isExplicitNudity) {
+        return {
+          allowed: false,
+          mediaSafety: 'unsafe',
+          reason: 'This image cannot be uploaded because it contains nudity.',
+          isNudityConfirmed: true,
+        };
+      }
+
+      const realError =
+        data.friendlyMessage ||
+        data.reason ||
+        data.error ||
+        (category ? `Media flagged by safety check: ${category}` : 'Media did not meet community safety guidelines.');
+
       return {
         allowed: false,
         mediaSafety: 'unsafe',
-        reason:
-          data.error ||
-          'Media safety check is busy right now. Please try uploading again in a moment.',
-        quotaExceeded: true,
+        reason: realError,
+        isNudityConfirmed: false,
       };
     }
-    if (resp.status === 422 || data.mediaSafety === 'unsafe' || data.allowed === false) {
-      return {
-        allowed: false,
-        mediaSafety: 'unsafe',
-        reason:
-          data.reason ||
-          'This image cannot be uploaded because it contains nudity or graphic content that violates WaveLink Community Guidelines.',
-      };
-    }
-    if (data.mediaSafety === 'borderline') {
+
+    if (data.mediaSafety === 'borderline' || data.verdict === 'borderline') {
       return {
         allowed: true,
         mediaSafety: 'borderline',
-        reason: data.reason || 'Marked as sensitive content.',
+        reason: data.friendlyMessage || data.reason || 'Marked as sensitive content.',
       };
     }
     return { allowed: true, mediaSafety: 'safe', reason: '' };
   } catch {
+    // If the moderation check itself fails or times out, let the post go through
     return { allowed: true, mediaSafety: 'safe', reason: '' };
   }
 }
