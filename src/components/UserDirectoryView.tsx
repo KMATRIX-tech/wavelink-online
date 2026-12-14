@@ -147,13 +147,13 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
     else setIsLoading(true);
     setDirectoryError(null);
     try {
-      const q = query(collection(db, 'users'), limit(100));
+      const q = query(collection(db, 'users'), limit(500));
       const snapshot = await getDocs(q);
       const list: UserProfile[] = [];
       snapshot.forEach((d) => list.push(normalizeUserProfileData(d.id, d.data()) as UserProfile));
       list.sort((a, b) => {
-        const msA = Date.parse(a.createdAt || a.updatedAt || '') || 0;
-        const msB = Date.parse(b.createdAt || b.updatedAt || '') || 0;
+        const msA = a.createdAt || a.updatedAt ? Date.parse(a.createdAt || a.updatedAt || '') || 0 : 0;
+        const msB = b.createdAt || b.updatedAt ? Date.parse(b.createdAt || b.updatedAt || '') || 0 : 0;
         return msB - msA;
       });
       batchCacheUserProfiles(list);
@@ -191,17 +191,20 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
       return false;
     }
     if (!normalizedSearch) return true;
-    const displayNameLower = (u.displayNameLower || u.displayName || '').toLowerCase();
-    const usernameLower = (u.usernameLower || u.username || '').replace(/^@+/, '').toLowerCase();
-    const emailLower = (u.emailLower || u.email || '').toLowerCase();
-    const bioLower = (u.bio || '').toLowerCase();
+    const displayName = (u.displayName || 'User').toLowerCase();
+    const rawUsername = (u.username || '').toLowerCase();
+    const cleanUsername = rawUsername.replace(/^@+/, '');
+    const email = (u.email || '').toLowerCase();
+    const bio = (u.bio || '').toLowerCase();
+
     const matchesSearch =
-      displayNameLower.includes(normalizedSearch) ||
-      (normalizedHandleSearch.length > 0 && usernameLower.includes(normalizedHandleSearch)) ||
-      (u.username || '').toLowerCase().includes(normalizedSearch) ||
-      emailLower.startsWith(normalizedSearch) ||
-      emailLower.includes(normalizedSearch) ||
-      bioLower.includes(normalizedSearch);
+      displayName.includes(normalizedSearch) ||
+      (normalizedHandleSearch.length > 0 && displayName.includes(normalizedHandleSearch)) ||
+      rawUsername.includes(normalizedSearch) ||
+      (normalizedHandleSearch.length > 0 && cleanUsername.includes(normalizedHandleSearch)) ||
+      email.includes(normalizedSearch) ||
+      email.includes(normalizedHandleSearch) ||
+      bio.includes(normalizedSearch);
     return matchesSearch;
   });
 
@@ -289,8 +292,8 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
                     <Avatar
                       uid={user.id}
                       src={resolveUserAvatarUrl(user.id, user.photoURL, user)}
-                      alt={user.displayName}
-                      fallbackName={user.displayName}
+                      alt={user.displayName || 'User'}
+                      fallbackName={user.displayName || 'User'}
                       size={48}
                       showStatus={!user.isBanned}
                       targetProfile={user}
@@ -323,7 +326,7 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
                     >
                       <CrystalBadge
                         email={user.email}
-                        name={user.displayName}
+                        name={user.displayName || 'User'}
                         isPro={user.isPro}
                         hasBlueStar={user.hasBlueStar || user.isPro}
                         isSubAdmin={user.isSubAdmin || user.role === 'sub_admin'}
@@ -332,10 +335,10 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
                     </button>
                     <div className="flex items-center gap-1.5 text-xs text-[#57534E] mt-0.5">
                       <span className="font-mono text-[#2563EB] font-bold">
-                        {user.username || `@${user.email.split('@')[0]}`}
+                        {user.username || (user.email ? `@${user.email.split('@')[0]}` : '@user')}
                       </span>
                       <span>·</span>
-                      <span className="truncate">{user.email}</span>
+                      <span className="truncate">{user.email || 'No email'}</span>
                     </div>
                   </div>
 
@@ -346,7 +349,7 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
 
                 <div className="pt-3 border-t border-[#EFECE6] flex items-center justify-between text-xs gap-2">
                   <span className="text-[11px] font-medium text-[#57534E]">
-                    Joined {new Date(user.createdAt).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}
+                    Joined {user.createdAt ? new Date(user.createdAt).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : 'Member'}
                   </span>
 
                   {!isMe && (

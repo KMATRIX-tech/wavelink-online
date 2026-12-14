@@ -1001,10 +1001,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         const resolvedDisplayName =
+          (data.displayName && String(data.displayName).trim()) ||
           effectiveCandidateDisplayName ||
-          data.displayName ||
-          user.displayName ||
-          (isOwnerEmail ? 'Keylan' : emailPrefix || 'Waver');
+          (user.displayName && String(user.displayName).trim()) ||
+          (isOwnerEmail ? 'Keylan' : emailPrefix || 'User');
         const resolvedEmail = (data.email || cleanUserEmail || '').trim().toLowerCase();
         const fallbackCreatedAt =
           typeof data.createdAt === 'string' && data.createdAt.trim()
@@ -1015,28 +1015,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             ? data.updatedAt
             : nowIso;
 
-        // One-time repair per sign-in if the user's document is missing search/index or createdAt fields
+        // One-time repair that runs when any user signs in: if their own document is missing usernameLower or displayNameLower, fill them in
         const oneTimeRepairPatch: Record<string, any> = {};
-        if (!repairedSearchFieldsUids.has(user.uid)) {
-          repairedSearchFieldsUids.add(user.uid);
-          if (!data.usernameLower && resolvedUsernameLower) {
-            oneTimeRepairPatch.usernameLower = resolvedUsernameLower;
+        if (!data.usernameLower) {
+          const derivedUsernameLower =
+            resolvedUsernameLower ||
+            (data.username ? normalizeUsernameHandle(data.username) : '') ||
+            buildExplicitPlaceholderUsername(user.uid).usernameLower;
+          if (derivedUsernameLower) {
+            oneTimeRepairPatch.usernameLower = derivedUsernameLower;
           }
-          if (!data.displayName && resolvedDisplayName) {
-            oneTimeRepairPatch.displayName = resolvedDisplayName;
-          }
-          if (!data.displayNameLower && resolvedDisplayName) {
-            oneTimeRepairPatch.displayNameLower = resolvedDisplayName.trim().toLowerCase();
-          }
-          if (!data.email && resolvedEmail) {
-            oneTimeRepairPatch.email = resolvedEmail;
-          }
-          if (!data.emailLower && resolvedEmail) {
-            oneTimeRepairPatch.emailLower = resolvedEmail;
-          }
-          if (!data.createdAt) {
-            oneTimeRepairPatch.createdAt = fallbackCreatedAt;
-          }
+        }
+        if (!data.displayNameLower) {
+          oneTimeRepairPatch.displayNameLower = resolvedDisplayName.trim().toLowerCase();
+        }
+        if (!data.displayName) {
+          oneTimeRepairPatch.displayName = resolvedDisplayName;
+        }
+        if (!data.email && resolvedEmail) {
+          oneTimeRepairPatch.email = resolvedEmail;
+        }
+        if (!data.emailLower && resolvedEmail) {
+          oneTimeRepairPatch.emailLower = resolvedEmail;
+        }
+        if (!data.createdAt) {
+          oneTimeRepairPatch.createdAt = fallbackCreatedAt;
         }
 
         const mergedProfile: UserProfile = {

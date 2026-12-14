@@ -437,9 +437,15 @@ export function normalizeUserProfileData(userId: string, rawData: Record<string,
   if (rawPhotoWasPlaceholder && isRealUserPhotoUrl(resolvedPhoto)) {
     recordDiscoveredUserAvatar(userId, resolvedPhoto, true);
   }
+  const cleanDisplayName =
+    typeof rawData?.displayName === 'string' && rawData.displayName.trim()
+      ? rawData.displayName.trim()
+      : 'User';
+
   return {
     ...(rawData as UserProfile),
     id: userId,
+    displayName: cleanDisplayName,
     photoURL: resolvedPhoto
   };
 }

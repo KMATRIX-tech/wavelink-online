@@ -1792,10 +1792,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     };
   }, [currentUser?.uid, followingIdsKey, contactIdsKey]);
 
-  // 1b. Debounced (400ms) New Chat user search ONLY after typing at least 2 characters (limit 10, no listing of everyone)
+  // 1b. Debounced New Chat user search: loads users and matches in the app, case-insensitive, by display name, @username, and email using contains
   useEffect(() => {
     const rawQuery = (isNewChatSheetOpen ? newChatSearchQuery : searchQuery).trim();
-    if (rawQuery.length < 2) {
+    if (!rawQuery) {
       setNewChatSearchResults([]);
       setIsSearchingNewChat(false);
       return;
@@ -1806,157 +1806,74 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
     const timer = setTimeout(async () => {
       try {
-        const cleanQ = rawQuery.replace(/^@+/, '').trim();
-        const rawLower = rawQuery.toLowerCase();
-        const lowerQ = cleanQ.toLowerCase();
-        const capQ = cleanQ.charAt(0).toUpperCase() + cleanQ.slice(1);
-        const resultsMap = new Map<string, UserProfile>();
+        const term = rawQuery.toLowerCase();
+        const handleTerm = term.replace(/^@+/, '');
 
         const matchesUserQuery = (prof: UserProfile): boolean => {
-          const dName = (prof.displayNameLower || prof.displayName || '').toLowerCase();
-          const uHandle = (prof.usernameLower || prof.username || '').replace(/^@+/, '').toLowerCase();
-          const uRaw = (prof.username || '').toLowerCase();
-          const uEmail = (prof.emailLower || prof.email || '').toLowerCase();
+          const dName = (prof.displayName && prof.displayName.trim() ? prof.displayName : 'User').toLowerCase();
+          const rawHandle = (prof.username || '').toLowerCase();
+          const cleanHandle = rawHandle.replace(/^@+/, '');
+          const emailVal = (prof.email || '').toLowerCase();
           return (
-            (lowerQ.length > 0 && dName.includes(lowerQ)) ||
-            (lowerQ.length > 0 && uHandle.includes(lowerQ)) ||
-            uRaw.includes(rawLower) ||
-            (lowerQ.length > 0 && uEmail.startsWith(lowerQ)) ||
-            uEmail.includes(rawLower)
+            dName.includes(term) ||
+            (handleTerm.length > 0 && dName.includes(handleTerm)) ||
+            rawHandle.includes(term) ||
+            (handleTerm.length > 0 && cleanHandle.includes(handleTerm)) ||
+            emailVal.includes(term) ||
+            (handleTerm.length > 0 && emailVal.includes(handleTerm))
           );
         };
 
-        // First match any already-cached profiles in memory (0 reads)
-        chatProfileMemoryCache.forEach((prof) => {
-          if (prof.id === currentUser?.uid || prof.id === SUPPORT_BOT_ID) return;
+        // Load users without where or orderBy filters on fields that some docs lack
+        let userPool: UserProfile[] = [];
+        if (
+          newChatFallbackScanCache &&
+          Date.now() - newChatFallbackScanCache.fetchedAt < 2 * 60 * 1000 &&
+          newChatFallbackScanCache.items.length > 0
+        ) {
+          userPool = newChatFallbackScanCache.items;
+        } else {
+          const snap = await getDocs(query(collection(db, 'users'), limit(500))).catch(() => null);
+          if (isCancelled) return;
+          if (snap) {
+            const fetched: UserProfile[] = [];
+            snap.forEach((d) => {
+              if (d.id === currentUser?.uid || d.id === SUPPORT_BOT_ID) return;
+              const prof = normalizeUserProfileData(d.id, d.data() as Record<string, any>);
+              chatProfileMemoryCache.set(d.id, prof);
+              fetched.push(prof);
+            });
+            newChatFallbackScanCache = { items: fetched, fetchedAt: Date.now() };
+            userPool = fetched;
+          }
+        }
+
+        const candidateMap = new Map<string, UserProfile>();
+        userPool.forEach((p) => candidateMap.set(p.id, p));
+        chatProfileMemoryCache.forEach((p) => {
+          if (p.id !== currentUser?.uid && p.id !== SUPPORT_BOT_ID) {
+            candidateMap.set(p.id, p);
+          }
+        });
+
+        const matchedUsers: UserProfile[] = [];
+        candidateMap.forEach((prof) => {
           if (matchesUserQuery(prof)) {
-            resultsMap.set(prof.id, prof);
+            matchedUsers.push(prof);
           }
         });
 
-        // Query Firestore by lowercase + legacy name, @handle, and email prefixes (limit 10 each, no orderBy)
-        const queries = [
-          query(
-            collection(db, 'users'),
-            where('displayNameLower', '>=', lowerQ),
-            where('displayNameLower', '<=', lowerQ + '\uf8ff'),
-            limit(10)
-          ),
-          query(
-            collection(db, 'users'),
-            where('usernameLower', '>=', lowerQ),
-            where('usernameLower', '<=', lowerQ + '\uf8ff'),
-            limit(10)
-          ),
-          query(
-            collection(db, 'users'),
-            where('emailLower', '>=', lowerQ),
-            where('emailLower', '<=', lowerQ + '\uf8ff'),
-            limit(10)
-          ),
-          query(
-            collection(db, 'users'),
-            where('email', '>=', lowerQ),
-            where('email', '<=', lowerQ + '\uf8ff'),
-            limit(10)
-          ),
-          query(
-            collection(db, 'users'),
-            where('displayName', '>=', cleanQ),
-            where('displayName', '<=', cleanQ + '\uf8ff'),
-            limit(10)
-          ),
-          query(
-            collection(db, 'users'),
-            where('username', '>=', lowerQ),
-            where('username', '<=', lowerQ + '\uf8ff'),
-            limit(10)
-          ),
-          query(
-            collection(db, 'users'),
-            where('username', '>=', '@' + lowerQ),
-            where('username', '<=', '@' + lowerQ + '\uf8ff'),
-            limit(10)
-          )
-        ];
-        if (capQ !== cleanQ) {
-          queries.push(
-            query(
-              collection(db, 'users'),
-              where('displayName', '>=', capQ),
-              where('displayName', '<=', capQ + '\uf8ff'),
-              limit(10)
-            ),
-            query(
-              collection(db, 'users'),
-              where('username', '>=', capQ),
-              where('username', '<=', capQ + '\uf8ff'),
-              limit(10)
-            ),
-            query(
-              collection(db, 'users'),
-              where('username', '>=', '@' + capQ),
-              where('username', '<=', '@' + capQ + '\uf8ff'),
-              limit(10)
-            )
-          );
-        }
-
-        const snaps = await Promise.all(queries.map((q) => getDocs(q).catch(() => null)));
-        if (isCancelled) return;
-
-        const newlyFetched: UserProfile[] = [];
-        snaps.forEach((snap) => {
-          if (!snap) return;
-          snap.forEach((d) => {
-            if (d.id === currentUser?.uid || d.id === SUPPORT_BOT_ID) return;
-            const prof = normalizeUserProfileData(d.id, d.data() as Record<string, any>);
-            chatProfileMemoryCache.set(d.id, prof);
-            newlyFetched.push(prof);
-            resultsMap.set(d.id, prof);
-          });
-        });
-
-        // Bounded fallback scan so users missing lowercase index fields or using mixed case/substrings are still found
-        if (resultsMap.size < 10) {
-          let fallbackItems: UserProfile[] = [];
-          if (
-            newChatFallbackScanCache &&
-            Date.now() - newChatFallbackScanCache.fetchedAt < 2 * 60 * 1000
-          ) {
-            fallbackItems = newChatFallbackScanCache.items;
-          } else {
-            const fallbackSnap = await getDocs(query(collection(db, 'users'), limit(200))).catch(() => null);
-            if (isCancelled) return;
-            if (fallbackSnap) {
-              fallbackSnap.forEach((d) => {
-                if (d.id === currentUser?.uid || d.id === SUPPORT_BOT_ID) return;
-                const prof = normalizeUserProfileData(d.id, d.data() as Record<string, any>);
-                chatProfileMemoryCache.set(d.id, prof);
-                fallbackItems.push(prof);
-              });
-              newChatFallbackScanCache = { items: fallbackItems, fetchedAt: Date.now() };
-            }
-          }
-          fallbackItems.forEach((prof) => {
-            if (matchesUserQuery(prof) && !resultsMap.has(prof.id)) {
-              resultsMap.set(prof.id, prof);
-              newlyFetched.push(prof);
-            }
-          });
-        }
-
-        if (newlyFetched.length > 0) {
-          batchCacheUserProfiles(newlyFetched);
+        if (matchedUsers.length > 0) {
+          batchCacheUserProfiles(matchedUsers);
           setMembers((prev) => {
             const existingIds = new Set(prev.map((m) => m.id));
-            const additions = newlyFetched.filter((p) => !existingIds.has(p.id));
+            const additions = matchedUsers.filter((p) => !existingIds.has(p.id));
             return additions.length > 0 ? [...prev, ...additions] : prev;
           });
         }
 
         if (!isCancelled) {
-          setNewChatSearchResults(Array.from(resultsMap.values()).slice(0, 10));
+          setNewChatSearchResults(matchedUsers.slice(0, 30));
           setIsSearchingNewChat(false);
         }
       } catch {
@@ -1964,7 +1881,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           setIsSearchingNewChat(false);
         }
       }
-    }, 400);
+    }, 250);
 
     return () => {
       isCancelled = true;
@@ -5644,15 +5561,17 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const matchesMemberSearch = (m: UserProfile): boolean => {
     if (!isSearchingUsers) return true;
     const handleSearch = cleanSearch.replace(/^@+/, '');
-    const dName = (m.displayNameLower || m.displayName || '').toLowerCase();
-    const uHandle = (m.usernameLower || m.username || '').replace(/^@+/, '').toLowerCase();
-    const uEmail = (m.emailLower || m.email || '').toLowerCase();
+    const dName = (m.displayName && m.displayName.trim() ? m.displayName : 'User').toLowerCase();
+    const rawHandle = (m.username || '').toLowerCase();
+    const cleanHandle = rawHandle.replace(/^@+/, '');
+    const emailVal = (m.email || '').toLowerCase();
     return (
       dName.includes(cleanSearch) ||
-      (handleSearch.length > 0 && uHandle.includes(handleSearch)) ||
-      (m.username || '').toLowerCase().includes(cleanSearch) ||
-      uEmail.startsWith(cleanSearch) ||
-      uEmail.includes(cleanSearch) ||
+      (handleSearch.length > 0 && dName.includes(handleSearch)) ||
+      rawHandle.includes(cleanSearch) ||
+      (handleSearch.length > 0 && cleanHandle.includes(handleSearch)) ||
+      emailVal.includes(cleanSearch) ||
+      (handleSearch.length > 0 && emailVal.includes(handleSearch)) ||
       (m.bio || '').toLowerCase().includes(cleanSearch)
     );
   };
@@ -7586,7 +7505,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       type="text"
                       value={newChatSearchQuery}
                       onChange={(e) => setNewChatSearchQuery(e.target.value)}
-                      placeholder="Type at least 2 letters to search @username or name..."
+                      placeholder="Search by name, @username, or email..."
                       className="w-full min-h-[44px] pl-10 pr-9 py-2 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent-primary)] focus:outline-none"
                     />
                     {newChatSearchQuery && (
@@ -7649,7 +7568,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
                 {/* Contacts & Search Results List */}
                 <div className="flex-1 overflow-y-auto p-3.5 space-y-2">
-                  {newChatSearchQuery.trim().length >= 2 ? (
+                  {newChatSearchQuery.trim().length > 0 ? (
                     <>
                       <p className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-secondary)] px-1">
                         {isSearchingNewChat
@@ -7676,8 +7595,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                     person.photoURL ||
                                     `https://api.dicebear.com/7.x/shapes/svg?seed=${person.id}`
                                   }
-                                  alt={person.displayName}
-                                  fallbackName={person.displayName}
+                                  alt={person.displayName || 'User'}
+                                  fallbackName={person.displayName || 'User'}
                                   size={44}
                                   showStatus={true}
                                   targetProfile={person}
@@ -7686,7 +7605,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                               </div>
                               <div className="min-w-0">
                                 <p className="text-sm font-extrabold text-[var(--text-primary)] truncate">
-                                  {person.displayName}
+                                  {person.displayName || 'User'}
                                 </p>
                                 <p className="text-xs text-[var(--text-secondary)] truncate">
                                   {person.username || '@waver'}
