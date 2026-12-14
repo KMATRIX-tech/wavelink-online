@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
   auth,
@@ -27,13 +27,23 @@ import {
   collection,
   query,
   limit,
+  startAfter,
   getDocs,
   getDoc,
   doc,
   updateDoc,
   setDoc,
-  deleteDoc
+  deleteDoc,
+  writeBatch,
+  type Query,
+  type QuerySnapshot,
+  type DocumentData,
+  type QueryDocumentSnapshot
 } from 'firebase/firestore';
+import {
+  normalizeUsernameHandle,
+  buildExplicitPlaceholderUsername
+} from '../utils/usernameTransaction';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import { QuotaExceededBanner } from './QuotaExceededBanner';
 import {
@@ -100,6 +110,7 @@ import {
   Smartphone,
   Save,
   CheckCircle2,
+  AlertCircle,
   Eye,
   EyeOff,
   Server,
@@ -126,7 +137,9 @@ import {
   Trash2,
   Trophy,
   RefreshCw,
-  Activity
+  Activity,
+  Search,
+  Wrench
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -276,6 +289,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
   };
 
   const [users, setUsers] = useState<UserProfile[]>([]);
+  const [memberSearchQuery, setMemberSearchQuery] = useState('');
+  const [isRepairingUsers, setIsRepairingUsers] = useState(false);
+  const [repairUsersStatus, setRepairUsersStatus] = useState<{ message: string; isError?: boolean } | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
@@ -879,6 +895,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
   } | null>(null);
   const [isMerging, setIsMerging] = useState(false);
   const [mergeSuccessMsg, setMergeSuccessMsg] = useState<string | null>(null);
+  const [mergeErrorMsg, setMergeErrorMsg] = useState<string | null>(null);
   const [duplicateSearchTerm, setDuplicateSearchTerm] = useState('');
 
   // Group user profiles sharing the same email (excluding system bots)
@@ -1001,15 +1018,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       );
       setMergeModalGroup(null);
     } catch (err: any) {
-      alert(`Merge error: ${err?.message || 'Failed to merge duplicate accounts'}`);
+      setMergeErrorMsg(`Merge error: ${err?.message || 'Failed to merge duplicate accounts'}`);
     } finally {
       setIsMerging(false);
     }
   };
 
-  // Fetch initial Support Bot config from server (cached 60s across tab switches)
+  // Fetch initial Support Bot config from server only when Support & Tickets tab is open (cached 60s)
   useEffect(() => {
-    if (!isAdmin || !currentUser) return;
+    if (!isAdmin || !currentUser || activeTab !== 'complaints') return;
     getAuthHeaders()
       .then((headers) =>
         cachedApiFetchJson<{ config?: Partial<SupportBotConfig> }>(
@@ -1025,15 +1042,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
         }
       })
       .catch(() => {});
-  }, [isAdmin, currentUser]);
+  }, [isAdmin, currentUser, activeTab]);
 
   const [isLoadingDashboardData, setIsLoadingDashboardData] = useState(false);
   const [isRefreshingDashboard, setIsRefreshingDashboard] = useState(false);
   const [dashboardLoadError, setDashboardLoadError] = useState<{ message: string; isQuota: boolean } | null>(null);
+  const loadedDataKeysRef = useRef<Set<string>>(new Set());
 
-  // Load platform statistics & data with bounded queries (limit 40)
-  const loadAdminData = useCallback(async (isRefresh = false) => {
+  // Load ONLY the queries needed for the currently open tab (with per-dataset cache unless manual refresh)
+  const loadAdminData = useCallback(async (isRefresh = false, targetTab = activeTab) => {
     if (!hasStaffClearance) return;
+
+    const tabRequirements: Record<string, string[]> = {
+      overview: ['users', 'posts', 'statusBanner'],
+      upgrades: ['upgradeFeedbacks'],
+      challenges: [],
+      complaints: ['tickets', 'botLogs', 'scheduledDrafts', 'botConfig'],
+      members: ['users'],
+      username_recovery: ['users'],
+      audit: ['contentReports', 'auditLogs', 'appeals'],
+      updates_group: [],
+      verifications: ['verifications', 'paymentRequests', 'systemDomains'],
+      calls: ['appSettings'],
+      payments: ['paymentConfig'],
+      duplicates: ['users', 'posts']
+    };
+
+    const neededKeys = (tabRequirements[targetTab] || []).filter(
+      (key) => isRefresh || !loadedDataKeysRef.current.has(key)
+    );
+
+    if (neededKeys.length === 0) {
+      return;
+    }
+
+    const need = new Set(neededKeys);
     setDashboardLoadError(null);
     if (isRefresh) {
       setIsRefreshingDashboard(true);
@@ -1041,85 +1084,116 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       setIsLoadingDashboardData(true);
     }
 
+    const fetchAllAdminUsersUnfiltered = async (): Promise<QueryDocumentSnapshot<DocumentData>[]> => {
+      const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+      let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+      for (let page = 0; page < 20; page += 1) {
+        const pageQuery: Query<DocumentData> = cursor
+          ? query(collection(db, 'users'), startAfter(cursor), limit(500))
+          : query(collection(db, 'users'), limit(500));
+        const snap: QuerySnapshot<DocumentData> = await getDocs(pageQuery);
+        if (snap.empty) break;
+        allDocs.push(...snap.docs);
+        if (snap.docs.length < 500) break;
+        cursor = snap.docs[snap.docs.length - 1];
+      }
+      return allDocs;
+    };
+
     try {
-      const qUsers = query(collection(db, 'users'), limit(250));
-      const qPosts = query(collection(db, 'posts'), limit(40));
-      const qTickets = query(collection(db, 'supportTickets'), limit(40));
-      const qVerif = query(collection(db, 'pending_verifications'), limit(40));
-      const qPayReq = query(collection(db, 'payment_requests'), limit(40));
-      const qDomains = query(collection(db, 'system_domains'), limit(40));
-      const qBotLogs = query(collection(db, 'supportBotLogs'), limit(30));
-      const qDrafts = query(collection(db, 'scheduledBotDrafts'), limit(20));
-      const qReports = query(collection(db, 'contentReports'), limit(40));
-      const qAudit = query(collection(db, 'adminAuditLogs'), limit(40));
-      const qUpgrades = query(collection(db, 'upgrade_feedback'), limit(40));
-      const qAppeals = query(collection(db, 'appeals'), limit(40));
+      const tasks: Array<{ key: string; promise: Promise<any> }> = [];
+      if (need.has('users')) {
+        tasks.push({ key: 'users', promise: fetchAllAdminUsersUnfiltered() });
+      }
+      if (need.has('posts')) {
+        tasks.push({ key: 'posts', promise: getDocs(query(collection(db, 'posts'), limit(40))) });
+      }
+      if (need.has('tickets')) {
+        tasks.push({ key: 'tickets', promise: getDocs(query(collection(db, 'supportTickets'), limit(40))) });
+      }
+      if (need.has('verifications')) {
+        tasks.push({ key: 'verifications', promise: getDocs(query(collection(db, 'pending_verifications'), limit(40))) });
+      }
+      if (need.has('paymentRequests')) {
+        tasks.push({ key: 'paymentRequests', promise: getDocs(query(collection(db, 'payment_requests'), limit(40))) });
+      }
+      if (need.has('systemDomains')) {
+        tasks.push({ key: 'systemDomains', promise: getDocs(query(collection(db, 'system_domains'), limit(40))) });
+      }
+      if (need.has('botLogs')) {
+        tasks.push({ key: 'botLogs', promise: getDocs(query(collection(db, 'supportBotLogs'), limit(30))) });
+      }
+      if (need.has('scheduledDrafts')) {
+        tasks.push({ key: 'scheduledDrafts', promise: getDocs(query(collection(db, 'scheduledBotDrafts'), limit(20))) });
+      }
+      if (need.has('contentReports')) {
+        tasks.push({ key: 'contentReports', promise: getDocs(query(collection(db, 'contentReports'), limit(40))) });
+      }
+      if (need.has('auditLogs')) {
+        tasks.push({ key: 'auditLogs', promise: getDocs(query(collection(db, 'adminAuditLogs'), limit(40))) });
+      }
+      if (need.has('upgradeFeedbacks')) {
+        tasks.push({ key: 'upgradeFeedbacks', promise: getDocs(query(collection(db, 'upgrade_feedback'), limit(40))) });
+      }
+      if (need.has('appeals')) {
+        tasks.push({ key: 'appeals', promise: getDocs(query(collection(db, 'appeals'), limit(40))) });
+      }
+      if (need.has('appSettings')) {
+        tasks.push({ key: 'appSettings', promise: getDoc(doc(db, 'appSettings', 'global')) });
+      }
+      if (need.has('paymentConfig')) {
+        tasks.push({ key: 'paymentConfig', promise: getDoc(doc(db, 'paymentConfig', 'global')) });
+      }
+      if (need.has('botConfig')) {
+        tasks.push({ key: 'botConfig', promise: getDoc(doc(db, 'supportBotConfig', 'global')) });
+      }
+      if (need.has('statusBanner')) {
+        tasks.push({ key: 'statusBanner', promise: getDoc(doc(db, 'system_config', 'status_banner')) });
+      }
 
-      const [
-        usersSnap,
-        postsSnap,
-        ticketsSnap,
-        verifSnap,
-        payReqSnap,
-        domainsSnap,
-        botLogsSnap,
-        draftsSnap,
-        reportsSnap,
-        auditSnap,
-        upgradesSnap,
-        appealsSnap,
-        settingsSnap,
-        payConfigSnap,
-        botConfigSnap,
-        bannerSnap
-      ] = await Promise.allSettled([
-        getDocs(qUsers),
-        getDocs(qPosts),
-        getDocs(qTickets),
-        getDocs(qVerif),
-        getDocs(qPayReq),
-        getDocs(qDomains),
-        getDocs(qBotLogs),
-        getDocs(qDrafts),
-        getDocs(qReports),
-        getDocs(qAudit),
-        getDocs(qUpgrades),
-        getDocs(qAppeals),
-        getDoc(doc(db, 'appSettings', 'global')),
-        getDoc(doc(db, 'paymentConfig', 'global')),
-        getDoc(doc(db, 'supportBotConfig', 'global')),
-        getDoc(doc(db, 'system_config', 'status_banner'))
-      ]);
+      const settled = await Promise.allSettled(tasks.map((t) => t.promise));
+      const results: Record<string, PromiseSettledResult<any>> = {};
+      tasks.forEach((t, idx) => {
+        results[t.key] = settled[idx];
+        if (settled[idx].status === 'fulfilled') {
+          loadedDataKeysRef.current.add(t.key);
+        }
+      });
 
-      if (usersSnap.status === 'fulfilled') {
+      const usersSnap = results.users;
+      if (usersSnap?.status === 'fulfilled') {
         const list: UserProfile[] = [];
-        usersSnap.value.forEach((d) => list.push({ ...(d.data() as UserProfile), id: d.id }));
+        usersSnap.value.forEach((d: any) => list.push({ ...(d.data() as UserProfile), id: d.id }));
         setUsers(list);
         batchCacheUserProfiles(list);
       }
 
-      if (postsSnap.status === 'fulfilled') {
+      const postsSnap = results.posts;
+      if (postsSnap?.status === 'fulfilled') {
         const list: Post[] = [];
-        postsSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as Post));
+        postsSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as Post));
         setPosts(list);
       }
 
-      if (ticketsSnap.status === 'fulfilled') {
+      const ticketsSnap = results.tickets;
+      if (ticketsSnap?.status === 'fulfilled') {
         const list: SupportTicket[] = [];
-        ticketsSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as SupportTicket));
+        ticketsSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as SupportTicket));
         setTickets(list);
       }
 
-      if (verifSnap.status === 'fulfilled') {
+      const verifSnap = results.verifications;
+      if (verifSnap?.status === 'fulfilled') {
         const list: PendingVerification[] = [];
-        verifSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as PendingVerification));
+        verifSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as PendingVerification));
         list.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
         setVerifications(list);
       }
 
-      if (payReqSnap.status === 'fulfilled') {
+      const payReqSnap = results.paymentRequests;
+      if (payReqSnap?.status === 'fulfilled') {
         const list: PaymentRequest[] = [];
-        payReqSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as PaymentRequest));
+        payReqSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as PaymentRequest));
         list.sort((a, b) => {
           const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
           const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
@@ -1128,74 +1202,87 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
         setPaymentRequests(list);
       }
 
-      if (domainsSnap.status === 'fulfilled') {
+      const domainsSnap = results.systemDomains;
+      if (domainsSnap?.status === 'fulfilled') {
         const list: SystemDomain[] = [];
-        domainsSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as SystemDomain));
+        domainsSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as SystemDomain));
         list.sort((a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime());
         setSystemDomains(list);
       }
 
-      if (botLogsSnap.status === 'fulfilled') {
+      const botLogsSnap = results.botLogs;
+      if (botLogsSnap?.status === 'fulfilled') {
         const list: SupportBotLog[] = [];
-        botLogsSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as SupportBotLog));
+        botLogsSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as SupportBotLog));
         list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setBotLogs(list);
       }
 
-      if (draftsSnap.status === 'fulfilled') {
+      const draftsSnap = results.scheduledDrafts;
+      if (draftsSnap?.status === 'fulfilled') {
         const list: ScheduledBotDraft[] = [];
-        draftsSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as ScheduledBotDraft));
+        draftsSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as ScheduledBotDraft));
         list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setScheduledDrafts(list);
       }
 
-      if (reportsSnap.status === 'fulfilled') {
+      const reportsSnap = results.contentReports;
+      if (reportsSnap?.status === 'fulfilled') {
         const list: ContentReport[] = [];
-        reportsSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as ContentReport));
+        reportsSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as ContentReport));
         list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setContentReports(list);
       }
 
-      if (auditSnap.status === 'fulfilled') {
+      const auditSnap = results.auditLogs;
+      if (auditSnap?.status === 'fulfilled') {
         const list: AdminAuditLog[] = [];
-        auditSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as AdminAuditLog));
+        auditSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as AdminAuditLog));
         list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setAuditLogs(list);
       }
 
-      if (upgradesSnap.status === 'fulfilled') {
+      const upgradesSnap = results.upgradeFeedbacks;
+      if (upgradesSnap?.status === 'fulfilled') {
         const list: UpgradeFeedbackItem[] = [];
-        upgradesSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as UpgradeFeedbackItem));
+        upgradesSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as UpgradeFeedbackItem));
         list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setUpgradeFeedbacks(list);
       }
 
-      if (settingsSnap.status === 'fulfilled' && settingsSnap.value.exists()) {
-        setAppSettings(settingsSnap.value.data() as AppSettings);
-      } else {
-        setAppSettings({
-          id: 'global',
-          videoCallsUnlocked: false,
-          voiceCallsUnlocked: false
-        });
+      const settingsSnap = results.appSettings;
+      if (settingsSnap) {
+        if (settingsSnap.status === 'fulfilled' && settingsSnap.value.exists()) {
+          setAppSettings(settingsSnap.value.data() as AppSettings);
+        } else {
+          setAppSettings({
+            id: 'global',
+            videoCallsUnlocked: false,
+            voiceCallsUnlocked: false
+          });
+        }
       }
 
-      if (payConfigSnap.status === 'fulfilled' && payConfigSnap.value.exists()) {
+      const payConfigSnap = results.paymentConfig;
+      if (payConfigSnap?.status === 'fulfilled' && payConfigSnap.value.exists()) {
         setPaymentConfig(payConfigSnap.value.data() as PaymentGatewayConfig);
       }
 
-      if (botConfigSnap.status === 'fulfilled' && botConfigSnap.value.exists()) {
+      const botConfigSnap = results.botConfig;
+      if (botConfigSnap?.status === 'fulfilled' && botConfigSnap.value.exists()) {
         setBotConfig((prev) => ({ ...prev, ...(botConfigSnap.value.data() as SupportBotConfig) }));
       }
 
-      if (appealsSnap.status === 'fulfilled') {
+      const appealsSnap = results.appeals;
+      if (appealsSnap?.status === 'fulfilled') {
         const list: ContentAppeal[] = [];
-        appealsSnap.value.forEach((d) => list.push({ id: d.id, ...d.data() } as ContentAppeal));
+        appealsSnap.value.forEach((d: any) => list.push({ id: d.id, ...d.data() } as ContentAppeal));
         list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setAppeals(list);
       }
 
-      if (bannerSnap.status === 'fulfilled' && bannerSnap.value.exists()) {
+      const bannerSnap = results.statusBanner;
+      if (bannerSnap?.status === 'fulfilled' && bannerSnap.value.exists()) {
         setStatusBanner((prev) => ({ ...prev, ...(bannerSnap.value.data() as SystemStatusBannerConfig) }));
       }
     } catch (err: any) {
@@ -1211,7 +1298,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       setIsLoadingDashboardData(false);
       setIsRefreshingDashboard(false);
     }
-  }, [hasStaffClearance]);
+  }, [hasStaffClearance, activeTab]);
 
   const [updatingProUserId, setUpdatingProUserId] = useState<string | null>(null);
   const [updatingRoleUserId, setUpdatingRoleUserId] = useState<string | null>(null);
@@ -1291,8 +1378,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
   };
 
   useEffect(() => {
-    loadAdminData(false);
-  }, [loadAdminData]);
+    loadAdminData(false, activeTab);
+  }, [loadAdminData, activeTab]);
 
   // Automatic scheduler: check every 30s if any approved bot draft is due to be published
   useEffect(() => {
@@ -2287,6 +2374,166 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     }
   };
 
+  const getMissingSearchFieldsPatch = (u: UserProfile, nowIso: string): Record<string, any> => {
+    const patch: Record<string, any> = {};
+    const cleanEmail = String(u.email || '').trim().toLowerCase();
+    const emailPrefix = cleanEmail ? cleanEmail.split('@')[0].replace(/[^a-z0-9_]/g, '') : '';
+    const displayName = String(u.displayName || (u as any).name || emailPrefix || 'Waver').trim();
+    const derivedHandle = normalizeUsernameHandle(u.username);
+    const derivedUsernameLower =
+      normalizeUsernameHandle(u.usernameLower) ||
+      derivedHandle ||
+      buildExplicitPlaceholderUsername(u.id).usernameLower;
+
+    if (!u.username && derivedUsernameLower) {
+      patch.username = `@${derivedUsernameLower}`;
+    }
+    if (!u.usernameLower && derivedUsernameLower) {
+      patch.usernameLower = derivedUsernameLower;
+    }
+    if (!u.displayNameLower && displayName) {
+      patch.displayNameLower = displayName.toLowerCase();
+    }
+    if (!u.emailLower && cleanEmail) {
+      patch.emailLower = cleanEmail;
+    }
+    if (!u.createdAt) {
+      const fallbackCreated =
+        typeof u.updatedAt === 'string' && u.updatedAt.trim()
+          ? u.updatedAt
+          : typeof (u as any).lastSeenAt === 'string' && (u as any).lastSeenAt.trim()
+          ? (u as any).lastSeenAt
+          : nowIso;
+      patch.createdAt = fallbackCreated;
+    }
+    return patch;
+  };
+
+  const usersMissingFieldsCount = useMemo(
+    () =>
+      users.filter((u) => {
+        const cleanEmail = String(u.email || '').trim();
+        return (
+          !u.usernameLower ||
+          !u.displayNameLower ||
+          (cleanEmail.length > 0 && !u.emailLower) ||
+          !u.createdAt
+        );
+      }).length,
+    [users]
+  );
+
+  const filteredAdminUsers = useMemo(() => {
+    const cleanQ = memberSearchQuery.trim().toLowerCase();
+    if (!cleanQ) return users;
+    const handleQ = cleanQ.replace(/^@+/, '');
+    return users.filter((u) => {
+      const dName = (u.displayNameLower || u.displayName || '').toLowerCase();
+      const uHandle = (u.usernameLower || u.username || '').replace(/^@+/, '').toLowerCase();
+      const uEmail = (u.emailLower || u.email || '').toLowerCase();
+      const uidLower = (u.id || '').toLowerCase();
+      return (
+        dName.includes(cleanQ) ||
+        (handleQ.length > 0 && uHandle.includes(handleQ)) ||
+        (u.username || '').toLowerCase().includes(cleanQ) ||
+        uEmail.startsWith(cleanQ) ||
+        uEmail.includes(cleanQ) ||
+        uidLower.includes(cleanQ)
+      );
+    });
+  }, [users, memberSearchQuery]);
+
+  const handleRepairAllUsers = async () => {
+    if (isRepairingUsers || !isAdmin) return;
+    setIsRepairingUsers(true);
+    setRepairUsersStatus({ message: 'Scanning all user accounts for missing search & timestamp fields...' });
+
+    try {
+      const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+      let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+      for (let page = 0; page < 20; page += 1) {
+        const pageQuery: Query<DocumentData> = cursor
+          ? query(collection(db, 'users'), startAfter(cursor), limit(500))
+          : query(collection(db, 'users'), limit(500));
+        const snap: QuerySnapshot<DocumentData> = await getDocs(pageQuery);
+        if (snap.empty) break;
+        allDocs.push(...snap.docs);
+        if (snap.docs.length < 500) break;
+        cursor = snap.docs[snap.docs.length - 1];
+      }
+
+      const freshUsers: UserProfile[] = allDocs.map((d) => ({ ...(d.data() as UserProfile), id: d.id }));
+      const nowIso = new Date().toISOString();
+      const updates: Array<{ uid: string; patch: Record<string, any> }> = [];
+
+      freshUsers.forEach((u) => {
+        const patch = getMissingSearchFieldsPatch(u, nowIso);
+        if (Object.keys(patch).length > 0) {
+          updates.push({ uid: u.id, patch: { ...patch, updatedAt: nowIso } });
+        }
+      });
+
+      let repairedCount = 0;
+      let failedCount = 0;
+      const repairedMap = new Map<string, Record<string, any>>();
+
+      for (let i = 0; i < updates.length; i += 350) {
+        const chunk = updates.slice(i, i + 350);
+        try {
+          const batch = writeBatch(db);
+          chunk.forEach(({ uid, patch }) => {
+            batch.update(doc(db, 'users', uid), cleanFirestoreData(patch));
+          });
+          await batch.commit();
+          chunk.forEach(({ uid, patch }) => {
+            repairedCount += 1;
+            repairedMap.set(uid, patch);
+          });
+        } catch {
+          for (const { uid, patch } of chunk) {
+            try {
+              await updateDoc(doc(db, 'users', uid), cleanFirestoreData(patch));
+              repairedCount += 1;
+              repairedMap.set(uid, patch);
+            } catch {
+              failedCount += 1;
+            }
+          }
+        }
+      }
+
+      const updatedUsers = freshUsers.map((u) => {
+        const p = repairedMap.get(u.id);
+        return p ? ({ ...u, ...p } as UserProfile) : u;
+      });
+      setUsers(updatedUsers);
+      batchCacheUserProfiles(updatedUsers);
+      loadedDataKeysRef.current.add('users');
+
+      if (updates.length === 0) {
+        setRepairUsersStatus({
+          message: `Scanned ${freshUsers.length} user account(s). All search and timestamp fields are already complete.`
+        });
+      } else if (failedCount > 0) {
+        setRepairUsersStatus({
+          message: `Scanned ${freshUsers.length} user(s): repaired ${repairedCount}, ${failedCount} could not be updated.`,
+          isError: repairedCount === 0
+        });
+      } else {
+        setRepairUsersStatus({
+          message: `Scanned ${freshUsers.length} user account(s) and repaired missing fields on ${repairedCount} account(s).`
+        });
+      }
+    } catch (err: any) {
+      setRepairUsersStatus({
+        message: sanitizeUserFacingError(err, 'Could not complete user field repair.'),
+        isError: true
+      });
+    } finally {
+      setIsRepairingUsers(false);
+    }
+  };
+
   const totalUsers = users.length;
   const pendingPaymentRequestsCount = paymentRequests.filter((p) => p.status === 'pending').length;
   const pendingLegacyVerificationsCount = verifications.filter((v) => v.status === 'pending').length;
@@ -2518,18 +2765,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
             </button>
 
             <button
-              onClick={() => setActiveTab('verifications')}
-              className={`px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap ${
-                activeTab === 'verifications'
-                  ? 'bg-[#2563EB] text-white shadow-xs'
-                  : 'text-[#57534E] hover:text-[#1C1917]'
-              }`}
-            >
-              <FileCheck size={15} />
-              <span>Pro Approvals ({pendingVerificationsCount})</span>
-            </button>
-
-            <button
               onClick={() => setActiveTab('calls')}
               className={`px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap ${
                 activeTab === 'calls'
@@ -2541,17 +2776,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
               <span>Calling Controls</span>
             </button>
 
-            <button
-              onClick={() => setActiveTab('payments')}
-              className={`px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap ${
-                activeTab === 'payments'
-                  ? 'bg-[#2563EB] text-white shadow-xs'
-                  : 'text-[#57534E] hover:text-[#1C1917]'
-              }`}
-            >
-              <Key size={15} />
-              <span>Payment Gateways</span>
-            </button>
+            {false && (
+              <button
+                onClick={() => setActiveTab('payments')}
+                className={`px-4 py-2.5 rounded-xl transition flex items-center gap-2 whitespace-nowrap ${
+                  activeTab === 'payments'
+                    ? 'bg-[#2563EB] text-white shadow-xs'
+                    : 'text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                <Key size={15} />
+                <span>Payment Gateways</span>
+              </button>
+            )}
 
             <button
               onClick={() => setActiveTab('duplicates')}
@@ -3923,7 +4160,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                             : item.state.status === 'error'
                             ? 'bg-rose-500'
                             : item.state.status === 'testing'
-                            ? 'bg-amber-400 animate-pulse'
+                            ? 'bg-amber-400'
                             : 'bg-gray-400'
                         }`}
                       />
@@ -4139,6 +4376,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                             <img
                               src={item.userPhotoURL || `https://api.dicebear.com/7.x/shapes/svg?seed=${item.userId}`}
                               alt={item.userName}
+                              loading="lazy"
                               className="w-12 h-12 rounded-full object-cover ring-2 ring-emerald-500/30 shrink-0"
                             />
                             <div>
@@ -4169,7 +4407,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                               TZS {item.amountTZS.toLocaleString()}
                             </span>
                             {isPending && (
-                              <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-500/20 text-amber-500 border border-amber-500/40 animate-pulse">
+                              <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-500/20 text-amber-500 border border-amber-500/40">
                                 Pending Approval
                               </span>
                             )}
@@ -4439,13 +4677,81 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
             }}
           />
           <div className="bg-white dark:bg-[#131927] border border-gray-200 dark:border-gray-800 rounded-3xl p-6 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-base text-gray-900 dark:text-white flex items-center gap-2">
-              <Users className="text-purple-600" size={18} />
-              <span>Registered User Accounts & Compliance</span>
-            </h3>
-            <span className="text-xs text-gray-400">{users.length} members</span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="font-bold text-base text-gray-900 dark:text-white flex items-center gap-2">
+                <Users className="text-purple-600" size={18} />
+                <span>Registered User Accounts & Compliance</span>
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                {filteredAdminUsers.length} of {users.length} members shown
+                {usersMissingFieldsCount > 0
+                  ? ` · ${usersMissingFieldsCount} missing search/createdAt fields`
+                  : ' · All loaded accounts have search fields'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="relative">
+                <Search
+                  size={14}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"
+                />
+                <input
+                  type="text"
+                  value={memberSearchQuery}
+                  onChange={(e) => setMemberSearchQuery(e.target.value)}
+                  placeholder="Filter name, @handle, email..."
+                  className="pl-8 pr-7 py-1.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-500/40"
+                />
+                {memberSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setMemberSearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+                    aria-label="Clear member filter"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  disabled={isRepairingUsers}
+                  onClick={handleRepairAllUsers}
+                  className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                  title="Backfill missing usernameLower, displayNameLower, emailLower, and createdAt across all user documents"
+                >
+                  {isRepairingUsers ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Wrench size={13} />
+                  )}
+                  <span>{isRepairingUsers ? 'Repairing users...' : 'Repair all users'}</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {repairUsersStatus && (
+            <div
+              className={`px-4 py-2.5 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+                repairUsersStatus.isError
+                  ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                  : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+              }`}
+            >
+              <span>{repairUsersStatus.message}</span>
+              <button
+                type="button"
+                onClick={() => setRepairUsersStatus(null)}
+                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                aria-label="Dismiss repair notice"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs sm:text-sm">
@@ -4461,7 +4767,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                {users.map((user) => {
+                {filteredAdminUsers.map((user) => {
                   const isTargetSuperAdmin =
                     user.role === 'super_admin' ||
                     user.role === 'admin' ||
@@ -4484,6 +4790,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                           <img
                             src={user.photoURL || `https://api.dicebear.com/7.x/shapes/svg?seed=${user.id}`}
                             alt={user.displayName}
+                            loading="lazy"
                             className="w-8 h-8 rounded-full object-cover ring-1 ring-purple-500/20 shrink-0"
                           />
                           <CrystalBadge
@@ -4834,7 +5141,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       )}
 
       {/* Tab 4: Payment Developer Settings */}
-      {activeTab === 'payments' && (
+      {false && activeTab === 'payments' && (
         !isSuperAdmin ? (
           <div className="bg-white dark:bg-[#131927] border border-amber-200 dark:border-amber-900/60 rounded-3xl p-8 shadow-xs text-center space-y-4">
             <div className="w-16 h-16 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center ring-8 ring-amber-50 dark:ring-amber-950/20">
@@ -5215,6 +5522,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
             </div>
           )}
 
+          {/* Error Message Banner */}
+          {mergeErrorMsg && (
+            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs sm:text-sm flex items-center justify-between gap-3 animate-fade-in">
+              <div className="flex items-center gap-2">
+                <AlertCircle size={18} className="text-rose-600 shrink-0" />
+                <span>{mergeErrorMsg}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMergeErrorMsg(null)}
+                className="text-rose-700 hover:text-rose-950 text-xs px-2 py-1 rounded-lg"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           {/* Metric Stats Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-4 rounded-2xl bg-white border border-[#EFECE6] shadow-xs">
@@ -5378,6 +5702,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                                 `https://api.dicebear.com/7.x/shapes/svg?seed=${mainProfile.id}`
                               }
                               alt={mainProfile.displayName}
+                              loading="lazy"
                               className="w-12 h-12 rounded-2xl object-cover ring-2 ring-emerald-300"
                             />
                             <div className="min-w-0 flex-1">
@@ -5467,6 +5792,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                                       `https://api.dicebear.com/7.x/shapes/svg?seed=${dup.id}`
                                     }
                                     alt={dup.displayName}
+                                    loading="lazy"
                                     className="w-10 h-10 rounded-2xl object-cover ring-1 ring-stone-300"
                                   />
                                   <div className="min-w-0 flex-1">

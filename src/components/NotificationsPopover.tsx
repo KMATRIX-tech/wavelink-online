@@ -91,16 +91,19 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
 
   const containerRef = useRef<HTMLDivElement>(null);
 
+  const blockedIdsKey = (userProfile?.blockedUserIds || []).join('|');
+
   // Real-time listener for user's notifications
   useEffect(() => {
-    if (!currentUser) {
+    if (!currentUser?.uid) {
       setNotifications([]);
       setIsLoading(false);
       return;
     }
 
+    let isCleanedUp = false;
     let fallbackUnsub: (() => void) | null = null;
-    const blockedIds = userProfile?.blockedUserIds || [];
+    const blockedIds = blockedIdsKey ? blockedIdsKey.split('|') : [];
 
     const applySnapshot = (snap: any) => {
       const list: AppNotification[] = [];
@@ -144,6 +147,11 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
           return;
         }
         // Fallback to single-field query if composite index is still building
+        if (isCleanedUp) return;
+        if (fallbackUnsub) {
+          fallbackUnsub();
+          fallbackUnsub = null;
+        }
         const simpleQ = query(
           collection(db, 'notifications'),
           where('recipientId', '==', currentUser.uid),
@@ -171,10 +179,14 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
     );
 
     return () => {
+      isCleanedUp = true;
       unsub();
-      if (fallbackUnsub) fallbackUnsub();
+      if (fallbackUnsub) {
+        fallbackUnsub();
+        fallbackUnsub = null;
+      }
     };
-  }, [currentUser, userProfile?.blockedUserIds, reloadNonce]);
+  }, [currentUser?.uid, blockedIdsKey, reloadNonce]);
 
   // Click outside to close
   useEffect(() => {
@@ -560,6 +572,7 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
                       <img
                         src={n.actorPhotoURL || `https://api.dicebear.com/7.x/shapes/svg?seed=${n.actorId}`}
                         alt="Actor"
+                        loading="lazy"
                         className="w-8 h-8 rounded-full object-cover ring-1 ring-blue-500/20"
                       />
                       <div className="absolute -bottom-1 -right-1 p-0.5 rounded-full bg-white ring-1 ring-slate-200">

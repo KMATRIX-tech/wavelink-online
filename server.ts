@@ -7897,12 +7897,15 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     messages: boolean;
     calls: boolean;
     followers: boolean;
+    likesAndComments?: boolean;
     reactions: boolean;
     replies: boolean;
+    followedPosts?: boolean;
     challenges: boolean;
     announcements: boolean;
     dailyWave?: boolean;
     payments: boolean;
+    soundAndVibration?: boolean;
     showMessagePreviews: boolean;
     dailyPushCap?: number;
     quietHoursEnabled: boolean;
@@ -7910,6 +7913,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     quietHoursStart: string;
     quietHoursEnd: string;
     timezoneOffsetMinutes: number;
+    updatedAt?: string;
   }
 
   const MAX_DAILY_PUSH_ALERTS = 2;
@@ -7919,12 +7923,15 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     messages: true,
     calls: true,
     followers: true,
+    likesAndComments: true,
     reactions: true,
     replies: true,
+    followedPosts: true,
     dailyWave: true,
     challenges: true,
     announcements: true,
     payments: true,
+    soundAndVibration: true,
     showMessagePreviews: true,
     dailyPushCap: MAX_DAILY_PUSH_ALERTS,
     quietHoursEnabled: false,
@@ -7983,20 +7990,32 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     switch (notifType) {
       case 'message':
       case 'photo':
+      case 'video':
       case 'voice':
+      case 'file':
         return { allowed: settings.messages !== false, category: 'messages' };
       case 'call':
       case 'incoming_call':
+      case 'missed_call':
         return { allowed: settings.calls !== false, category: 'calls' };
       case 'follow':
         return { allowed: settings.followers !== false, category: 'followers' };
       case 'post_like':
       case 'post_reaction':
       case 'spark_like':
-        return { allowed: settings.reactions !== false, category: 'reactions' };
+        return {
+          allowed: settings.reactions !== false && settings.likesAndComments !== false,
+          category: 'reactions',
+        };
       case 'post_comment':
       case 'post_reply':
-        return { allowed: settings.replies !== false, category: 'replies' };
+        return {
+          allowed: settings.replies !== false && settings.likesAndComments !== false,
+          category: 'replies',
+        };
+      case 'new_post':
+      case 'followed_post':
+        return { allowed: settings.followedPosts !== false, category: 'followedPosts' };
       case 'daily_wave':
         return { allowed: settings.dailyWave !== false, category: 'dailyWave' };
       case 'challenge':
@@ -8325,11 +8344,24 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         botReadOk = true;
         const { userData, subSettings } = fetched;
         if (userData?.notificationSettings || subSettings) {
-          settings = {
-            ...DEFAULT_SERVER_NOTIFICATION_SETTINGS,
-            ...(userData?.notificationSettings || {}),
-            ...(subSettings || {}),
-          };
+          const userDocUpdatedMs = userData?.notificationSettings?.updatedAt
+            ? Date.parse(String(userData.notificationSettings.updatedAt)) || 0
+            : 0;
+          const subUpdatedMs = subSettings?.updatedAt
+            ? Date.parse(String(subSettings.updatedAt)) || 0
+            : 0;
+          settings =
+            userDocUpdatedMs >= subUpdatedMs
+              ? {
+                  ...DEFAULT_SERVER_NOTIFICATION_SETTINGS,
+                  ...(subSettings || {}),
+                  ...(userData?.notificationSettings || {}),
+                }
+              : {
+                  ...DEFAULT_SERVER_NOTIFICATION_SETTINGS,
+                  ...(userData?.notificationSettings || {}),
+                  ...(subSettings || {}),
+                };
           userNotificationSettingsStore.set(uid, settings);
         }
 
@@ -8720,6 +8752,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         });
 
     const effectiveChatId = params.chatId || params.data?.chatId || params.data?.conversationId || '';
+    const isSilent = settings.soundAndVibration === false;
     const payloadString = JSON.stringify({
       title: formatted.title,
       body: formatted.body,
@@ -8729,10 +8762,12 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       badge: `${appOrigin}/wavelink-logo.png`,
       tag: params.tag || `wavelink_${params.type}`,
       requireInteraction: Boolean(params.requireInteraction ?? isIncomingCall),
+      silent: isSilent,
       actions: params.actions || [],
       data: {
         type: params.type,
         url: launchUrl,
+        soundAndVibration: isSilent ? 'false' : 'true',
         ...(effectiveChatId ? { chatId: effectiveChatId } : {}),
         ...(params.data || {}),
       },
@@ -9397,7 +9432,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     return res.json({ success: true });
   });
 
-  // Sync user notification settings to server so server respects them before sending push
+  // Sync user notification settings to Firestore user doc so server respects them across restarts
   app.post('/api/notifications/sync-settings', async (req, res) => {
     const authUser = await verifyStrictFirebaseIdToken(req);
     if (!authUser.valid || !authUser.uid) {
@@ -9410,27 +9445,104 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       return res.status(403).json({ error: 'Cannot modify another user settings' });
     }
 
+    const nowIso = new Date().toISOString();
+    const likesAndComments =
+      raw.likesAndComments !== undefined ? Boolean(raw.likesAndComments) : undefined;
     const merged: ServerNotificationSettings = {
       masterEnabled: raw.masterEnabled !== undefined ? Boolean(raw.masterEnabled) : true,
       messages: raw.messages !== undefined ? Boolean(raw.messages) : true,
       calls: raw.calls !== undefined ? Boolean(raw.calls) : true,
       followers: raw.followers !== undefined ? Boolean(raw.followers) : true,
-      reactions: raw.reactions !== undefined ? Boolean(raw.reactions) : true,
-      replies: raw.replies !== undefined ? Boolean(raw.replies) : true,
+      likesAndComments: likesAndComments !== undefined ? likesAndComments : true,
+      reactions:
+        raw.reactions !== undefined
+          ? Boolean(raw.reactions)
+          : likesAndComments !== undefined
+          ? likesAndComments
+          : true,
+      replies:
+        raw.replies !== undefined
+          ? Boolean(raw.replies)
+          : likesAndComments !== undefined
+          ? likesAndComments
+          : true,
+      followedPosts: raw.followedPosts !== undefined ? Boolean(raw.followedPosts) : true,
+      dailyWave: raw.dailyWave !== undefined ? Boolean(raw.dailyWave) : true,
       challenges: raw.challenges !== undefined ? Boolean(raw.challenges) : true,
       announcements: raw.announcements !== undefined ? Boolean(raw.announcements) : true,
       payments: raw.payments !== undefined ? Boolean(raw.payments) : true,
+      soundAndVibration: raw.soundAndVibration !== undefined ? Boolean(raw.soundAndVibration) : true,
       showMessagePreviews:
         raw.showMessagePreviews !== undefined ? Boolean(raw.showMessagePreviews) : true,
+      dailyPushCap:
+        typeof raw.dailyPushCap === 'number' && Number.isFinite(raw.dailyPushCap)
+          ? raw.dailyPushCap
+          : MAX_DAILY_PUSH_ALERTS,
       quietHoursEnabled: Boolean(raw.quietHoursEnabled),
-      quietHoursStart: String(raw.quietHoursStart || '22:00'),
+      quietHoursExplicitlyConfigured: Boolean(raw.quietHoursExplicitlyConfigured),
+      quietHoursStart: String(raw.quietHoursStart || '21:00'),
       quietHoursEnd: String(raw.quietHoursEnd || '07:00'),
       timezoneOffsetMinutes:
         typeof raw.timezoneOffsetMinutes === 'number' ? raw.timezoneOffsetMinutes : -180,
+      updatedAt: nowIso,
     };
 
     userNotificationSettingsStore.set(userId, merged);
-    return res.json({ success: true, settings: merged });
+
+    let persistedToDb = false;
+    let dbError: string | undefined;
+
+    const adminDb = getServerFirestore();
+    if (adminDb) {
+      try {
+        await adminDb
+          .collection('users')
+          .doc(userId)
+          .set({ notificationSettings: merged, updatedAt: nowIso }, { merge: true });
+        persistedToDb = true;
+      } catch (err: any) {
+        dbError = err?.message || String(err);
+      }
+    }
+
+    if (!persistedToDb && authUser.rawIdToken) {
+      const restUrl = getFirestoreRestDocUrl('users', userId);
+      if (restUrl) {
+        try {
+          const resp = await fetch(
+            `${restUrl}?updateMask.fieldPaths=notificationSettings&updateMask.fieldPaths=updatedAt`,
+            {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authUser.rawIdToken}`,
+              },
+              body: JSON.stringify({
+                fields: {
+                  notificationSettings: toFirestoreRestValue(merged),
+                  updatedAt: toFirestoreRestValue(nowIso),
+                },
+              }),
+            }
+          );
+          if (resp.ok) {
+            persistedToDb = true;
+            dbError = undefined;
+          } else {
+            dbError = `Firestore REST returned HTTP ${resp.status}`;
+          }
+        } catch (err: any) {
+          dbError = err?.message || String(err);
+        }
+      }
+    }
+
+    return res.json({
+      success: true,
+      persistedToDb,
+      ...(dbError && !persistedToDb ? { warning: dbError } : {}),
+      settings: merged,
+    });
   });
 
   // Create notification in Firestore AND automatically dispatch Web Push to all saved devices
@@ -15481,11 +15593,12 @@ Return JSON matching the schema:
       const teens: any[] = [];
       for (const link of linkMap.values()) {
         const teenUid = String(link.teenUid || link.id);
-        const [teenUserSnap, postsSnap, followingSnap, followersSnap, pendingFollowSnap, alertsSnap] =
+        const [teenUserSnap, postsSnap, followingSnap, followersCanonicalSnap, followersLegacySnap, pendingFollowSnap, alertsSnap] =
           await Promise.all([
             adminDb.collection('users').doc(teenUid).get(),
             adminDb.collection('posts').where('authorId', '==', teenUid).limit(100).get().catch(() => null),
             adminDb.collection('follows').where('followerId', '==', teenUid).limit(30).get().catch(() => null),
+            adminDb.collection('follows').where('followingId', '==', teenUid).limit(30).get().catch(() => null),
             adminDb.collection('follows').where('targetUserId', '==', teenUid).limit(30).get().catch(() => null),
             adminDb
               .collection('parentalFollowRequests')
@@ -15515,7 +15628,7 @@ Return JSON matching the schema:
         if (followingSnap) {
           followingSnap.forEach((docSnap) => {
             const fd = docSnap.data();
-            const uid = String(fd.targetUserId || '');
+            const uid = String(fd.followingId || fd.targetUserId || '');
             if (uid && !followingIds.has(uid)) {
               followingIds.add(uid);
               followingList.push({
@@ -15528,18 +15641,20 @@ Return JSON matching the schema:
 
         const followerIds = new Set<string>();
         const followersList: Array<{ uid: string; displayName: string; username?: string; photoURL?: string }> = [];
-        if (followersSnap) {
-          followersSnap.forEach((docSnap) => {
-            const fd = docSnap.data();
-            const uid = String(fd.followerId || '');
-            if (uid && !followerIds.has(uid)) {
-              followerIds.add(uid);
-              followersList.push({
-                uid,
-                displayName: sanitizeServerString(fd.followerName || 'WaveLink member', 80),
-              });
-            }
-          });
+        for (const followersSnap of [followersCanonicalSnap, followersLegacySnap]) {
+          if (followersSnap) {
+            followersSnap.forEach((docSnap) => {
+              const fd = docSnap.data();
+              const uid = String(fd.followerId || '');
+              if (uid && !followerIds.has(uid)) {
+                followerIds.add(uid);
+                followersList.push({
+                  uid,
+                  displayName: sanitizeServerString(fd.followerName || 'WaveLink member', 80),
+                });
+              }
+            });
+          }
         }
 
         const pendingFollowers: any[] = [];
@@ -15823,18 +15938,19 @@ Return JSON matching the schema:
 
       if (decision === 'approved') {
         const requesterUid = String(reqData.requesterUid || '');
-        const followId = `follow_${requesterUid}_${teenUid}`;
+        const followId = `${requesterUid}_${teenUid}`;
         const linkData = linkSnap.data() as Record<string, any>;
         const batch = adminDb.batch();
         batch.set(adminDb.collection('follows').doc(followId), {
           id: followId,
           followerId: requesterUid,
           followerName: reqData.requesterName || 'Member',
+          followingId: teenUid,
           targetUserId: teenUid,
           targetUserName: linkData.teenDisplayName || 'Teen account',
           approvedByParentUid: caller.uid,
           createdAt: nowIso,
-        });
+        }, { merge: true });
         batch.set(
           adminDb.collection('users').doc(requesterUid),
           {

@@ -986,6 +986,7 @@ export async function showForegroundSystemNotification(params: {
   title: string;
   body: string;
   url?: string;
+  silent?: boolean;
   data?: Record<string, any>;
 }): Promise<boolean> {
   if (typeof window === 'undefined' || typeof Notification === 'undefined') {
@@ -1006,11 +1007,13 @@ export async function showForegroundSystemNotification(params: {
   }
   const title = String(params.title || 'WaveLink');
   const targetUrl = String(params.url || '/');
+  const isSilent = Boolean(params.silent);
   const notifOptions: NotificationOptions = {
     body: String(params.body || 'New message or update on WaveLink'),
     icon: '/wavelink-logo.png',
     badge: '/wavelink-logo.png',
     tag: Date.now().toString(),
+    silent: isSilent,
     data: {
       ...(params.data || {}),
       url: targetUrl

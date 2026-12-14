@@ -1703,8 +1703,10 @@ export const CallingModal: React.FC<CallingModalProps> = ({
 
       // Subscribe to remote side's ICE candidate subcollection
       const startRemoteCandidatesListener = () => {
+        if (isCancelled) return;
         if (remoteCandidatesUnsubRef.current) {
           remoteCandidatesUnsubRef.current();
+          remoteCandidatesUnsubRef.current = null;
         }
         remoteCandidatesUnsubRef.current = onSnapshot(
           remoteCandidatesCol,
@@ -1842,6 +1844,11 @@ export const CallingModal: React.FC<CallingModalProps> = ({
           }
         }, 20000);
 
+        if (isCancelled) return;
+        if (callDocUnsubRef.current) {
+          callDocUnsubRef.current();
+          callDocUnsubRef.current = null;
+        }
         callDocUnsubRef.current = onSnapshot(
           callDocRef,
           async (snapshot) => {
@@ -2041,6 +2048,11 @@ export const CallingModal: React.FC<CallingModalProps> = ({
           }
         }
 
+        if (isCancelled) return;
+        if (callDocUnsubRef.current) {
+          callDocUnsubRef.current();
+          callDocUnsubRef.current = null;
+        }
         callDocUnsubRef.current = onSnapshot(
           callDocRef,
           async (snapshot) => {
@@ -2129,6 +2141,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
           onCloseRef.current();
         }
       };
+      if (isCancelled) return;
       window.addEventListener('wavelink:call-signal', handleWsCallSignal);
       const existingCleanup = () => {
         window.removeEventListener('wavelink:call-signal', handleWsCallSignal);
@@ -2912,10 +2925,10 @@ export const CallingModal: React.FC<CallingModalProps> = ({
                           : callState === 'connected' && connectionQuality === 'weak'
                           ? 'bg-amber-400'
                           : callState === 'reconnecting'
-                          ? 'bg-amber-400 animate-pulse'
+                          ? 'bg-amber-400'
                           : isFailureTerminalState
                           ? 'bg-rose-400'
-                          : 'bg-cyan-300 animate-pulse'
+                          : 'bg-cyan-300'
                       }`}
                     />
                     <span className="truncate font-mono tabular-nums">
@@ -2975,7 +2988,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
                 }}
                 aria-label="In-call chat"
                 title="In-call chat"
-                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/45 hover:bg-black/60 border border-white/20 text-white flex items-center justify-center backdrop-blur-md transition active:scale-95 cursor-pointer"
+                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/20 text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
               >
                 <MessageSquare className="w-4 h-4" />
               </button>
@@ -2987,7 +3000,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
                 }}
                 aria-label="More call options"
                 title="More call options"
-                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/45 hover:bg-black/60 border border-white/20 text-white flex items-center justify-center backdrop-blur-md transition active:scale-95 cursor-pointer"
+                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/20 text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
               >
                 <MoreHorizontal className="w-5 h-5" />
               </button>
@@ -2995,7 +3008,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
 
             {/* Desktop subtle encryption shield indicator only (no participant count or clutter) */}
             <div className="hidden lg:flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/35 backdrop-blur-md border border-white/15 text-[11px] font-semibold text-white/85">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#0F172A] border border-white/15 text-[11px] font-semibold text-white/85">
                 <Shield className="w-3.5 h-3.5 text-emerald-300" />
                 Encrypted
               </span>
@@ -3096,7 +3109,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
 
                   {/* Camera notice fallback while voice continues */}
                   {mediaWarningReason && !isFailureTerminalState && (
-                    <div className="mt-3 max-w-xs px-3.5 py-2 rounded-2xl bg-amber-500/20 border border-amber-300/40 text-amber-100 text-xs leading-snug flex items-center gap-2 backdrop-blur-md">
+                    <div className="mt-3 max-w-xs px-3.5 py-2 rounded-2xl bg-[#451A03] border border-amber-300/40 text-amber-100 text-xs leading-snug flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
                       <span>
                         Camera notice: <strong>{mediaWarningReason}</strong> (voice active)
@@ -3106,7 +3119,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
 
                   {/* STUN-only fallback notice */}
                   {isStunFallback && !isFailureTerminalState && (
-                    <div className="mt-2.5 max-w-xs px-3.5 py-2 rounded-2xl bg-amber-500/20 border border-amber-300/40 text-amber-100 text-xs leading-snug flex items-center gap-2 backdrop-blur-md">
+                    <div className="mt-2.5 max-w-xs px-3.5 py-2 rounded-2xl bg-[#451A03] border border-amber-300/40 text-amber-100 text-xs leading-snug flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
                       <span>
                         Calls may not connect on some mobile networks without relay servers.
@@ -3143,7 +3156,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
                         <button
                           type="button"
                           onClick={handleEndCall}
-                          className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white font-semibold text-sm border border-white/25 backdrop-blur-md transition-all cursor-pointer"
+                          className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#1E293B] hover:bg-[#334155] text-white font-semibold text-sm border border-white/25 transition-all cursor-pointer"
                         >
                           <span>Close</span>
                         </button>
@@ -3156,7 +3169,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
 
             {/* Non-intrusive top pill during active video if camera warning or STUN-only fallback is active */}
             {showRemoteVideo && (mediaWarningReason || isStunFallback) && (
-              <div className="absolute top-16 lg:top-4 left-1/2 -translate-x-1/2 z-20 max-w-[90%] px-3.5 py-1.5 rounded-full bg-amber-950/85 border border-amber-400/40 text-amber-100 text-[11px] font-medium flex items-center gap-1.5 shadow-lg backdrop-blur-md">
+              <div className="absolute top-16 lg:top-4 left-1/2 -translate-x-1/2 z-20 max-w-[90%] px-3.5 py-1.5 rounded-full bg-amber-950 border border-amber-400/40 text-amber-100 text-[11px] font-medium flex items-center gap-1.5 shadow-lg">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-300" />
                 <span className="truncate">
                   {mediaWarningReason
@@ -3222,7 +3235,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
                 </span>
               </div>
             )}
-            <div className="hidden lg:flex items-center gap-1.5 absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-[11px] font-semibold text-white">
+            <div className="hidden lg:flex items-center gap-1.5 absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-[#0F172A] border border-white/15 text-[11px] font-semibold text-white">
               <span>{isScreenSharing ? 'Sharing screen' : 'You'}</span>
               {isMuted && <MicOff className="w-3 h-3 text-rose-400" />}
             </div>
@@ -3231,7 +3244,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
           {/* Desktop 2-Person In-Call DM Chat Mini Drawer */}
           {showInCallChat && (
             <div
-              className="hidden lg:flex flex-col absolute bottom-24 right-6 z-40 w-80 max-h-[22rem] rounded-3xl bg-slate-950/92 backdrop-blur-xl border border-white/20 shadow-2xl overflow-hidden text-white"
+              className="hidden lg:flex flex-col absolute bottom-24 right-6 z-40 w-80 max-h-[22rem] rounded-3xl bg-slate-950 border border-white/20 shadow-2xl overflow-hidden text-white"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between px-4 py-3 border-b border-white/12">
@@ -3318,7 +3331,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         {/* Live Captions Overlay (when active on desktop) */}
         {isCaptionsActive && transcript.length > 0 && (
           <div className="hidden lg:block absolute bottom-24 left-1/2 -translate-x-1/2 z-30 max-w-xl w-full px-4 pointer-events-none">
-            <div className="bg-slate-950/85 backdrop-blur-md border border-white/15 rounded-2xl px-4 py-2.5 text-center shadow-xl">
+            <div className="bg-slate-950 border border-white/15 rounded-2xl px-4 py-2.5 text-center shadow-xl">
               <p className="text-xs text-cyan-300 font-semibold">
                 {transcript[transcript.length - 1].speaker}
               </p>
@@ -3506,7 +3519,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         {/* MOBILE & TABLET (< 1024px) IN-CALL CHAT BOTTOM SHEET */}
         {showInCallChat && (
           <div
-            className="lg:hidden fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end justify-center"
+            className="lg:hidden fixed inset-0 z-50 bg-black/70 flex items-end justify-center"
             onClick={() => setShowInCallChat(false)}
           >
             <div
@@ -3594,7 +3607,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         {/* MOBILE & TABLET (< 1024px) MORE MENU BOTTOM SHEET (Chat, Reactions, Share Screen on tablet only, Captions, AI Notes, Diagnostics) */}
         {showMobileMoreSheet && (
           <div
-            className="lg:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end justify-center"
+            className="lg:hidden fixed inset-0 z-50 bg-black/70 flex items-end justify-center"
             onClick={() => setShowMobileMoreSheet(false)}
           >
             <div
@@ -3759,7 +3772,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
       {/* Confirmation Dialog when pressing Esc during an active call */}
       {showLeaveConfirm && (
         <div
-          className="fixed inset-0 z-[110] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[110] bg-black/75 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Leave call confirmation"
@@ -3795,7 +3808,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
 
       {/* AI Meeting Minutes Drawer */}
       {showMinutesDrawer && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-5 shadow-2xl flex flex-col max-h-[80dvh]">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div className="flex items-center gap-2">

@@ -191,6 +191,7 @@ export const WinnersWallView: React.FC<WinnersWallViewProps> = ({
                           <img
                             src={winner.photoURL}
                             alt={winner.displayName}
+                            loading="lazy"
                             className="w-full h-full object-cover"
                           />
                         ) : (

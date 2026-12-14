@@ -9,6 +9,7 @@ import {
 } from 'firebase/firestore';
 import { db, getCachedUserProfile, setCachedUserProfile } from '../firebase';
 import { Post, UserProfile } from '../types';
+import { normalizePostDocument } from './postService';
 
 export const MAX_PINNED_POSTS = 3;
 
@@ -58,7 +59,7 @@ export async function fetchPinnedPostsByIds(ids: string[]): Promise<Post[]> {
   snap.docs.forEach((d) => {
     const data = d.data() as Record<string, any>;
     if (data.isHidden === true || data.moderationStatus === 'removed') return;
-    byId.set(d.id, { ...(data as Post), id: d.id });
+    byId.set(d.id, normalizePostDocument(d.id, data));
   });
 
   const ordered: Post[] = [];

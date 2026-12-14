@@ -40,6 +40,7 @@ export const SparkUploadQueueBanner: React.FC<SparkUploadQueueBannerProps> = ({
                       <img
                         src={job.previewThumbUrl}
                         alt="Spark preview"
+                        loading="lazy"
                         className="w-full h-full object-cover"
                       />
                     ) : (
@@ -57,7 +58,7 @@ export const SparkUploadQueueBanner: React.FC<SparkUploadQueueBannerProps> = ({
                         ) : isFailed ? (
                           <AlertCircle size={14} className="text-rose-600 shrink-0" />
                         ) : (
-                          <Flame size={14} className="text-[#2563EB] animate-pulse shrink-0" />
+                          <Flame size={14} className="text-[#2563EB] shrink-0" />
                         )}
                         <span className="truncate">{job.statusText}</span>
                       </span>
@@ -145,6 +146,7 @@ export const SparkUploadQueueBanner: React.FC<SparkUploadQueueBannerProps> = ({
                     <img
                       src={job.previewThumbUrl}
                       alt="Spark thumbnail"
+                      loading="lazy"
                       className="w-full h-full object-cover"
                     />
                   ) : (
@@ -162,7 +164,7 @@ export const SparkUploadQueueBanner: React.FC<SparkUploadQueueBannerProps> = ({
                       ) : isFailed ? (
                         <AlertCircle size={14} className="text-rose-600 shrink-0" />
                       ) : (
-                        <Flame size={14} className="text-[#2563EB] animate-pulse shrink-0" />
+                        <Flame size={14} className="text-[#2563EB] shrink-0" />
                       )}
                       <span className="truncate">{job.statusText}</span>
                     </span>

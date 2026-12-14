@@ -14,6 +14,7 @@ import {
 import { db, isFirestoreQuotaError, notifyQuotaExceeded } from '../firebase';
 import { Post, Spark, UserProfile } from '../types';
 import { fetchPinnedPostsByIds, getEffectivePinnedPostIds } from './pinnedPostsService';
+import { normalizePostDocument, normalizeSparkDocument } from './postService';
 
 export const PROFILE_POSTS_PAGE_SIZE = 12;
 
@@ -93,6 +94,30 @@ export function updateCachedProfilePost(uid: string, updatedPost: Post): void {
   entry.updatedAt = Date.now();
 }
 
+export function prependCachedProfilePost(uid: string, newPost: Post): void {
+  const entry = getProfileCacheEntry(uid);
+  if (!entry) return;
+  const existing = entry.posts || [];
+  entry.posts = [newPost, ...existing.filter((p) => p.id !== newPost.id)];
+  entry.postsLoaded = true;
+  entry.updatedAt = Date.now();
+}
+
+export function removeCachedProfilePost(uid: string, postId: string): void {
+  const entry = getProfileCacheEntry(uid);
+  if (!entry) return;
+  if (entry.posts) {
+    entry.posts = entry.posts.filter((p) => p.id !== postId);
+  }
+  if (entry.pinnedPosts) {
+    entry.pinnedPosts = entry.pinnedPosts.filter((p) => p.id !== postId);
+  }
+  if (entry.savedPosts) {
+    entry.savedPosts = entry.savedPosts.filter((p) => p.id !== postId);
+  }
+  entry.updatedAt = Date.now();
+}
+
 export function invalidateProfilePostsCache(uid: string): void {
   const entry = sectionCache.get(uid);
   if (!entry) return;
@@ -144,6 +169,7 @@ export async function loadProfilePostsPage(
 
   try {
     let snap;
+    let usedUnorderedFallback = false;
     const baseCollection = collection(db, 'posts');
     try {
       const q =
@@ -168,24 +194,34 @@ export async function loadProfilePostsPage(
         String(indexErr?.message || '').toLowerCase().includes('index')
       ) {
         // Fallback when composite index (authorId + createdAt) is still building
+        usedUnorderedFallback = true;
         snap = await getDocs(
-          query(baseCollection, where('authorId', '==', uid), limit(Math.max(pageSize * 2, 24)))
+          query(baseCollection, where('authorId', '==', uid), limit(60))
         );
       } else {
         throw indexErr;
       }
     }
 
+    const toMs = (p: Post) => {
+      const ms = new Date(p.createdAt || 0).getTime();
+      return Number.isFinite(ms) ? ms : 0;
+    };
+
     const fetched = filterVisiblePosts(
-      snap.docs.map((d) => ({ ...(d.data() as Post), id: d.id }))
-    ).sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      snap.docs.map((d) => normalizePostDocument(d.id, d.data() as Record<string, any>))
+    ).sort((a, b) => {
+      const diff = toMs(b) - toMs(a);
+      return diff !== 0 ? diff : b.id.localeCompare(a.id);
+    });
 
     const prevPosts = options.loadMore && existing?.posts ? existing.posts : [];
     const seen = new Set(prevPosts.map((p) => p.id));
     const merged = [...prevPosts, ...fetched.filter((p) => !seen.has(p.id))];
 
-    const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-    const hasMore = snap.docs.length === pageSize;
+    const lastDoc =
+      !usedUnorderedFallback && snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    const hasMore = !usedUnorderedFallback && snap.docs.length === pageSize;
 
     patchProfileCacheEntry(uid, {
       posts: merged,
@@ -258,7 +294,7 @@ export async function loadProfileSparks(uid: string): Promise<Spark[]> {
     );
     const nowMs = Date.now();
     const sparks = snap.docs
-      .map((d) => ({ id: d.id, ...d.data() } as Spark))
+      .map((d) => normalizeSparkDocument(d.id, d.data() as Record<string, any>))
       .filter((sp) => !sp.expiresAt || new Date(sp.expiresAt).getTime() > nowMs)
       .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
 
@@ -280,12 +316,20 @@ export async function loadProfileFollowers(uid: string): Promise<string[]> {
   }
 
   try {
-    const snap = await getDocs(
-      query(collection(db, 'follows'), where('targetUserId', '==', uid), limit(100))
-    );
-    const ids = Array.from(
-      new Set(snap.docs.map((d) => String(d.data().followerId || '')).filter(Boolean))
-    );
+    const [canonicalSnap, legacySnap] = await Promise.all([
+      getDocs(query(collection(db, 'follows'), where('followingId', '==', uid), limit(100))),
+      getDocs(query(collection(db, 'follows'), where('targetUserId', '==', uid), limit(100)))
+    ]);
+    const idSet = new Set<string>();
+    canonicalSnap.docs.forEach((d) => {
+      const fid = String(d.data().followerId || '');
+      if (fid) idSet.add(fid);
+    });
+    legacySnap.docs.forEach((d) => {
+      const fid = String(d.data().followerId || '');
+      if (fid) idSet.add(fid);
+    });
+    const ids = Array.from(idSet);
     patchProfileCacheEntry(uid, { followers: ids, followersLoaded: true });
     return ids;
   } catch (err) {
@@ -328,7 +372,7 @@ export async function loadProfileSavedPosts(
         query(collection(db, 'posts'), where(documentId(), 'in', chunk))
       );
       snap.docs.forEach((d) => {
-        results.push({ ...(d.data() as Post), id: d.id });
+        results.push(normalizePostDocument(d.id, d.data() as Record<string, any>));
       });
     }
     const byId = new Map(filterVisiblePosts(results).map((p) => [p.id, p]));
@@ -365,7 +409,7 @@ export async function loadProfileTaggedPosts(
       query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(40))
     );
     const tagged = filterVisiblePosts(
-      recentSnap.docs.map((d) => ({ ...(d.data() as Post), id: d.id }))
+      recentSnap.docs.map((d) => normalizePostDocument(d.id, d.data() as Record<string, any>))
     ).filter(
       (p) =>
         p.authorId !== uid &&

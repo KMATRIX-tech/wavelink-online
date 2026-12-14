@@ -238,39 +238,32 @@ export async function toggleFollowUser(
 ): Promise<boolean> {
   if (followerId === targetUserId) return false;
 
-  const followId = `follow_${followerId}_${targetUserId}`;
-  const legacyFollowId = `${followerId}_${targetUserId}`;
+  const followId = `${followerId}_${targetUserId}`;
+  const legacyFollowId = `follow_${followerId}_${targetUserId}`;
   const followRef = doc(db, 'follows', followId);
   const legacyFollowRef = doc(db, 'follows', legacyFollowId);
   const followerUserRef = doc(db, 'users', followerId);
 
   let isFollowingNow = currentlyFollowing;
-  let hasDirectDoc = true;
-  let hasLegacyDoc = false;
 
   if (typeof isFollowingNow !== 'boolean') {
     const [directSnap, legacySnap] = await Promise.all([
       getDoc(followRef),
       getDoc(legacyFollowRef)
     ]);
-    hasDirectDoc = directSnap.exists();
-    hasLegacyDoc = legacySnap.exists();
-    isFollowingNow = hasDirectDoc || hasLegacyDoc;
+    isFollowingNow = directSnap.exists() || legacySnap.exists();
   }
 
   if (isFollowingNow) {
     // Unfollow
-    const deletePromises: Promise<unknown>[] = [
+    await Promise.all([
       deleteDoc(followRef).catch(() => {}),
+      deleteDoc(legacyFollowRef).catch(() => {}),
       updateDoc(followerUserRef, {
         followingIds: arrayRemove(targetUserId),
         updatedAt: new Date().toISOString()
       })
-    ];
-    if (hasLegacyDoc || typeof currentlyFollowing === 'boolean') {
-      deletePromises.push(deleteDoc(legacyFollowRef).catch(() => {}));
-    }
-    await Promise.all(deletePromises);
+    ]);
     return false; // Not following anymore
   } else {
     // Follow
@@ -278,12 +271,13 @@ export async function toggleFollowUser(
       id: followId,
       followerId,
       followerName,
+      followingId: targetUserId,
       targetUserId,
       targetUserName,
       createdAt: new Date().toISOString()
     };
     await Promise.all([
-      setDoc(followRef, followData),
+      setDoc(followRef, followData, { merge: true }),
       updateDoc(followerUserRef, {
         followingIds: arrayUnion(targetUserId),
         updatedAt: new Date().toISOString()

@@ -610,7 +610,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                   <div className="flex items-center gap-2">
                     <span
                       className={`w-2.5 h-2.5 rounded-full ${
-                        isRecordingVoice ? 'bg-rose-500 animate-pulse' : 'bg-[var(--accent-primary)]'
+                        isRecordingVoice ? 'bg-rose-500' : 'bg-[var(--accent-primary)]'
                       }`}
                     />
                     <span className="text-xs font-extrabold text-[var(--text-primary)] tabular-nums">

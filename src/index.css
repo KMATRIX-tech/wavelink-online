@@ -694,7 +694,7 @@ html[data-keyboard-open="true"] .wavelink-chat-shell {
 
 .wavelink-waveform-bar--playing {
   transform-origin: center;
-  animation: wavelink-waveform-bounce 0.85s ease-in-out infinite;
+  animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -807,8 +807,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     #22c55e
   );
   filter: blur(18px) saturate(1.45);
-  animation: wavelinkCallAuraBreathe 3.2s ease-in-out infinite;
-  will-change: transform, opacity;
+  opacity: 0.72;
   pointer-events: none;
 }
 
@@ -832,8 +831,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
 }
 
 .wavelink-call-avatar-heartbeat {
-  animation: wavelinkCallAvatarPulse 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-  will-change: transform;
+  animation: none;
 }
 
 .wavelink-call-pulse-ring {
@@ -841,8 +839,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
   box-shadow:
     0 0 18px color-mix(in srgb, var(--accent-primary, #3b82f6) 65%, #22d3ee),
     inset 0 0 12px rgba(52, 211, 153, 0.35);
-  animation: wavelinkCallPulseRing 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
-  will-change: transform, opacity;
+  opacity: 0.45;
   pointer-events: none;
 }
 
@@ -851,16 +848,14 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
   box-shadow:
     0 0 20px color-mix(in srgb, var(--accent-secondary, #a855f7) 65%, #f472b6),
     inset 0 0 12px rgba(34, 211, 238, 0.3);
-  animation: wavelinkCallPulseRing 2.1s cubic-bezier(0.16, 1, 0.3, 1) 0.7s infinite;
-  will-change: transform, opacity;
+  opacity: 0.3;
   pointer-events: none;
 }
 
 .wavelink-call-pulse-ring--third {
   border: 2px solid color-mix(in srgb, #f472b6 55%, #fbbf24);
   box-shadow: 0 0 18px rgba(244, 114, 182, 0.55);
-  animation: wavelinkCallPulseRing 2.1s cubic-bezier(0.16, 1, 0.3, 1) 1.4s infinite;
-  will-change: transform, opacity;
+  opacity: 0.2;
   pointer-events: none;
 }
 
@@ -1049,9 +1044,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: rgba(15, 23, 42, 0.52);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: #0F172A;
     border: 1px solid rgba(255, 255, 255, 0.22);
     color: #ffffff;
     transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
@@ -1075,9 +1068,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     min-height: 44px;
     padding: 0.5rem 0.875rem;
     border-radius: 9999px;
-    background: rgba(255, 255, 255, 0.14);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: #1E293B;
     border: 1px solid rgba(255, 255, 255, 0.24);
     color: #ffffff;
     font-size: 0.78rem;
@@ -1088,7 +1079,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
 
   .wavelink-incoming-call-reply-btn:active {
     transform: scale(0.96);
-    background: rgba(255, 255, 255, 0.24);
+    background: #334155;
   }
 
   .wavelink-incoming-call-mode-toggle {
@@ -1096,9 +1087,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     align-items: center;
     padding: 0.25rem;
     border-radius: 9999px;
-    background: rgba(15, 23, 42, 0.58);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: #0F172A;
     border: 1px solid rgba(255, 255, 255, 0.18);
     gap: 0.25rem;
     margin-bottom: 1rem;
@@ -1263,9 +1252,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     max-width: calc(100vw - max(1rem, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)));
     padding: 0.5rem 0.625rem;
     border-radius: 1.75rem;
-    background: rgba(10, 15, 28, 0.84);
-    backdrop-filter: blur(20px) saturate(150%);
-    -webkit-backdrop-filter: blur(20px) saturate(150%);
+    background: #0A0F1C;
     border: 1px solid rgba(255, 255, 255, 0.16);
     box-shadow: 0 16px 38px rgba(0, 0, 0, 0.52);
     display: flex;
@@ -1469,8 +1456,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     max-width: 28rem;
     border-radius: 2rem;
     padding: 2rem 1.75rem;
-    background: rgba(13, 19, 34, 0.78);
-    backdrop-filter: blur(24px);
+    background: #0D1322;
     border: 1px solid rgba(255, 255, 255, 0.2);
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
     display: flex;
@@ -1555,8 +1541,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     inset: 0;
     z-index: 95;
     padding: 1rem;
-    background-color: rgba(7, 11, 20, 0.85);
-    backdrop-filter: blur(18px);
+    background-color: #070B14;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1642,8 +1627,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     width: min(calc(100vw - 3rem), 26rem);
     padding: 0.625rem 0.875rem;
     border-radius: 1.75rem;
-    background: rgba(10, 15, 28, 0.84);
-    backdrop-filter: blur(20px);
+    background: #0A0F1C;
     border: 1px solid rgba(255, 255, 255, 0.16);
     display: flex;
     align-items: center;
@@ -1965,8 +1949,6 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     background: var(--chat-header-bg, var(--bg-surface)) !important;
     border-color: var(--chat-header-border, var(--border-hairline)) !important;
     color: var(--chat-header-text, var(--text-primary)) !important;
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
     transition: background 250ms ease, border-color 250ms ease, color 250ms ease;
   }
 
@@ -1982,8 +1964,6 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
   .wavelink-chat-center-col[data-chat-themed="true"] .wavelink-chat-input-bar {
     background: var(--chat-input-bg, var(--bg-surface)) !important;
     border-color: var(--chat-input-border, var(--border-hairline)) !important;
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
     transition: background 250ms ease, border-color 250ms ease;
   }
 
@@ -2025,9 +2005,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     align-items: center;
     justify-content: center;
     padding: 1.5rem;
-    background: rgba(2, 6, 23, 0.30);
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
+    background: rgba(2, 6, 23, 0.72);
   }
 
   .wavelink-chat-theme-sheet {
@@ -2060,9 +2038,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     align-items: center;
     justify-content: center;
     padding: 2rem;
-    background-color: rgba(6, 10, 20, 0.72);
-    backdrop-filter: blur(22px) saturate(140%);
-    -webkit-backdrop-filter: blur(22px) saturate(140%);
+    background-color: #060A14;
     color: #ffffff;
     overflow: hidden;
   }
@@ -2093,9 +2069,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     max-width: 29rem;
     border-radius: 2rem;
     padding: 2.25rem 2rem;
-    background: rgba(13, 19, 35, 0.8);
-    backdrop-filter: blur(28px) saturate(150%);
-    -webkit-backdrop-filter: blur(28px) saturate(150%);
+    background: #0D1323;
     border: 1px solid rgba(255, 255, 255, 0.22);
     box-shadow: 0 32px 72px rgba(0, 0, 0, 0.62);
     display: flex;
@@ -2200,9 +2174,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     inset: 0;
     z-index: 95;
     padding: 1.5rem 2rem;
-    background-color: rgba(6, 10, 20, 0.68);
-    backdrop-filter: blur(22px) saturate(135%);
-    -webkit-backdrop-filter: blur(22px) saturate(135%);
+    background-color: #060A14;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2309,9 +2281,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     max-width: calc(100% - 2.5rem);
     padding: 0.55rem 0.75rem;
     border-radius: 9999px;
-    background: rgba(15, 20, 32, 0.88);
-    backdrop-filter: blur(22px) saturate(150%);
-    -webkit-backdrop-filter: blur(22px) saturate(150%);
+    background: #0F1420;
     border: 1px solid rgba(255, 255, 255, 0.16);
     box-shadow: 0 20px 44px rgba(0, 0, 0, 0.58);
     display: flex;
@@ -2407,9 +2377,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     max-width: 21rem;
     border-radius: 1.25rem;
     padding: 0.5rem;
-    background: rgba(12, 17, 30, 0.94);
-    backdrop-filter: blur(24px);
-    -webkit-backdrop-filter: blur(24px);
+    background: #0C111E;
     border: 1px solid rgba(255, 255, 255, 0.18);
     box-shadow: 0 24px 52px rgba(0, 0, 0, 0.65);
     color: #ffffff;
@@ -2525,16 +2493,16 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
 }
 
 .pro-aura-gold {
-  animation: pulse-gold 3s infinite ease-in-out;
+  box-shadow: 0 0 0 2px #f59e0b, 0 0 10px rgba(245, 158, 11, 0.35);
 }
 .pro-aura-neon {
-  animation: pulse-neon 3s infinite ease-in-out;
+  box-shadow: 0 0 0 2px #0284c7, 0 0 10px rgba(2, 132, 199, 0.35);
 }
 .pro-aura-emerald {
-  animation: pulse-emerald 3s infinite ease-in-out;
+  box-shadow: 0 0 0 2px #0d9488, 0 0 10px rgba(13, 148, 136, 0.35);
 }
 .pro-aura-cosmic {
-  animation: pulse-cosmic 3s infinite ease-in-out;
+  box-shadow: 0 0 0 2px #2563eb, 0 0 10px rgba(37, 99, 235, 0.35);
 }
 
 /* Reaction Click Pop & Burst Animations */
@@ -2781,9 +2749,7 @@ html[data-simple-mode="true"] textarea {
   flex-direction: column;
   border-radius: 1.75rem 1.75rem 0 0;
   background-color: var(--bg-surface);
-  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  background: var(--bg-surface);
   border-top: 1px solid var(--border-hairline);
   box-shadow: 0 -18px 48px rgba(12, 10, 9, 0.32);
   color: var(--text-primary);
@@ -2829,9 +2795,7 @@ html[data-simple-mode="true"] textarea {
   flex-direction: column;
   border-radius: 1.75rem 1.75rem 0 0;
   background-color: var(--bg-surface);
-  background: color-mix(in srgb, var(--bg-surface) 90%, transparent);
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  background: var(--bg-surface);
   border-top: 1px solid var(--border-hairline);
   box-shadow: 0 -18px 48px rgba(12, 10, 9, 0.32);
   color: var(--text-primary);
@@ -2861,9 +2825,7 @@ html[data-simple-mode="true"] textarea {
   bottom: 0;
   z-index: 20;
   flex-shrink: 0;
-  background-color: color-mix(in srgb, var(--bg-surface) 96%, transparent);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background-color: var(--bg-surface);
   border-top: 1px solid var(--border-hairline);
   padding: 0.625rem 0.875rem max(0.625rem, env(safe-area-inset-bottom, 0px));
 }
@@ -2910,9 +2872,7 @@ html[data-keyboard-open="true"] .wavelink-comments-input-footer {
     justify-content: center;
     align-items: center;
     padding: 1.5rem;
-    background-color: rgba(12, 10, 9, 0.52);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    background-color: rgba(12, 10, 9, 0.72);
   }
 
   .wavelink-share-sheet {
@@ -3891,18 +3851,12 @@ html.wl-lite .wavelink-profile-slide-screen {
 }
 
 .wavelink-glass-pill-nav {
-  background: linear-gradient(
-    135deg,
-    rgba(15, 23, 42, 0.84) 0%,
-    rgba(15, 23, 42, 0.72) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: #0F172A;
+  border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow:
     0 18px 42px -8px rgba(2, 6, 23, 0.58),
     0 4px 16px -2px rgba(37, 99, 235, 0.18),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.36);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.28);
 }
 
 /* Soft glowing pastel gradient circle for the centre Create '+' button in mobile pill nav */
@@ -4132,7 +4086,7 @@ html[data-battery-saver="true"] .wavelink-float-gentle {
 }
 
 .wavelink-presence-pulse {
-  animation: wavelinkPresencePulse 2.4s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+  animation: none;
 }
 
 html[data-lite-mode="true"] .wavelink-presence-pulse,
@@ -4632,8 +4586,6 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     background: var(--chat-header-bg, var(--bg-surface)) !important;
     border-color: var(--chat-header-border, var(--border-hairline)) !important;
     color: var(--chat-header-text, var(--text-primary)) !important;
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
     transition: background 250ms ease, border-color 250ms ease, color 250ms ease;
   }
 
@@ -4804,9 +4756,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     align-items: center;
     justify-content: center;
     padding: 1.5rem;
-    background: rgba(2, 6, 23, 0.28);
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
+    background: rgba(2, 6, 23, 0.72);
   }
 
   .wavelink-chat-theme-sheet {
@@ -5305,10 +5255,8 @@ html.dark .wavelink-feed-vivid-bg {
 }
 
 .wavelink-msg-glass-header {
-  background: color-mix(in srgb, var(--bg-surface) 84%, transparent);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  border-bottom: 1px solid color-mix(in srgb, var(--border-hairline) 85%, rgba(255, 255, 255, 0.08));
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-hairline);
 }
 
 .wavelink-msg-glass-circle-btn {

@@ -56,7 +56,7 @@ export const CelebrationBanner: React.FC = () => {
             language === 'sw'
               ? 'Asante kwa kumuunga mkono mtayarishaji huyu wa Afrika Mashariki.'
               : 'Thank you for encouraging and uplifting this creator.',
-          icon: <Heart size={24} className="text-rose-500 fill-rose-500 animate-bounce" />,
+          icon: <Heart size={24} className="text-rose-500 fill-rose-500" />,
           iconBg: 'bg-rose-100 dark:bg-rose-950/60'
         };
       } else {
@@ -67,7 +67,7 @@ export const CelebrationBanner: React.FC = () => {
             language === 'sw'
               ? 'Sasa utaona hadithi na machapisho yao mapya kwanza kwenye ukurasa wako.'
               : 'You will now see their latest stories and moments right in your feed.',
-          icon: <UserPlus size={24} className="text-emerald-600 animate-pulse" />,
+          icon: <UserPlus size={24} className="text-emerald-600" />,
           iconBg: 'bg-emerald-100 dark:bg-emerald-950/60'
         };
       }

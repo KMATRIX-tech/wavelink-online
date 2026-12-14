@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { db, batchCacheUserProfiles, handleFirestoreError, OperationType } from '../firebase';
-import { collection, query, orderBy, limit, getDocs } from 'firebase/firestore';
+import { collection, query, where, orderBy, limit, getDocs } from 'firebase/firestore';
 import { UserProfile, Post, ActiveTab } from '../types';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -71,13 +71,13 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
   const hasFetchedSearchData = useRef(false);
   const [isSearchingData, setIsSearchingData] = useState(false);
 
-  // Lazy fetch users & posts only when search bar is opened, bounded to 25 each
+  // Lazy fetch users & posts only when search bar is opened (no orderBy on users so docs missing createdAt are included)
   const fetchSearchIndex = useCallback(async () => {
     if (hasFetchedSearchData.current) return;
     hasFetchedSearchData.current = true;
     setIsSearchingData(true);
     try {
-      const usersQ = query(collection(db, 'users'), limit(25));
+      const usersQ = query(collection(db, 'users'), limit(100));
       const postsQ = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(25));
 
       const [usersSnap, postsSnap] = await Promise.allSettled([
@@ -119,6 +119,54 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
     }
   }, [isOpen, searchTerm, fetchSearchIndex]);
 
+  // Supplementary prefix search when user types >= 2 chars so accounts outside the initial 100 are also found
+  useEffect(() => {
+    const cleanQ = searchTerm.trim().replace(/^@+/, '');
+    if (cleanQ.length < 2) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const lowerQ = cleanQ.toLowerCase();
+      const capQ = cleanQ.charAt(0).toUpperCase() + cleanQ.slice(1);
+      const queries = [
+        query(collection(db, 'users'), where('displayNameLower', '>=', lowerQ), where('displayNameLower', '<=', lowerQ + '\uf8ff'), limit(10)),
+        query(collection(db, 'users'), where('usernameLower', '>=', lowerQ), where('usernameLower', '<=', lowerQ + '\uf8ff'), limit(10)),
+        query(collection(db, 'users'), where('emailLower', '>=', lowerQ), where('emailLower', '<=', lowerQ + '\uf8ff'), limit(10)),
+        query(collection(db, 'users'), where('email', '>=', lowerQ), where('email', '<=', lowerQ + '\uf8ff'), limit(10)),
+        query(collection(db, 'users'), where('displayName', '>=', cleanQ), where('displayName', '<=', cleanQ + '\uf8ff'), limit(10)),
+        query(collection(db, 'users'), where('username', '>=', lowerQ), where('username', '<=', lowerQ + '\uf8ff'), limit(10)),
+        query(collection(db, 'users'), where('username', '>=', '@' + lowerQ), where('username', '<=', '@' + lowerQ + '\uf8ff'), limit(10))
+      ];
+      if (capQ !== cleanQ) {
+        queries.push(
+          query(collection(db, 'users'), where('displayName', '>=', capQ), where('displayName', '<=', capQ + '\uf8ff'), limit(10)),
+          query(collection(db, 'users'), where('username', '>=', '@' + capQ), where('username', '<=', '@' + capQ + '\uf8ff'), limit(10))
+        );
+      }
+      const snaps = await Promise.all(queries.map((q) => getDocs(q).catch(() => null)));
+      if (cancelled) return;
+      const additions: UserProfile[] = [];
+      snaps.forEach((snap) => {
+        if (!snap) return;
+        snap.forEach((d) => {
+          additions.push({ id: d.id, ...(d.data() as Omit<UserProfile, 'id'>) } as UserProfile);
+        });
+      });
+      if (additions.length > 0) {
+        batchCacheUserProfiles(additions);
+        setAllUsers((prev) => {
+          const byId = new Map(prev.map((u) => [u.id, u]));
+          additions.forEach((u) => byId.set(u.id, u));
+          return Array.from(byId.values());
+        });
+      }
+    }, 320);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchTerm]);
+
   // Keyboard shortcut listener (Cmd/Ctrl+K or '/' opens search, 'Escape' closes)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -154,6 +202,7 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
 
   // Filter matching entities
   const cleanQuery = searchTerm.trim().toLowerCase();
+  const cleanHandleQuery = cleanQuery.replace(/^@+/, '');
 
   const matchedUsers = cleanQuery
     ? allUsers.filter((u) => {
@@ -163,10 +212,15 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
         if (shouldHideTeenFromSearch(u, userProfile, isConnected, isAdmin)) {
           return false;
         }
+        const dName = (u.displayNameLower || u.displayName || '').toLowerCase();
+        const uName = (u.usernameLower || u.username || '').replace(/^@+/, '').toLowerCase();
+        const uEmail = (u.emailLower || u.email || '').toLowerCase();
         return (
-          (u.displayName || '').toLowerCase().includes(cleanQuery) ||
+          dName.includes(cleanQuery) ||
+          (cleanHandleQuery.length > 0 && uName.includes(cleanHandleQuery)) ||
           (u.username || '').toLowerCase().includes(cleanQuery) ||
-          (u.email || '').toLowerCase().includes(cleanQuery) ||
+          uEmail.startsWith(cleanQuery) ||
+          uEmail.includes(cleanQuery) ||
           (u.bio || '').toLowerCase().includes(cleanQuery)
         );
       })

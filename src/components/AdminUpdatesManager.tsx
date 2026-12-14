@@ -1176,6 +1176,7 @@ export const AdminUpdatesManager: React.FC = () => {
                     <img
                       src={imageUrl}
                       alt="Update attachment preview"
+                      loading="lazy"
                       className="w-full max-h-64 object-cover"
                     />
                   </div>

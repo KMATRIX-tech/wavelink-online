@@ -196,8 +196,8 @@ function evaluateFeedVideoPlayers(): void {
     item.entry.setAllowedToLoad(isNear);
   });
 
-  // 4. Enforce single active playing video
-  const blockAutoplay = shouldBlockVideoAutoplay();
+  // 4. Enforce single active playing video (and pause all when tab is hidden)
+  const blockAutoplay = shouldBlockVideoAutoplay() || (typeof document !== 'undefined' && document.hidden);
   const nextActiveInstanceId =
     !blockAutoplay && bestVisibleIndex !== -1 ? entries[bestVisibleIndex].entry.instanceId : null;
 

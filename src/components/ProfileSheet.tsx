@@ -188,7 +188,16 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
                 where('usernameLower', '==', lower),
                 limit(1)
               );
-              const snap = await getDocs(q);
+              let snap = await getDocs(q);
+              if (snap.empty) {
+                snap = await getDocs(
+                  query(
+                    collection(db, 'users'),
+                    where('username', 'in', [lower, `@${lower}`]),
+                    limit(1)
+                  )
+                );
+              }
               if (!snap.empty) {
                 uid = snap.docs[0].id;
               }

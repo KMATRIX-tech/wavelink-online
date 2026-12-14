@@ -55,7 +55,8 @@ import { Post, PostComment, Announcement, ReactionType, UserProfile } from '../t
 import {
   normalizePostDocument,
   mergeRecentlyCreatedPosts,
-  isRecentlyCreatedPost
+  isRecentlyCreatedPost,
+  removeRecentlyCreatedPost
 } from '../services/postService';
 import {
   syncChallengePostLike,
@@ -646,12 +647,16 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [suggestedMembers, setSuggestedMembers] = useState<UserProfile[]>([]);
   const [followedIds, setFollowedIds] = useState<string[]>(userProfile?.followingIds || []);
 
-  // Feed Pagination & Refresh State (10 posts at a time + startAfter)
+  // Feed Pagination & Refresh State (12 posts at a time + startAfter)
   const [lastVisibleDoc, setLastVisibleDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMorePosts, setHasMorePosts] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const loadMoreTriggerRef = useRef<HTMLDivElement | null>(null);
+  const deletedPostIdsRef = useRef<Set<string>>(new Set());
+  const hasPaginatedRef = useRef<boolean>(false);
+  const postsRef = useRef<Post[]>([]);
+  postsRef.current = posts;
 
   useEffect(() => {
     if (userProfile?.followingIds) {
@@ -748,13 +753,28 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
     try {
       await updateUserProfile({ followingIds: nextFollowing });
+      const followDocId = `${currentUser.uid}_${targetUser.id}`;
+      const legacyFollowDocId = `follow_${currentUser.uid}_${targetUser.id}`;
       if (!isAlreadyFollowing) {
         triggerCelebration('follow');
-        await setDoc(doc(db, 'follows', `${currentUser.uid}_${targetUser.id}`), {
-          followerId: currentUser.uid,
-          followingId: targetUser.id,
-          createdAt: new Date().toISOString()
-        });
+        await setDoc(
+          doc(db, 'follows', followDocId),
+          {
+            id: followDocId,
+            followerId: currentUser.uid,
+            followerName: userProfile?.displayName || currentUser.displayName || 'Waver',
+            followingId: targetUser.id,
+            targetUserId: targetUser.id,
+            targetUserName: targetUser.displayName || undefined,
+            createdAt: new Date().toISOString()
+          },
+          { merge: true }
+        );
+      } else {
+        await Promise.all([
+          deleteDoc(doc(db, 'follows', followDocId)).catch(() => {}),
+          deleteDoc(doc(db, 'follows', legacyFollowDocId)).catch(() => {})
+        ]);
       }
     } catch (err) {
       setFollowedIds(previousFollowedIds);
@@ -821,8 +841,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
       feedSessionCache.posts.length > 0 &&
       Date.now() - feedSessionCache.postsFetchedAt < FEED_SESSION_CACHE_TTL_MS
     ) {
-      const syncedCached = mergeRecentlyCreatedPosts(feedSessionCache.posts);
+      const syncedCached = mergeRecentlyCreatedPosts(feedSessionCache.posts).filter(
+        (p) => !deletedPostIdsRef.current.has(p.id)
+      );
       feedSessionCache.posts = syncedCached;
+      hasPaginatedRef.current = syncedCached.length > 12;
       setFeedLoadError(null);
       setPosts(syncedCached);
       setLastVisibleDoc(feedSessionCache.lastVisibleDoc);
@@ -840,11 +863,16 @@ export const FeedView: React.FC<FeedViewProps> = ({
       const snapshot = await getDocs(postsQuery);
       const docs: Post[] = [];
       snapshot.forEach((docSnap) => {
-        docs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
+        if (!deletedPostIdsRef.current.has(docSnap.id)) {
+          docs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
+        }
       });
-      const syncedDocs = mergeRecentlyCreatedPosts(docs);
+      const syncedDocs = mergeRecentlyCreatedPosts(docs).filter(
+        (p) => !deletedPostIdsRef.current.has(p.id)
+      );
       const lastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
       const hasMore = snapshot.docs.length === 12;
+      hasPaginatedRef.current = false;
       feedSessionCache.uid = uid;
       feedSessionCache.posts = syncedDocs;
       feedSessionCache.postsFetchedAt = Date.now();
@@ -896,19 +924,30 @@ export const FeedView: React.FC<FeedViewProps> = ({
       if (!snapshot.empty) {
         const newDocs: Post[] = [];
         snapshot.forEach((docSnap) => {
-          newDocs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
+          if (!deletedPostIdsRef.current.has(docSnap.id)) {
+            newDocs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
+          }
         });
         const nextLastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
         const nextHasMore = snapshot.docs.length === 12;
-        setPosts((prev) => {
-          const existingIds = new Set(prev.map((p) => p.id));
-          const uniqueNew = newDocs.filter((p) => !existingIds.has(p.id));
-          const merged = [...prev, ...uniqueNew];
-          feedSessionCache.posts = merged;
-          feedSessionCache.lastVisibleDoc = nextLastDoc;
-          feedSessionCache.hasMorePosts = nextHasMore;
-          return merged;
-        });
+        hasPaginatedRef.current = true;
+
+        const basePrev =
+          postsRef.current.length > 0
+            ? postsRef.current
+            : feedSessionCache.uid === (currentUser?.uid || null)
+            ? feedSessionCache.posts
+            : [];
+        const existingIds = new Set(basePrev.map((p) => p.id));
+        const uniqueNew = newDocs.filter((p) => !existingIds.has(p.id));
+        const merged = [...basePrev, ...uniqueNew];
+
+        feedSessionCache.posts = merged;
+        feedSessionCache.lastVisibleDoc = nextLastDoc;
+        feedSessionCache.hasMorePosts = nextHasMore;
+
+        setPosts(merged);
+        saveFeedSnapshot(merged);
         setLastVisibleDoc(nextLastDoc);
         setHasMorePosts(nextHasMore);
       } else {
@@ -932,11 +971,14 @@ export const FeedView: React.FC<FeedViewProps> = ({
       feedSessionCache.uid = uid;
       feedSessionCache.posts = [];
       feedSessionCache.postsFetchedAt = 0;
+      feedSessionCache.lastVisibleDoc = null;
+      feedSessionCache.hasMorePosts = true;
       feedSessionCache.trendingCreatorPost = null;
       feedSessionCache.trendingFetchedAt = 0;
       feedSessionCache.announcementsFetchedAt = 0;
       feedSessionCache.suggestedMembers = [];
       feedSessionCache.suggestedFetchedAt = 0;
+      hasPaginatedRef.current = false;
     }
 
     let hydrated = false;
@@ -944,8 +986,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
       feedSessionCache.posts.length > 0 &&
       Date.now() - feedSessionCache.postsFetchedAt < FEED_SESSION_CACHE_TTL_MS
     ) {
-      const syncedCached = mergeRecentlyCreatedPosts(feedSessionCache.posts);
+      const syncedCached = mergeRecentlyCreatedPosts(feedSessionCache.posts).filter(
+        (p) => !deletedPostIdsRef.current.has(p.id)
+      );
       feedSessionCache.posts = syncedCached;
+      hasPaginatedRef.current = syncedCached.length > 12;
       setPosts(syncedCached);
       setLastVisibleDoc(feedSessionCache.lastVisibleDoc);
       setHasMorePosts(feedSessionCache.hasMorePosts);
@@ -954,7 +999,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
     } else {
       const cached = loadFeedSnapshot();
       if (cached && cached.posts.length > 0) {
-        const syncedOffline = mergeRecentlyCreatedPosts(cached.posts);
+        const syncedOffline = mergeRecentlyCreatedPosts(cached.posts).filter(
+          (p) => !deletedPostIdsRef.current.has(p.id)
+        );
         setPosts((prev) => (prev.length > 0 ? prev : syncedOffline));
         setIsLoading(false);
         hydrated = true;
@@ -972,42 +1019,66 @@ export const FeedView: React.FC<FeedViewProps> = ({
       (snapshot) => {
         const liveTopDocs: Post[] = [];
         snapshot.forEach((docSnap) => {
-          liveTopDocs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
+          if (!deletedPostIdsRef.current.has(docSnap.id)) {
+            liveTopDocs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
+          }
         });
         const liveLastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
         const liveHasMore = snapshot.docs.length === 12;
 
-        setPosts((prev) => {
-          const liveIds = new Set(liveTopDocs.map((p) => p.id));
-          const oldestLiveMs =
-            liveTopDocs.length > 0
-              ? Math.min(
-                  ...liveTopDocs.map((p) => {
-                    const ms = new Date(p.createdAt || 0).getTime();
-                    return Number.isFinite(ms) && ms > 0 ? ms : Date.now();
-                  })
-                )
-              : 0;
-          // Preserve older paginated items below the live top-12 window
-          const olderPaginated = prev.filter((p) => {
-            if (liveIds.has(p.id) || isRecentlyCreatedPost(p.id)) return false;
-            const ms = new Date(p.createdAt || 0).getTime();
-            return oldestLiveMs > 0 && Number.isFinite(ms) && ms < oldestLiveMs;
-          });
-          const merged = mergeRecentlyCreatedPosts([...liveTopDocs, ...olderPaginated]);
-          feedSessionCache.uid = uid;
-          feedSessionCache.posts = merged;
-          feedSessionCache.postsFetchedAt = Date.now();
-          if (!feedSessionCache.lastVisibleDoc && liveLastDoc) {
-            feedSessionCache.lastVisibleDoc = liveLastDoc;
-            feedSessionCache.hasMorePosts = liveHasMore;
+        const basePrev =
+          postsRef.current.length > 0
+            ? postsRef.current
+            : feedSessionCache.uid === uid
+            ? feedSessionCache.posts
+            : [];
+        const liveIds = new Set(liveTopDocs.map((p) => p.id));
+        const liveTimestampList = liveTopDocs
+          .map((p) => new Date(p.createdAt || 0).getTime())
+          .filter((ms) => Number.isFinite(ms) && ms > 0);
+        const oldestLiveMs =
+          liveTimestampList.length > 0 ? Math.min(...liveTimestampList) : 0;
+
+        // Preserve displaced bottom-of-window posts (<= oldestLiveMs) and paginated posts without losing or duplicating
+        const olderPaginated = basePrev.filter((p) => {
+          if (
+            liveIds.has(p.id) ||
+            deletedPostIdsRef.current.has(p.id) ||
+            isRecentlyCreatedPost(p.id)
+          ) {
+            return false;
           }
-          saveFeedSnapshot(merged);
-          return merged;
+          const ms = new Date(p.createdAt || 0).getTime();
+          if (snapshot.docs.length >= 12) {
+            return !Number.isFinite(ms) || oldestLiveMs === 0 || ms <= oldestLiveMs;
+          }
+          return oldestLiveMs > 0 && Number.isFinite(ms) && ms < oldestLiveMs;
         });
 
-        setLastVisibleDoc((prevLast) => prevLast || liveLastDoc);
-        setHasMorePosts((prevMore) => (feedSessionCache.lastVisibleDoc ? prevMore : liveHasMore));
+        const merged = mergeRecentlyCreatedPosts([...liveTopDocs, ...olderPaginated]).filter(
+          (p) => !deletedPostIdsRef.current.has(p.id)
+        );
+
+        const shouldAdvanceCursor = !hasPaginatedRef.current && olderPaginated.length === 0;
+        const nextLastDoc = shouldAdvanceCursor
+          ? liveLastDoc
+          : feedSessionCache.lastVisibleDoc || liveLastDoc;
+        const nextHasMore = shouldAdvanceCursor
+          ? liveHasMore
+          : feedSessionCache.lastVisibleDoc
+          ? feedSessionCache.hasMorePosts
+          : liveHasMore;
+
+        feedSessionCache.uid = uid;
+        feedSessionCache.posts = merged;
+        feedSessionCache.postsFetchedAt = Date.now();
+        feedSessionCache.lastVisibleDoc = nextLastDoc;
+        feedSessionCache.hasMorePosts = nextHasMore;
+
+        saveFeedSnapshot(merged);
+        setPosts(merged);
+        setLastVisibleDoc(nextLastDoc);
+        setHasMorePosts(nextHasMore);
         setFeedLoadError(null);
         setIsLoading(false);
         setIsRefreshing(false);
@@ -1064,15 +1135,19 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
     const handleInstantPostCreated = (ev: Event) => {
       const raw = (ev as CustomEvent<Record<string, any>>)?.detail;
-      if (raw && raw.id) {
+      if (raw && raw.id && !deletedPostIdsRef.current.has(String(raw.id))) {
         const created = normalizePostDocument(String(raw.id), raw);
-        setPosts((prev) => {
-          const next = [created, ...prev.filter((p) => p.id !== created.id)];
-          feedSessionCache.posts = next;
-          feedSessionCache.postsFetchedAt = Date.now();
-          saveFeedSnapshot(next);
-          return next;
-        });
+        const basePrev =
+          postsRef.current.length > 0
+            ? postsRef.current
+            : feedSessionCache.uid === uid
+            ? feedSessionCache.posts
+            : [];
+        const next = [created, ...basePrev.filter((p) => p.id !== created.id)];
+        feedSessionCache.posts = next;
+        feedSessionCache.postsFetchedAt = Date.now();
+        saveFeedSnapshot(next);
+        setPosts(next);
         if (
           (ev.type === 'wavelink:post-created' || ev.type === 'wavelink:video-post-created') &&
           created.authorId === currentUser?.uid
@@ -1495,11 +1570,38 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
   };
 
-  // Delete post (also removes ID from pinnedPostIds if pinned)
+  // Delete post (author or admin only; also removes ID from pinnedPostIds if pinned)
   const handleDeletePost = async (postId: string) => {
-    const targetPost = posts.find((p) => p.id === postId);
+    const targetPost =
+      posts.find((p) => p.id === postId) ||
+      (trendingCreatorPost?.id === postId ? trendingCreatorPost : null) ||
+      (focusedPost?.id === postId ? focusedPost : null);
+    const isAuthor = Boolean(
+      currentUser?.uid &&
+        targetPost &&
+        (targetPost.authorId === currentUser.uid ||
+          (targetPost as Post & { uid?: string }).uid === currentUser.uid)
+    );
+    if (!currentUser || (!isAuthor && !isAdmin)) {
+      showToast(
+        language === 'sw'
+          ? 'Mwandishi au msimamizi pekee anaweza kufuta chapisho hili.'
+          : 'Only the author or an admin can delete this post.',
+        'error'
+      );
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'posts', postId));
+      deletedPostIdsRef.current.add(postId);
+      removeRecentlyCreatedPost(postId);
+      const remaining = postsRef.current.filter((p) => p.id !== postId);
+      feedSessionCache.posts = remaining;
+      saveFeedSnapshot(remaining);
+      setPosts(remaining);
+      setFocusedPost((prev) => (prev?.id === postId ? null : prev));
+      setTrendingCreatorPost((prev) => (prev?.id === postId ? null : prev));
+
       if (currentUser?.uid && (!targetPost || targetPost.authorId === currentUser.uid)) {
         const nextPinned = await removeDeletedPostFromPinned(currentUser.uid, postId, userProfile);
         if (nextPinned) {
@@ -1912,12 +2014,15 @@ export const FeedView: React.FC<FeedViewProps> = ({
     return true;
   };
 
-  // Priority sorting:
-  // - If feedMode === 'local', show posts from the user's selected country first
-  // - If feedMode === 'trending', sort by highest weekly engagement
-  // - Boosted posts first, then interest-matched posts for recent waves, with chronological fallback
+  // Stable chronological ordering so every new post (yours or other users') appears at the top immediately
+  // and already-shown posts never jump around or hide on re-renders.
+  const getPostTimeMs = (p: Post) => {
+    const ms = new Date(p.createdAt || 0).getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
   const sortedPosts = [...posts]
-    .filter(isPostVisibleToViewer)
+    .filter((p) => !deletedPostIdsRef.current.has(p.id) && isPostVisibleToViewer(p))
     .filter((p) => {
       if (feedMode === 'following') {
         return followedIds.includes(p.authorId) || p.authorId === currentUser?.uid;
@@ -1928,19 +2033,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
       return true;
     })
     .sort((a, b) => {
-      const nowMs = Date.now();
-      const aTimeMs = new Date(a.createdAt || 0).getTime();
-      const bTimeMs = new Date(b.createdAt || 0).getTime();
-      const aIsFresh =
-        isRecentlyCreatedPost(a.id) ||
-        (a.authorId === currentUser?.uid && Number.isFinite(aTimeMs) && nowMs - aTimeMs < 10 * 60 * 1000);
-      const bIsFresh =
-        isRecentlyCreatedPost(b.id) ||
-        (b.authorId === currentUser?.uid && Number.isFinite(bTimeMs) && nowMs - bTimeMs < 10 * 60 * 1000);
-      if (aIsFresh && !bIsFresh) return -1;
-      if (!aIsFresh && bIsFresh) return 1;
-      if (aIsFresh && bIsFresh) return bTimeMs - aTimeMs;
-
       if (feedMode === 'trending') {
         const scoreA = (a.likesCount || 0) + (a.commentsCount || 0) * 2 + (a.sharesCount || 0) * 2;
         const scoreB = (b.likesCount || 0) + (b.commentsCount || 0) * 2 + (b.sharesCount || 0) * 2;
@@ -1952,18 +2044,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
         if (aLocal && !bLocal) return -1;
         if (!aLocal && bLocal) return 1;
       }
-      if (a.isBoosted && !b.isBoosted) return -1;
-      if (!a.isBoosted && b.isBoosted) return 1;
-      if (userInterests.length > 0) {
-        const ageHoursA = (nowMs - aTimeMs) / (1000 * 60 * 60);
-        const ageHoursB = (nowMs - bTimeMs) / (1000 * 60 * 60);
-        if (ageHoursA <= 72 && ageHoursB <= 72) {
-          const scoreA = scorePostByInterests(a, userInterests);
-          const scoreB = scorePostByInterests(b, userInterests);
-          if (scoreA !== scoreB) return scoreB - scoreA;
-        }
-      }
-      return bTimeMs - aTimeMs;
+      const timeDiff = getPostTimeMs(b) - getPostTimeMs(a);
+      if (timeDiff !== 0) return timeDiff;
+      return b.id.localeCompare(a.id);
     });
 
   const activeFilter = (feedSearchQuery.trim() || internalFilterTag || initialFilterTag || null);
@@ -2248,12 +2331,13 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 onClick={() => {
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                   onLoadNewPosts?.();
-                  void loadInitialPosts(true);
-                  void loadTrendingCreatorPost();
+                  if (posts.length === 0) {
+                    void loadInitialPosts(true);
+                  }
                 }}
                 className="pointer-events-auto min-h-[44px] px-4 py-2 rounded-full bg-[#F43F5E] hover:bg-rose-600 text-white text-xs font-extrabold shadow-lg flex items-center gap-2 ring-2 ring-white/80 dark:ring-slate-900 wl-pressable cursor-pointer"
               >
-                <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+                <span className="w-2 h-2 rounded-full bg-white" />
                 <span>{language === 'sw' ? '↑ Machapisho mapya' : '↑ New posts'}</span>
               </button>
             </div>
@@ -3194,6 +3278,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                       key={i}
                                       src={avUrl}
                                       alt=""
+                                      loading="lazy"
                                       className="inline-block w-4 h-4 rounded-full ring-1 ring-[var(--bg-surface)] object-cover"
                                     />
                                   ))}
@@ -3306,8 +3391,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     : null);
                 if (!actionPost) return null;
                 const isSaved = (userProfile?.savedPostIds || []).includes(actionPost.id);
-                const isAuthor = actionPost.authorId === currentUser?.uid;
-                const canDelete = isAuthor || isAdmin;
+                const isAuthor = Boolean(
+                  currentUser?.uid &&
+                    (actionPost.authorId === currentUser.uid ||
+                      (actionPost as Post & { uid?: string }).uid === currentUser.uid)
+                );
+                const canDelete = Boolean(currentUser && (isAuthor || isAdmin));
                 return (
                   <div
                     role="dialog"
@@ -3593,7 +3682,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       {/* Post Detail Reader Modal with Top Visual Reading Progress Bar */}
       {focusedPost && (
         <div
-          className="fixed inset-0 z-[80] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          className="fixed inset-0 z-[80] bg-slate-950/75 flex items-center justify-center p-3 sm:p-5"
           onClick={() => setFocusedPost(null)}
         >
           <div
@@ -3731,6 +3820,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   <img
                     src={focusedPost.imageUrls?.[0] || focusedPost.imageUrl}
                     alt="Post media"
+                    loading="lazy"
                     className="w-full h-auto max-h-[480px] object-contain mx-auto transition-transform duration-300 group-hover:scale-[1.01]"
                   />
                 </div>
@@ -3943,7 +4033,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
           aria-modal="true"
           aria-label="WELINK AI Wave Summary"
           onClick={() => setActiveAiInfoPost(null)}
-          className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/45 backdrop-blur-xs animate-in fade-in"
+          className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 animate-in fade-in"
         >
           <div
             onClick={(e) => e.stopPropagation()}

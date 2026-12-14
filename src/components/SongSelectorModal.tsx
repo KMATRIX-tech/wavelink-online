@@ -415,6 +415,7 @@ export const SongSelectorModal: React.FC<SongSelectorModalProps> = ({
                       <img
                         src={song.artworkUrl100}
                         alt={song.trackName}
+                        loading="lazy"
                         className="w-full h-full object-cover"
                       />
                     ) : (

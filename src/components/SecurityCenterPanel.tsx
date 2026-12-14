@@ -63,7 +63,6 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
   const {
     currentUser,
     userProfile,
-    isAdmin,
     updateUserProfile,
     sendVerificationEmail,
     deleteMyAccount,
@@ -78,9 +77,8 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
   const [isLoadingSessions, setIsLoadingSessions] = useState(false);
   const [isRevokingAll, setIsRevokingAll] = useState(false);
   const [isTriggeringNotMe, setIsTriggeringNotMe] = useState(false);
-  const [isSimulatingNewDevice, setIsSimulatingNewDevice] = useState(false);
 
-  // Firebase Built-In TOTP Multi-Factor Authentication (read strictly from Firebase Auth enrolledFactors)
+  // Firebase Built-In TOTP Multi-Factor Authentication
   const [enrolledFactors, setEnrolledFactors] = useState<MultiFactorInfo[]>(() =>
     auth.currentUser ? [...multiFactor(auth.currentUser).enrolledFactors] : []
   );
@@ -131,7 +129,6 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     try {
       const headers = await getAuthHeaders();
       const meta = detectClientDeviceMetadata();
-      // Deduplicated: avoids firing /register again if AuthContext already registered this session
       await registerDeviceSessionOnce(
         currentUser.uid,
         headers,
@@ -226,8 +223,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     }
   };
 
-  // Security Health Checks Calculation (MFA status read strictly from Firebase Auth enrolledFactors)
-  const isEmailVerified = Boolean(currentUser?.emailVerified);
+  // Security Health Checks Calculation
   const hasPasswordProvider = Boolean(
     currentUser?.providerData.some((p) => p.providerId === 'password')
   );
@@ -245,43 +241,9 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
 
   const healthChecks = [
     {
-      id: 'email_verified',
-      passed: isEmailVerified,
-      weight: 25,
-      title: language === 'sw' ? 'Barua pepe Imethibitishwa' : 'Verified Email Address',
-      desc: isEmailVerified
-        ? language === 'sw'
-          ? `Imethibitishwa (${currentUser?.email || 'akaunti yako'})`
-          : `Verified (${currentUser?.email || 'your account'})`
-        : language === 'sw'
-        ? 'Thibitisha barua pepe yako ili kuwasha 2FA na kulinda akaunti'
-        : 'Verify your email address first to protect account recovery and enable 2-step verification',
-      actionLabel: !isEmailVerified
-        ? language === 'sw'
-          ? 'Thibitisha Sasa'
-          : 'Verify Email'
-        : undefined,
-      onAction: !isEmailVerified
-        ? async () => {
-            try {
-              await sendVerificationEmail();
-              setStatusNotice({
-                type: 'success',
-                text: 'Verification email sent! Check your inbox and click the link.'
-              });
-            } catch (err) {
-              setStatusNotice({
-                type: 'error',
-                text: formatFirebaseMfaError(err)
-              });
-            }
-          }
-        : undefined
-    },
-    {
       id: 'strong_password',
       passed: hasPasswordSet && !userProfile?.forcePasswordReset,
-      weight: 20,
+      weight: 30,
       title:
         language === 'sw'
           ? 'Ulinzi wa Nenosiri Imara'
@@ -303,7 +265,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     {
       id: 'two_factor',
       passed: has2FA,
-      weight: 25,
+      weight: 30,
       title:
         language === 'sw'
           ? 'Uthibitishaji wa Hatua 2 (Programu ya Authenticator)'
@@ -319,7 +281,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     {
       id: 'active_sessions',
       passed: hasActiveSessionMonitored,
-      weight: 15,
+      weight: 20,
       title:
         language === 'sw'
           ? 'Ukaguzi wa Vifaa Vinavyotumika (Active Sessions)'
@@ -332,7 +294,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     {
       id: 'privacy_configured',
       passed: hasPrivacyConfigured,
-      weight: 15,
+      weight: 20,
       title:
         language === 'sw'
           ? 'Udhibiti wa Faragha (Ujumbe, Simu na Wafuasi)'
@@ -397,10 +359,6 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
         setMfaStep('idle');
         return;
       }
-      if (!active.emailVerified) {
-        setMfaStep('verify_email');
-        return;
-      }
       setReauthPassword('');
       setMfaStep('reauth_enable');
     } catch (err) {
@@ -434,12 +392,8 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     try {
       await active.reload();
       await active.getIdToken(true).catch(() => {});
-      if (active.emailVerified) {
-        setReauthPassword('');
-        setMfaStep('reauth_enable');
-      } else {
-        setMfaError('Your email is not verified yet. Please click the verification link in your inbox (check spam too) and try again.');
-      }
+      setReauthPassword('');
+      setMfaStep('reauth_enable');
     } catch (err) {
       setMfaError(formatFirebaseMfaError(err));
     } finally {
@@ -680,47 +634,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
     }
   };
 
-  const handleTestNewDeviceAlert = async () => {
-    if (!currentUser) return;
-    setIsSimulatingNewDevice(true);
-    setStatusNotice(null);
-    try {
-      const headers = await getAuthHeaders();
-      const simulatedDeviceId = `sim_dev_${Date.now().toString(36)}`;
-      const resp = await apiFetch('/api/security/sessions/register', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          deviceId: simulatedDeviceId,
-          deviceName: 'Chrome on New Device (Login Alert Test)',
-          platform: 'Windows / Android',
-          browser: 'Chrome'
-        })
-      });
-      const data = await safeReadApiJson(resp);
-      if (!resp.ok || !data.success) {
-        throw new Error(data.error || 'Could not trigger login alert test.');
-      }
-      invalidateApiCache(`security_sessions:${currentUser.uid}`);
-      await loadActiveSessions(true);
-      setStatusNotice({
-        type: 'warning',
-        text:
-          language === 'sw'
-            ? 'Arifa ya Kifaa Kipya imetumwa kwenye barua pepe na taarifa zako! Unaweza kubonyeza "Huyu hakuwa mimi" hapa chini.'
-            : 'New-device login alert sent via email & push notification! If you ever see an unfamiliar device, click "This wasn\'t me" below.'
-      });
-    } catch (err) {
-      setStatusNotice({
-        type: 'error',
-        text: sanitizeUserFacingError(err, 'Could not simulate new-device alert.')
-      });
-    } finally {
-      setIsSimulatingNewDevice(false);
-    }
-  };
-
-  // Download My Data handler
+  // Download My Data handler (kept hidden in UI)
   const handleDownloadMyData = async () => {
     if (!currentUser) return;
     setIsExportingData(true);
@@ -793,32 +707,32 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
             <div
               className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 border ${
                 securityScore >= 80
-                  ? 'bg-emerald-50 text-[#0D9488] border-emerald-200'
+                  ? 'bg-emerald-500/15 text-[#0D9488] border-emerald-500/30'
                   : securityScore >= 50
-                  ? 'bg-amber-50 text-amber-600 border-amber-200'
-                  : 'bg-rose-50 text-rose-600 border-rose-200'
+                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30'
+                  : 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30'
               }`}
             >
               {securityScore >= 80 ? <ShieldCheck size={24} /> : <ShieldAlert size={24} />}
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="font-extrabold text-lg text-[#1C1917]">
+                <h3 className="font-extrabold text-lg text-[var(--text-primary)]">
                   {language === 'sw' ? 'Kituo cha Usalama (Security Center)' : 'WaveLink Security Center'}
                 </h3>
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold border ${
                     securityScore >= 80
-                      ? 'bg-emerald-50 text-[#0D9488] border-emerald-200'
+                      ? 'bg-emerald-500/15 text-[#0D9488] border-emerald-500/30'
                       : securityScore >= 50
-                      ? 'bg-amber-50 text-amber-800 border-amber-200'
-                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
                   }`}
                 >
                   {language === 'sw' ? `Alama ya Usalama: ${securityScore}/100` : `Security Health: ${securityScore}/100`}
                 </span>
               </div>
-              <p className="text-xs text-[#78716C] mt-0.5">
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                 {language === 'sw'
                   ? 'Kagua ulinzi wa akaunti yako, vifaa vilivyo hai, uthibitishaji wa hatua 2 kwa authenticator na faragha.'
                   : 'Monitor your Security Health score, active devices, authenticator 2-step verification, and data privacy.'}
@@ -829,7 +743,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
           {/* Visual progress bar */}
           <div className="w-full sm:w-48 space-y-1">
             <div className="flex items-center justify-between text-[11px] font-extrabold">
-              <span className="text-[#57534E]">
+              <span className="text-[var(--text-secondary)]">
                 {securityScore >= 80
                   ? language === 'sw'
                     ? 'Ulinzi Imara'
@@ -838,9 +752,9 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                   ? 'Inahitaji Maboresho'
                   : 'Needs Attention'}
               </span>
-              <span className="font-mono text-[#1C1917]">{securityScore}%</span>
+              <span className="font-mono text-[var(--text-primary)]">{securityScore}%</span>
             </div>
-            <div className="w-full h-2.5 rounded-full bg-stone-200 overflow-hidden">
+            <div className="w-full h-2.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden border border-[var(--border-hairline)]">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${
                   securityScore >= 80
@@ -859,10 +773,10 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
           <div
             className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-3 flex-wrap ${
               statusNotice.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
                 : statusNotice.type === 'warning'
-                ? 'bg-amber-50 border-amber-300 text-amber-950'
-                : 'bg-rose-50 border-rose-200 text-rose-900'
+                ? 'bg-amber-500/15 border-amber-500/35 text-amber-900 dark:text-amber-200'
+                : 'bg-rose-500/15 border-rose-500/30 text-rose-800 dark:text-rose-200'
             }`}
           >
             <div className="flex items-start gap-2 flex-1 min-w-0">
@@ -873,8 +787,8 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                   size={16}
                   className={
                     statusNotice.type === 'warning'
-                      ? 'text-amber-600 shrink-0 mt-0.5'
-                      : 'text-rose-600 shrink-0 mt-0.5'
+                      ? 'text-amber-600 dark:text-amber-300 shrink-0 mt-0.5'
+                      : 'text-rose-600 dark:text-rose-300 shrink-0 mt-0.5'
                   }
                 />
               )}
@@ -909,24 +823,24 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
               key={check.id}
               className={`p-3.5 rounded-2xl border flex items-start justify-between gap-3 ${
                 check.passed
-                  ? 'bg-emerald-50/40 border-emerald-200/80'
-                  : 'bg-rose-50/40 border-rose-200/80'
+                  ? 'bg-emerald-500/10 border-emerald-500/25'
+                  : 'bg-rose-500/10 border-rose-500/25'
               }`}
             >
               <div className="flex items-start gap-2.5 min-w-0">
                 {check.passed ? (
-                  <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+                  <CheckCircle2 size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                 ) : (
-                  <AlertCircle size={18} className="text-rose-600 shrink-0 mt-0.5" />
+                  <AlertCircle size={18} className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                 )}
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-xs font-extrabold text-[#1C1917]">{check.title}</span>
+                    <span className="text-xs font-extrabold text-[var(--text-primary)]">{check.title}</span>
                     <span
                       className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
                         check.passed
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-rose-100 text-rose-800'
+                          ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-rose-500/20 text-rose-700 dark:text-rose-300'
                       }`}
                     >
                       {check.passed
@@ -938,7 +852,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                         : 'Action Needed'}
                     </span>
                   </div>
-                  <p className="text-[11px] text-[#57534E] mt-0.5 leading-snug">{check.desc}</p>
+                  <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">{check.desc}</p>
                 </div>
               </div>
 
@@ -946,7 +860,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                 <button
                   type="button"
                   onClick={check.onAction}
-                  className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-white hover:bg-stone-50 text-[#2563EB] border border-[var(--border-hairline)] text-xs font-extrabold shrink-0 transition cursor-pointer flex items-center"
+                  className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[#2563EB] dark:text-sky-400 border border-[var(--border-hairline)] text-xs font-extrabold shrink-0 transition cursor-pointer flex items-center"
                 >
                   {check.actionLabel}
                 </button>
@@ -960,16 +874,16 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
       <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs space-y-4">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-blue-50 text-[#2563EB] border border-blue-200/70 flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-2xl bg-blue-500/15 text-[#2563EB] dark:text-sky-400 border border-blue-500/25 flex items-center justify-center shrink-0">
               <Smartphone size={19} />
             </div>
             <div>
-              <h4 className="font-extrabold text-base text-[#1C1917]">
+              <h4 className="font-extrabold text-base text-[var(--text-primary)]">
                 {language === 'sw'
                   ? 'Vifaa Nilivyoingia na Arifa'
                   : 'Devices Where I Am Signed In'}
               </h4>
-              <p className="text-xs text-[#78716C]">
+              <p className="text-xs text-[var(--text-secondary)]">
                 {language === 'sw'
                   ? 'Orodha ya vifaa vyako na arifa kila kifaa kipya kinapoingia.'
                   : 'See every device signed into your account. We alert you when a new device signs in.'}
@@ -982,7 +896,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
               type="button"
               onClick={() => loadActiveSessions(true)}
               disabled={isLoadingSessions}
-              className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-[var(--bg-subtle)] hover:bg-stone-200/60 text-[#1C1917] border border-[var(--border-hairline)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-hairline)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw size={13} className={isLoadingSessions ? 'animate-spin' : ''} />
               <span>{language === 'sw' ? 'Onyesha upya' : 'Refresh'}</span>
@@ -1021,21 +935,21 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                 className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-between gap-3 flex-wrap"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-white border border-[var(--border-hairline)] text-[#2563EB] flex items-center justify-center shrink-0">
+                  <div className="w-9 h-9 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[#2563EB] dark:text-sky-400 flex items-center justify-center shrink-0">
                     {isMobile ? <Smartphone size={17} /> : <Laptop size={17} />}
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs sm:text-sm font-extrabold text-[#1C1917] truncate">
+                      <span className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] truncate">
                         {sess.deviceName || 'WaveLink Device'}
                       </span>
                       {isThisDevice && (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
                           {language === 'sw' ? 'Kifaa Hiki' : 'This Device'}
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px] text-[#78716C] block">
+                    <span className="text-[11px] text-[var(--text-secondary)] block">
                       {sess.platform || 'Web'} •{' '}
                       {language === 'sw' ? 'Imetumika mwisho: ' : 'Last used: '}
                       {sess.lastUsedAt
@@ -1056,17 +970,17 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
         </div>
 
         {/* New-Device Login Alert & "This wasn't me" Emergency Protection */}
-        <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="p-4 rounded-2xl bg-amber-500/12 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <BellRing size={15} className="text-amber-700 shrink-0" />
-              <span className="text-xs font-extrabold text-amber-950">
+              <BellRing size={15} className="text-amber-600 dark:text-amber-300 shrink-0" />
+              <span className="text-xs font-extrabold text-[var(--text-primary)]">
                 {language === 'sw'
                   ? 'Je, umeona kifaa usichokijua?'
                   : 'Unrecognized login alert or unfamiliar device?'}
               </span>
             </div>
-            <p className="text-[11px] text-amber-900/90 leading-relaxed">
+            <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
               {language === 'sw'
                 ? 'Kubonyeza "Huyu hakuwa mimi" kutatoa vifaa vyote mara moja na kulazimisha kubadilisha nenosiri.'
                 : 'Clicking "This wasn\'t me" immediately revokes all active sessions and forces a password reset.'}
@@ -1074,22 +988,6 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            <button
-              type="button"
-              onClick={handleTestNewDeviceAlert}
-              disabled={isSimulatingNewDevice}
-              className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100/60 text-amber-900 border border-amber-300 text-xs font-bold transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
-            >
-              <BellRing size={13} />
-              <span>
-                {isSimulatingNewDevice
-                  ? 'Sending...'
-                  : language === 'sw'
-                  ? 'Jaribu arifa'
-                  : 'Test alert'}
-              </span>
-            </button>
-
             <button
               type="button"
               onClick={handleThisWasntMe}
@@ -1113,12 +1011,12 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
       <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-teal-50 text-[#0D9488] border border-teal-200/70 flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-2xl bg-teal-500/15 text-[#0D9488] border border-teal-500/25 flex items-center justify-center shrink-0">
               <KeyRound size={19} />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h4 className="font-extrabold text-base text-[#1C1917]">
+                <h4 className="font-extrabold text-base text-[var(--text-primary)]">
                   {language === 'sw'
                     ? 'Uthibitishaji wa Hatua 2 (Authenticator App)'
                     : '2-Step Verification'}
@@ -1126,14 +1024,14 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${
                     has2FA
-                      ? 'bg-emerald-50 text-[#0D9488] border-emerald-200'
-                      : 'bg-stone-100 text-[#57534E] border-stone-200'
+                      ? 'bg-emerald-500/15 text-[#0D9488] border-emerald-500/30'
+                      : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]'
                   }`}
                 >
                   {has2FA ? 'On (authenticator app)' : 'Off'}
                 </span>
               </div>
-              <p className="text-xs text-[#78716C] mt-0.5">
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                 {has2FA
                   ? language === 'sw'
                     ? `Imewashwa kupitia ${activeTotpFactor?.displayName || 'Authenticator app'}. Utahitaji msimbo wa tarakimu 6 unapoingia.`
@@ -1151,7 +1049,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                 type="button"
                 onClick={handleStartDisableMfa}
                 disabled={isProcessingMfa}
-                className="min-h-[44px] w-full sm:w-auto px-4 py-2.5 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] w-full sm:w-auto px-4 py-2.5 rounded-2xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-xs font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
               >
                 <ShieldOff size={15} />
                 <span>
@@ -1182,9 +1080,9 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
 
         {/* Real Firebase Error Display */}
         {mfaError && (
-          <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-center justify-between gap-2.5 flex-wrap break-words">
+          <div className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center justify-between gap-2.5 flex-wrap break-words">
             <div className="flex items-start gap-2 flex-1 min-w-0">
-              <AlertCircle size={16} className="text-rose-600 shrink-0 mt-0.5" />
+              <AlertCircle size={16} className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <span className="flex-1">{mfaError}</span>
             </div>
             <button
@@ -1198,15 +1096,14 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
           </div>
         )}
 
-        {/* Step A: Verify Email First */}
         {mfaStep === 'verify_email' && (
           <div className="p-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-3">
             <div className="space-y-1">
-              <span className="text-xs font-extrabold text-[#1C1917] block">
-                Step 1 of 3 — Verify your email address first
+              <span className="text-xs font-extrabold text-[var(--text-primary)] block">
+                Step 1 of 3 — Optional email confirmation
               </span>
-              <p className="text-xs text-[#57534E] leading-relaxed">
-                Firebase requires a verified email address ({currentUser?.email || 'your account'}) before turning on 2-step verification.
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                Confirm your email ({currentUser?.email || 'your account'}) or continue directly.
               </p>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
@@ -1223,15 +1120,15 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                 type="button"
                 onClick={handleRecheckEmailVerifiedForMfa}
                 disabled={isProcessingMfa}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-white hover:bg-stone-50 text-[#1C1917] border border-[var(--border-hairline)] text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-hairline)] text-xs font-extrabold cursor-pointer disabled:opacity-50"
               >
-                {isProcessingMfa ? 'Checking...' : "I've verified, re-check"}
+                {isProcessingMfa ? 'Checking...' : 'Continue'}
               </button>
               <button
                 type="button"
                 onClick={resetMfaWizard}
                 disabled={isProcessingMfa}
-                className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold text-[#78716C] hover:text-[#1C1917] cursor-pointer"
+                className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 Cancel
               </button>
@@ -1243,10 +1140,10 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
         {mfaStep === 'reauth_enable' && (
           <div className="p-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-3">
             <div className="space-y-1">
-              <span className="text-xs font-extrabold text-[#1C1917] block">
-                Step 2 of 3 — Confirm your identity
+              <span className="text-xs font-extrabold text-[var(--text-primary)] block">
+                Step 1 of 2 — Confirm your identity
               </span>
-              <p className="text-xs text-[#57534E] leading-relaxed">
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
                 Re-authenticate your account ({currentUser?.email}) to generate a private authenticator setup key.
               </p>
             </div>
@@ -1266,13 +1163,13 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                     onChange={(e) => setReauthPassword(e.target.value)}
                     placeholder="Enter your current password"
                     autoComplete="current-password"
-                    className="w-full min-h-[44px] pl-3.5 pr-11 py-2 rounded-xl bg-white border border-[var(--border-hairline)] text-xs sm:text-sm text-[#1C1917]"
+                    className="w-full min-h-[44px] pl-3.5 pr-11 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs sm:text-sm text-[var(--text-primary)]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowReauthPassword((prev) => !prev)}
                     aria-label={showReauthPassword ? 'Hide password' : 'Show password'}
-                    className="min-w-[44px] min-h-[44px] absolute right-0 top-0 flex items-center justify-center text-[#78716C] hover:text-[#1C1917]"
+                    className="min-w-[44px] min-h-[44px] absolute right-0 top-0 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
                     {showReauthPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
@@ -1290,7 +1187,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                     type="button"
                     onClick={resetMfaWizard}
                     disabled={isProcessingMfa}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white border border-[var(--border-hairline)] text-xs font-bold text-[#57534E] cursor-pointer"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-secondary)] cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -1304,7 +1201,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                   type="button"
                   onClick={() => handleReauthAndGenerateTotp('google')}
                   disabled={isProcessingMfa}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-white hover:bg-stone-50 text-[#1C1917] border border-[var(--border-hairline)] text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-hairline)] text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <span>{isProcessingMfa ? 'Confirming...' : 'Re-authenticate with Google'}</span>
                 </button>
@@ -1313,7 +1210,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                     type="button"
                     onClick={resetMfaWizard}
                     disabled={isProcessingMfa}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold text-[#78716C] cursor-pointer"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold text-[var(--text-secondary)] cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -1330,17 +1227,17 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
             className="p-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-4"
           >
             <div className="space-y-2">
-              <span className="text-xs font-extrabold text-[#1C1917] block">
+              <span className="text-xs font-extrabold text-[var(--text-primary)] block">
                 Set up your authenticator app in three simple steps
               </span>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <div className="p-2.5 rounded-xl bg-white border border-[var(--border-hairline)] text-xs font-bold text-[#1C1917]">
+                <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)]">
                   1 Open your authenticator app
                 </div>
-                <div className="p-2.5 rounded-xl bg-white border border-[var(--border-hairline)] text-xs font-bold text-[#1C1917]">
+                <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)]">
                   2 Scan this
                 </div>
-                <div className="p-2.5 rounded-xl bg-white border border-[var(--border-hairline)] text-xs font-bold text-[#1C1917]">
+                <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)]">
                   3 Type the 6 numbers
                 </div>
               </div>
@@ -1352,23 +1249,24 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                   <img
                     src={totpQrDataUrl}
                     alt="QR code for WaveLink authenticator setup"
+                    loading="lazy"
                     className="w-40 h-40 sm:w-44 sm:h-44 block"
                   />
                 </div>
               )}
 
               <div className="w-full min-w-0 space-y-2.5">
-                <span className="text-[11px] font-bold text-[#78716C] block">
+                <span className="text-[11px] font-bold text-[var(--text-secondary)] block">
                   Setup key (if you cannot scan the QR code):
                 </span>
-                <div className="p-2.5 rounded-xl bg-white border border-[var(--border-hairline)] flex items-center justify-between gap-2">
-                  <code className="text-xs font-mono font-extrabold text-[#1C1917] break-all select-all">
+                <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] flex items-center justify-between gap-2">
+                  <code className="text-xs font-mono font-extrabold text-[var(--text-primary)] break-all select-all">
                     {totpSecret.secretKey}
                   </code>
                   <button
                     type="button"
                     onClick={handleCopyTotpSecret}
-                    className="min-h-[44px] min-w-[44px] px-3 rounded-lg bg-stone-100 hover:bg-stone-200 text-[#1C1917] text-xs font-bold inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+                    className="min-h-[44px] min-w-[44px] px-3 rounded-lg bg-[var(--bg-subtle)] text-[var(--text-primary)] text-xs font-bold inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
                   >
                     {copiedSecretKey ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
                     <span>{copiedSecretKey ? 'Copied' : 'Copy'}</span>
@@ -1376,7 +1274,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                 </div>
 
                 <div className="space-y-1.5 pt-1">
-                  <label className="text-xs font-extrabold text-[#1C1917] block">
+                  <label className="text-xs font-extrabold text-[var(--text-primary)] block">
                     3 Type the 6 numbers
                   </label>
                   <div className="grid grid-cols-6 gap-1.5 max-w-[18.75rem]">
@@ -1395,7 +1293,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                         onKeyDown={(e) => handleOtpKeyDown(idx, e)}
                         onPaste={handleOtpPaste}
                         aria-label={`Digit ${idx + 1} of 6`}
-                        className="w-full min-h-[44px] h-11 text-center rounded-xl bg-white border border-[var(--border-hairline)] focus:border-[#0D9488] focus:outline-none font-mono text-base font-extrabold text-[#1C1917]"
+                        className="w-full min-h-[44px] h-11 text-center rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[#0D9488] focus:outline-none font-mono text-base font-extrabold text-[var(--text-primary)]"
                       />
                     ))}
                   </div>
@@ -1415,7 +1313,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                 type="button"
                 onClick={resetMfaWizard}
                 disabled={isProcessingMfa}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white border border-[var(--border-hairline)] text-xs font-bold text-[#57534E] cursor-pointer"
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-secondary)] cursor-pointer"
               >
                 Cancel
               </button>
@@ -1425,17 +1323,17 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
 
         {/* Turn Off Confirmation + Re-authentication */}
         {mfaStep === 'confirm_disable' && (
-          <div className="p-4 rounded-2xl bg-rose-50/70 border border-rose-200 space-y-3">
+          <div className="p-4 rounded-2xl bg-rose-500/12 border border-rose-500/30 space-y-3">
             <div className="space-y-1">
-              <span className="text-xs font-extrabold text-rose-900 block">
+              <span className="text-xs font-extrabold text-rose-700 dark:text-rose-200 block">
                 Confirm turning off 2-step verification
               </span>
-              <p className="text-xs text-rose-800 leading-relaxed">
+              <p className="text-xs text-rose-700/90 dark:text-rose-300/90 leading-relaxed">
                 Turning this off removes your authenticator app code when signing in. Confirm below and enter your password.
               </p>
             </div>
 
-            <label className="min-h-[44px] p-3 rounded-xl bg-white border border-rose-200 flex items-center gap-2.5 text-xs font-bold text-rose-900 cursor-pointer">
+            <label className="min-h-[44px] p-3 rounded-xl bg-[var(--bg-surface)] border border-rose-500/30 flex items-center gap-2.5 text-xs font-bold text-rose-700 dark:text-rose-200 cursor-pointer">
               <input
                 type="checkbox"
                 checked={confirmDisableChecked}
@@ -1460,13 +1358,13 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                     onChange={(e) => setReauthPassword(e.target.value)}
                     placeholder="Enter your current password to confirm"
                     autoComplete="current-password"
-                    className="w-full min-h-[44px] pl-3.5 pr-11 py-2 rounded-xl bg-white border border-rose-200 text-xs sm:text-sm text-[#1C1917]"
+                    className="w-full min-h-[44px] pl-3.5 pr-11 py-2 rounded-xl bg-[var(--bg-surface)] border border-rose-500/30 text-xs sm:text-sm text-[var(--text-primary)]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowReauthPassword((prev) => !prev)}
                     aria-label={showReauthPassword ? 'Hide password' : 'Show password'}
-                    className="min-w-[44px] min-h-[44px] absolute right-0 top-0 flex items-center justify-center text-[#78716C] hover:text-[#1C1917]"
+                    className="min-w-[44px] min-h-[44px] absolute right-0 top-0 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
                     {showReauthPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
@@ -1484,7 +1382,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                     type="button"
                     onClick={resetMfaWizard}
                     disabled={isProcessingMfa}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-rose-200 text-xs font-bold text-[#57534E] cursor-pointer"
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--bg-surface)] border border-rose-500/30 text-xs font-bold text-[var(--text-secondary)] cursor-pointer"
                   >
                     Keep 2-Step Verification On
                   </button>
@@ -1507,7 +1405,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                     type="button"
                     onClick={resetMfaWizard}
                     disabled={isProcessingMfa}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-rose-200 text-xs font-bold text-[#57534E] cursor-pointer"
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--bg-surface)] border border-rose-500/30 text-xs font-bold text-[var(--text-secondary)] cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -1521,16 +1419,16 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
       {/* 4. QUICK PRIVACY CONTROLS (ONLINE STATUS, MESSAGE, CALL, FOLLOW) */}
       <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs space-y-4">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-[#0D9488] border border-emerald-200/70 flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 text-[#0D9488] border border-emerald-500/25 flex items-center justify-center shrink-0">
             <Lock size={19} />
           </div>
           <div>
-            <h4 className="font-extrabold text-base text-[#1C1917]">
+            <h4 className="font-extrabold text-base text-[var(--text-primary)]">
               {language === 'sw'
                 ? 'Mipangilio ya Faragha ya Haraka'
                 : 'Privacy Controls (Online Status, Messages, Calls & Follows)'}
             </h4>
-            <p className="text-xs text-[#78716C]">
+            <p className="text-xs text-[var(--text-secondary)]">
               {language === 'sw'
                 ? 'Ficha hali ya mtandaoni na uchague nani anaweza kukutumia ujumbe, kukupigia simu au kukufuata.'
                 : 'Hide your online status and choose who can message, call, or follow you.'}
@@ -1541,10 +1439,10 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
         {/* Hide Online Status Toggle */}
         <div className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-between gap-4">
           <div>
-            <span className="text-xs sm:text-sm font-extrabold text-[#1C1917] block">
+            <span className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] block">
               {language === 'sw' ? 'Onyesha ninapokuwa mtandaoni (Online Status)' : "Show when I'm online"}
             </span>
-            <span className="text-[11px] text-[#78716C] block">
+            <span className="text-[11px] text-[var(--text-secondary)] block">
               {language === 'sw'
                 ? 'Ukizima, nukta ya kijani na muda ulioonekana mwisho vitafichwa.'
                 : 'Turn off to hide your green online dot and last seen time.'}
@@ -1561,7 +1459,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
               })
             }
             className={`w-12 h-7 rounded-full transition-colors p-1 shrink-0 cursor-pointer ${
-              currentPrivacy.showOnlineStatus ? 'bg-[#0D9488]' : 'bg-stone-300'
+              currentPrivacy.showOnlineStatus ? 'bg-[#0D9488]' : 'bg-stone-400 dark:bg-slate-600'
             }`}
           >
             <span
@@ -1575,7 +1473,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
         {/* Who can Message, Call, or Follow selectors */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-1.5">
-            <label className="text-xs font-extrabold text-[#1C1917] block">
+            <label className="text-xs font-extrabold text-[var(--text-primary)] block">
               {language === 'sw' ? 'Nani anaweza kunitumia ujumbe' : 'Who can message me'}
             </label>
             <select
@@ -1585,7 +1483,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                   allowDirectMessages: e.target.value as UserPrivacySettings['allowDirectMessages']
                 })
               }
-              className="w-full min-h-[2.75rem] px-2.5 py-2 rounded-xl bg-white border border-[var(--border-hairline)] text-xs font-bold text-[#1C1917]"
+              className="w-full min-h-[2.75rem] px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)]"
             >
               <option value="everyone">Everyone (strangers go to Requests)</option>
               <option value="followers">Only people I follow / friends</option>
@@ -1594,7 +1492,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
           </div>
 
           <div className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-1.5">
-            <label className="text-xs font-extrabold text-[#1C1917] block">
+            <label className="text-xs font-extrabold text-[var(--text-primary)] block">
               {language === 'sw' ? 'Simu' : 'Calls'}
             </label>
             <select
@@ -1604,7 +1502,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                   allowCalls: e.target.value as UserPrivacySettings['allowCalls']
                 })
               }
-              className="w-full min-h-[2.75rem] px-2.5 py-2 rounded-xl bg-white border border-[var(--border-hairline)] text-xs font-bold text-[#1C1917]"
+              className="w-full min-h-[2.75rem] px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)]"
             >
               <option value="everyone">Everyone</option>
               <option value="followers">Followers</option>
@@ -1613,8 +1511,8 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
           </div>
 
           <div className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-1.5">
-            <label className="text-xs font-extrabold text-[#1C1917] flex items-center gap-1">
-              <UserCheck size={13} className="text-[#2563EB]" />
+            <label className="text-xs font-extrabold text-[var(--text-primary)] flex items-center gap-1">
+              <UserCheck size={13} className="text-[#2563EB] dark:text-sky-400" />
               <span>{language === 'sw' ? 'Wafuasi' : 'Follows'}</span>
             </label>
             <select
@@ -1624,7 +1522,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                   whoCanFollow: e.target.value as 'everyone' | 'followers' | 'none'
                 })
               }
-              className="w-full min-h-[2.75rem] px-2.5 py-2 rounded-xl bg-white border border-[var(--border-hairline)] text-xs font-bold text-[#1C1917]"
+              className="w-full min-h-[2.75rem] px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)]"
             >
               <option value="everyone">Everyone</option>
               <option value="followers">Friends</option>
@@ -1634,43 +1532,43 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
         </div>
       </div>
 
-      {/* 5. DOWNLOAD MY DATA & DELETE MY ACCOUNT */}
+      {/* 5. DELETE MY ACCOUNT */}
       <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs space-y-4">
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div className="space-y-0.5">
-            <h4 className="font-extrabold text-base text-[#1C1917] flex items-center gap-2">
-              <Download size={17} className="text-[#2563EB]" />
+            <h4 className="font-extrabold text-base text-[var(--text-primary)] flex items-center gap-2">
+              <Trash2 size={17} className="text-rose-500" />
               <span>
-                {language === 'sw'
-                  ? 'Pakua Data au Futa Akaunti'
-                  : 'My Data & Account'}
+                {language === 'sw' ? 'Futa Akaunti' : 'Account Deletion'}
               </span>
             </h4>
-            <p className="text-xs text-[#78716C]">
+            <p className="text-xs text-[var(--text-secondary)]">
               {language === 'sw'
-                ? 'Pakua nakala ya data yako au futa akaunti yako.'
-                : 'Download a copy of your data or delete your account.'}
+                ? 'Futa akaunti yako kabisa.'
+                : 'Permanently delete your account.'}
             </p>
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            <button
-              type="button"
-              onClick={handleDownloadMyData}
-              disabled={isExportingData}
-              className="min-h-[2.75rem] px-4 py-2 rounded-2xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold inline-flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
-            >
-              <Download size={15} />
-              <span>
-                {isExportingData
-                  ? language === 'sw'
-                    ? 'Inaandaa...'
-                    : 'Downloading...'
-                  : language === 'sw'
-                  ? 'Pakua data'
-                  : 'Get data'}
-              </span>
-            </button>
+            {false && (
+              <button
+                type="button"
+                onClick={handleDownloadMyData}
+                disabled={isExportingData}
+                className="min-h-[2.75rem] px-4 py-2 rounded-2xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold inline-flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
+              >
+                <Download size={15} />
+                <span>
+                  {isExportingData
+                    ? language === 'sw'
+                      ? 'Inaandaa...'
+                      : 'Downloading...'
+                    : language === 'sw'
+                    ? 'Pakua data'
+                    : 'Get data'}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1681,7 +1579,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                   setShowDeleteModal((prev) => !prev);
                 }
               }}
-              className="min-h-[2.75rem] px-4 py-2 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+              className="min-h-[2.75rem] px-4 py-2 rounded-2xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
             >
               <Trash2 size={15} />
               <span>{language === 'sw' ? 'Futa akaunti' : 'Delete account'}</span>
@@ -1692,9 +1590,9 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
         {showDeleteModal && (
           <form
             onSubmit={handleConfirmDelete}
-            className="p-4 rounded-2xl bg-rose-50/80 border border-rose-200 space-y-3"
+            className="p-4 rounded-2xl bg-rose-500/12 border border-rose-500/30 space-y-3"
           >
-            <p className="text-xs font-extrabold text-rose-900">
+            <p className="text-xs font-extrabold text-rose-700 dark:text-rose-200">
               {language === 'sw'
                 ? 'Je, una uhakika unataka kufuta akaunti yako na data zote kabisa?'
                 : 'Are you sure you want to permanently delete your account and all data?'}
@@ -1704,7 +1602,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
               value={deletePassword}
               onChange={(e) => setDeletePassword(e.target.value)}
               placeholder="Enter your current password to confirm (optional for Google sign-in)"
-              className="w-full min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-white border border-rose-200 text-xs text-[#1C1917]"
+              className="w-full min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-rose-500/30 text-xs text-[var(--text-primary)]"
             />
             <div className="flex items-center gap-2 flex-wrap">
               <button
@@ -1718,7 +1616,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setShowDeleteModal(false)}
-                className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-white border border-stone-200 text-xs font-bold text-[#57534E] cursor-pointer"
+                className="min-h-[2.75rem] px-3.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-secondary)] cursor-pointer"
               >
                 Cancel
               </button>

@@ -20,8 +20,10 @@ import {
   loadProfilePostsPage,
   loadProfileSavedPosts,
   loadProfileSparks,
-  loadProfileTaggedPosts
+  loadProfileTaggedPosts,
+  prependCachedProfilePost
 } from '../services/profileSectionCache';
+import { normalizePostDocument } from '../services/postService';
 import { isFirestoreQuotaError } from '../firebase';
 import { UnifiedPostCard } from './UnifiedPostCard';
 import { PinnedPostsRow } from './PinnedPostsRow';
@@ -212,9 +214,39 @@ export const ProfilePostsSection: React.FC<ProfilePostsSectionProps> = ({
     };
   }, [filterTab, targetUid, activeProfile?.username, isPrivateRestricted]);
 
+  // Live-prepend new posts authored by this profile so they appear immediately without refresh
+  useEffect(() => {
+    if (!targetUid || isPrivateRestricted || typeof window === 'undefined') return;
+    const handleNewProfilePost = (ev: Event) => {
+      const raw = (ev as CustomEvent<Record<string, any>>)?.detail;
+      if (!raw || !raw.id) return;
+      const postAuthor = String(raw.authorId || raw.uid || '');
+      if (postAuthor !== targetUid) return;
+      const normalized = normalizePostDocument(String(raw.id), raw);
+      prependCachedProfilePost(targetUid, normalized);
+      setPosts((prev) => {
+        const next = [normalized, ...prev.filter((p) => p.id !== normalized.id)];
+        onPostsLoaded?.(next);
+        return next;
+      });
+    };
+    window.addEventListener('wavelink:post-created', handleNewProfilePost);
+    window.addEventListener('wavelink:video-post-created', handleNewProfilePost);
+    window.addEventListener('wavelink:realtime-top-post', handleNewProfilePost);
+    return () => {
+      window.removeEventListener('wavelink:post-created', handleNewProfilePost);
+      window.removeEventListener('wavelink:video-post-created', handleNewProfilePost);
+      window.removeEventListener('wavelink:realtime-top-post', handleNewProfilePost);
+    };
+  }, [targetUid, isPrivateRestricted, onPostsLoaded]);
+
   const pinnedPostIds = useMemo(() => getEffectivePinnedPostIds(activeProfile), [activeProfile]);
 
   const sortedPosts = useMemo(() => {
+    const toMs = (p: Post) => {
+      const ms = new Date(p.createdAt || 0).getTime();
+      return Number.isFinite(ms) ? ms : 0;
+    };
     return [...posts].sort((a, b) => {
       const aIdx = pinnedPostIds.indexOf(a.id);
       const bIdx = pinnedPostIds.indexOf(b.id);
@@ -223,7 +255,9 @@ export const ProfilePostsSection: React.FC<ProfilePostsSectionProps> = ({
         if (bIdx !== -1 && aIdx === -1) return 1;
         return aIdx - bIdx;
       }
-      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+      const timeDiff = toMs(b) - toMs(a);
+      if (timeDiff !== 0) return timeDiff;
+      return b.id.localeCompare(a.id);
     });
   }, [posts, pinnedPostIds]);
 
@@ -235,14 +269,19 @@ export const ProfilePostsSection: React.FC<ProfilePostsSectionProps> = ({
   const activeList = filterTab === 'posts' ? sortedPosts : filterTab === 'reels' ? reelsPosts : taggedPosts;
   const visibleList = activeList.slice(0, visibleLimit);
   const canLoadMore =
-    filterTab === 'posts'
+    filterTab === 'posts' || filterTab === 'reels'
       ? activeList.length > visibleLimit || hasMoreFromServer
       : activeList.length > visibleLimit;
 
   const handleLoadMore = async () => {
     const nextLimit = visibleLimit + PROFILE_POSTS_PAGE_SIZE;
     setVisibleLimit(nextLimit);
-    if (filterTab === 'posts' && activeList.length < nextLimit && hasMoreFromServer && !loadingMore) {
+    if (
+      (filterTab === 'posts' || filterTab === 'reels') &&
+      activeList.length < nextLimit &&
+      hasMoreFromServer &&
+      !loadingMore
+    ) {
       setLoadingMore(true);
       try {
         const res = await loadProfilePostsPage(targetUid, { loadMore: true });

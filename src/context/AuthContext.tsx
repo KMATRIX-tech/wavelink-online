@@ -121,6 +121,7 @@ import {
 
 export const DAILY_REWARD_SCHEDULE = [10, 15, 20, 25, 30, 40, 50];
 const migratedMediaProfileUids = new Set<string>();
+const repairedSearchFieldsUids = new Set<string>();
 
 export function getLocalDateKey(date: Date = new Date()): string {
   const year = date.getFullYear();
@@ -851,7 +852,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const baseInitialFields = {
           id: user.uid,
           email: cleanUserEmail,
+          emailLower: cleanUserEmail,
           displayName: resolvedDisplayName,
+          displayNameLower: resolvedDisplayName.trim().toLowerCase(),
           photoURL: sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid),
           bio: isInitialAdmin ? 'Platform Owner & Founder of WaveLink 🌊' : 'Connecting on WaveLink 🌊',
           status: 'active' as const,
@@ -997,18 +1000,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        const resolvedDisplayName =
+          effectiveCandidateDisplayName ||
+          data.displayName ||
+          user.displayName ||
+          (isOwnerEmail ? 'Keylan' : emailPrefix || 'Waver');
+        const resolvedEmail = (data.email || cleanUserEmail || '').trim().toLowerCase();
+        const fallbackCreatedAt =
+          typeof data.createdAt === 'string' && data.createdAt.trim()
+            ? data.createdAt
+            : user.metadata?.creationTime
+            ? new Date(user.metadata.creationTime).toISOString()
+            : typeof data.updatedAt === 'string' && data.updatedAt.trim()
+            ? data.updatedAt
+            : nowIso;
+
+        // One-time repair per sign-in if the user's document is missing search/index or createdAt fields
+        const oneTimeRepairPatch: Record<string, any> = {};
+        if (!repairedSearchFieldsUids.has(user.uid)) {
+          repairedSearchFieldsUids.add(user.uid);
+          if (!data.usernameLower && resolvedUsernameLower) {
+            oneTimeRepairPatch.usernameLower = resolvedUsernameLower;
+          }
+          if (!data.displayName && resolvedDisplayName) {
+            oneTimeRepairPatch.displayName = resolvedDisplayName;
+          }
+          if (!data.displayNameLower && resolvedDisplayName) {
+            oneTimeRepairPatch.displayNameLower = resolvedDisplayName.trim().toLowerCase();
+          }
+          if (!data.email && resolvedEmail) {
+            oneTimeRepairPatch.email = resolvedEmail;
+          }
+          if (!data.emailLower && resolvedEmail) {
+            oneTimeRepairPatch.emailLower = resolvedEmail;
+          }
+          if (!data.createdAt) {
+            oneTimeRepairPatch.createdAt = fallbackCreatedAt;
+          }
+        }
+
         const mergedProfile: UserProfile = {
           ...data,
           id: user.uid,
-          email: data.email || cleanUserEmail,
+          email: resolvedEmail || data.email || cleanUserEmail,
+          emailLower: data.emailLower || resolvedEmail,
           username: resolvedUsername,
           usernameLower: resolvedUsernameLower,
           usernameIsPlaceholder: resolvedIsPlaceholder,
-          displayName:
-            effectiveCandidateDisplayName ||
-            data.displayName ||
-            user.displayName ||
-            (isOwnerEmail ? 'Keylan' : emailPrefix || 'Waver'),
+          displayName: resolvedDisplayName,
+          displayNameLower: data.displayNameLower || resolvedDisplayName.trim().toLowerCase(),
+          createdAt: fallbackCreatedAt,
           photoURL: bestPhotoUrl,
           role: effectiveRole,
           isSubAdmin: effectiveRole === 'sub_admin',
@@ -1027,16 +1068,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setAdminCheckFailedReason(null);
         }
 
-        // Non-blocking presence + login photo sync (NEVER overwrite username here!)
+        // Non-blocking presence + login photo sync + one-time missing-field repair (NEVER overwrite existing username here!)
         setDoc(
           userDocRef,
           cleanFirestoreData({
             isOnline: true,
             lastSeenAt: nowIso,
             ...(shouldPersistRealPhoto ? { photoURL: bestPhotoUrl } : {}),
-            ...(isOwnerEmail ? { email: user.email || cleanUserEmail, role: 'admin', isOwner: true } : {}),
+            ...(isOwnerEmail ? { email: user.email || cleanUserEmail, emailLower: cleanUserEmail, role: 'admin', isOwner: true } : {}),
             ...(effectiveCandidateDisplayName && !data.displayName
-              ? { displayName: effectiveCandidateDisplayName }
+              ? {
+                  displayName: effectiveCandidateDisplayName,
+                  displayNameLower: effectiveCandidateDisplayName.trim().toLowerCase()
+                }
               : {}),
             ...(!data.username
               ? {
@@ -1045,6 +1089,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   usernameIsPlaceholder: resolvedIsPlaceholder
                 }
               : {}),
+            ...oneTimeRepairPatch,
             loginStreak: rewardFields.loginStreak,
             lastDailyRewardDate: rewardFields.lastDailyRewardDate,
             lastDailyRewardAmount: rewardFields.lastDailyRewardAmount,
@@ -1423,6 +1468,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   useEffect(() => {
+    let isCleanedUp = false;
     let unsubscribeDoc: (() => void) | null = null;
     let presenceInterval: ReturnType<typeof setInterval> | null = null;
     let revocationSignOutTriggered = false;
@@ -1501,6 +1547,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         // Listen for live status changes on /users/{uid} (single canonical source for role, revocation & profile)
+        if (isCleanedUp) return;
+        if (unsubscribeDoc) {
+          unsubscribeDoc();
+          unsubscribeDoc = null;
+        }
         const userDocRef = doc(db, 'users', user.uid);
         unsubscribeDoc = onSnapshot(
           userDocRef,
@@ -1614,8 +1665,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           ).catch(() => {});
         }, 120000);
       } else {
-        if (unsubscribeDoc) unsubscribeDoc();
-        if (presenceInterval) clearInterval(presenceInterval);
+        if (unsubscribeDoc) {
+          unsubscribeDoc();
+          unsubscribeDoc = null;
+        }
+        if (presenceInterval) {
+          clearInterval(presenceInterval);
+          presenceInterval = null;
+        }
         setUserProfile(null);
         setServerVerifiedRole('user');
         setDailyRewardJustClaimed(null);
@@ -1624,9 +1681,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => {
+      isCleanedUp = true;
       unsubscribeAuth();
-      if (unsubscribeDoc) unsubscribeDoc();
-      if (presenceInterval) clearInterval(presenceInterval);
+      if (unsubscribeDoc) {
+        unsubscribeDoc();
+        unsubscribeDoc = null;
+      }
+      if (presenceInterval) {
+        clearInterval(presenceInterval);
+        presenceInterval = null;
+      }
     };
   }, []);
 
@@ -2136,7 +2200,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const updatePayload: Record<string, any> = {
         updatedAt: new Date().toISOString()
       };
-      if (data.displayName !== undefined) updatePayload.displayName = sanitizeUserText(data.displayName, 80);
+      if (data.displayName !== undefined) {
+        const cleanDisplayName = sanitizeUserText(data.displayName, 80);
+        updatePayload.displayName = cleanDisplayName;
+        updatePayload.displayNameLower = cleanDisplayName.toLowerCase();
+      }
       if (formattedUsername !== undefined) {
         const nextLower = normalizeUsernameHandle(formattedUsername);
         const currentLower = normalizeUsernameHandle(userProfile?.username);
@@ -3233,7 +3301,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider value={authContextValue}>
       {globalToast && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] px-5 py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-xs sm:text-sm shadow-xl shadow-emerald-600/30 border border-emerald-400 flex items-center gap-2.5 animate-fade-in">
-          <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping" />
+          <span className="w-2.5 h-2.5 rounded-full bg-white" />
           <span>{globalToast}</span>
           <span className="text-[11px] font-semibold bg-white/20 px-2 py-0.5 rounded-full">
             Blue Star &amp; Ad-Free Active

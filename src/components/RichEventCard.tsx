@@ -155,6 +155,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
                 `https://api.dicebear.com/7.x/shapes/svg?seed=${announcement.authorId}`
               }
               alt={announcement.authorName}
+              loading="lazy"
               className="w-10 h-10 rounded-full object-cover ring-1 ring-[var(--border-hairline)] shrink-0"
             />
             <div className="min-w-0">

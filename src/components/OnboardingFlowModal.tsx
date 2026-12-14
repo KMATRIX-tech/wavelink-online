@@ -14,7 +14,7 @@ import {
   Check,
   UserPlus,
 } from 'lucide-react';
-import { collection, getDocs, limit, query, doc, setDoc } from 'firebase/firestore';
+import { collection, getDocs, limit, query, doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { db, resolveUserAvatarUrl } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -214,12 +214,25 @@ export const OnboardingFlowModal: React.FC<OnboardingFlowModalProps> = ({
 
     try {
       await updateUserProfile({ followingIds: Array.from(next) });
+      const followDocId = `${currentUser.uid}_${targetUid}`;
+      const legacyFollowDocId = `follow_${currentUser.uid}_${targetUid}`;
       if (willFollow) {
-        await setDoc(doc(db, 'follows', `${currentUser.uid}_${targetUid}`), {
-          followerId: currentUser.uid,
-          followingId: targetUid,
-          createdAt: new Date().toISOString(),
-        }).catch(() => {});
+        await setDoc(
+          doc(db, 'follows', followDocId),
+          {
+            id: followDocId,
+            followerId: currentUser.uid,
+            followingId: targetUid,
+            targetUserId: targetUid,
+            createdAt: new Date().toISOString(),
+          },
+          { merge: true }
+        ).catch(() => {});
+      } else {
+        await Promise.all([
+          deleteDoc(doc(db, 'follows', followDocId)).catch(() => {}),
+          deleteDoc(doc(db, 'follows', legacyFollowDocId)).catch(() => {}),
+        ]);
       }
     } catch {
       // keep non-blocking

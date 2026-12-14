@@ -366,6 +366,21 @@ export function recordRecentlyCreatedPost(post: Post | null | undefined): void {
   }
 }
 
+export function removeRecentlyCreatedPost(postId: string | null | undefined): void {
+  if (!postId) return;
+  recentlyCreatedPosts = recentlyCreatedPosts.filter((p) => p.id !== postId);
+  writePersistedRecentPosts(recentlyCreatedPosts);
+
+  try {
+    const cached = loadFeedSnapshot();
+    if (cached && Array.isArray(cached.posts)) {
+      saveFeedSnapshot(cached.posts.filter((p) => p.id !== postId));
+    }
+  } catch {
+    // ignore cache update errors
+  }
+}
+
 export function getRecentlyCreatedPosts(): Post[] {
   return [...pruneExpiredRecentPosts()];
 }

@@ -335,7 +335,7 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
   onSparkCreated,
   initialPostsToShare
 }) => {
-  const { currentUser, userProfile, recordPointTransaction } = useAuth();
+  const { currentUser, userProfile, isAdmin, recordPointTransaction } = useAuth();
 
   const [activeTab, setActiveTab] = useState<'builder' | 'from_posts' | 'active_sparks'>('builder');
   const [slides, setSlides] = useState<MultiSparkSlideItem[]>([]);
@@ -743,6 +743,15 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
 
   const handleDeleteExistingSpark = async (sparkId: string) => {
     const targetSpark = myActiveSparks.find((s) => s.id === sparkId);
+    const isSparkAuthor = Boolean(
+      currentUser?.uid &&
+        targetSpark &&
+        (targetSpark.authorId === currentUser.uid ||
+          (targetSpark as Spark & { uid?: string }).uid === currentUser.uid)
+    );
+    if (!currentUser || (!isSparkAuthor && !isAdmin)) {
+      return;
+    }
     try {
       if (targetSpark) {
         await deleteSparkAndStorageFile(targetSpark, true);
@@ -1706,6 +1715,7 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
                             <img
                               src={post.imageUrl || post.thumbnailUrl}
                               alt="Post media"
+                              loading="lazy"
                               className="w-11 h-11 rounded-xl object-cover shrink-0 border border-[var(--border-hairline)]"
                             />
                           ) : (
@@ -1828,6 +1838,7 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
                                   src={previewImg}
                                   alt=""
                                   aria-hidden="true"
+                                  loading="lazy"
                                   className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-55 brightness-50 pointer-events-none"
                                 />
                               )}
@@ -1847,12 +1858,14 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
                                   src={previewImg}
                                   alt=""
                                   aria-hidden="true"
+                                  loading="lazy"
                                   className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-55 brightness-50 pointer-events-none"
                                 />
                               )}
                               <img
                                 src={spark.mediaUrl}
                                 alt={spark.caption || `Spark ${idx + 1}`}
+                                loading="lazy"
                                 className="relative z-10 w-full h-full object-contain pointer-events-none"
                               />
                             </>
@@ -1861,15 +1874,22 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
                           <span className="absolute top-2 left-2 z-20 px-1.5 py-0.5 rounded-md bg-black/75 text-white text-[10px] font-bold">
                             #{idx + 1}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteExistingSpark(spark.id)}
-                            className="absolute top-2 right-2 z-20 p-1.5 rounded-full bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
-                            aria-label="Delete this Spark"
-                            title="Delete this Spark"
-                          >
-                            <Trash2 size={12} />
-                          </button>
+                          {Boolean(
+                            currentUser &&
+                              (spark.authorId === currentUser.uid ||
+                                (spark as Spark & { uid?: string }).uid === currentUser.uid ||
+                                isAdmin)
+                          ) && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteExistingSpark(spark.id)}
+                              className="absolute top-2 right-2 z-20 p-1.5 rounded-full bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                              aria-label="Delete this Spark"
+                              title="Delete this Spark"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
                         </div>
 
                         <div className="p-2 space-y-0.5">

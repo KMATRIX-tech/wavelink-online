@@ -629,14 +629,14 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
             />
           )}
 
-          {/* Muted Looping Preview Video (preload="none" until hovered on desktop or centered on mobile) */}
+          {/* Muted Looping Preview Video (src attached only when hovered on desktop or centered on mobile) */}
           {isVideo && (
             <video
               ref={videoRef}
               muted
               loop
               playsInline
-              preload="none"
+              preload="metadata"
               onLoadedMetadata={(e) => {
                 const vid = e.currentTarget;
                 if (vid.videoWidth > 0 && vid.videoHeight > 0) {

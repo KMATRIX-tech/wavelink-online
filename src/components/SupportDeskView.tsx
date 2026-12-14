@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { db, handleFirestoreError, OperationType, getAuthHeaders } from '../firebase';
 import {
@@ -170,10 +170,12 @@ export const SupportDeskView: React.FC = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const canManageTickets = isAdmin || isSupportHelper || isStaff;
+  const selectedTicketIdRef = useRef<string | null>(null);
+  selectedTicketIdRef.current = selectedTicket?.id || null;
 
   // Listen to tickets: If staff (Owner, Moderator, or Support Helper), load all tickets. If regular user, load only their own tickets.
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser?.uid) return;
 
     const ticketsRef = collection(db, 'supportTickets');
     const q = canManageTickets
@@ -188,8 +190,9 @@ export const SupportDeskView: React.FC = () => {
         setTickets(list);
         setIsLoadingTickets(false);
 
-        if (selectedTicket) {
-          const updated = list.find((t) => t.id === selectedTicket.id);
+        const activeTicketId = selectedTicketIdRef.current;
+        if (activeTicketId) {
+          const updated = list.find((t) => t.id === activeTicketId);
           if (updated) setSelectedTicket(updated);
         }
       },
@@ -199,7 +202,7 @@ export const SupportDeskView: React.FC = () => {
     );
 
     return () => unsub();
-  }, [currentUser, canManageTickets, selectedTicket?.id]);
+  }, [currentUser?.uid, canManageTickets]);
 
   const loadMyAppeals = useCallback(async (forceRefresh = false) => {
     if (!currentUser) return;

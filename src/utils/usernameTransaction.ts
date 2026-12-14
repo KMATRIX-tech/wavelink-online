@@ -576,8 +576,8 @@ export async function claimUsernameInTransaction(params: {
       const isChangingUsername = existingLower !== cleanLower || wasPlaceholder;
       const userPayload = cleanFirestoreData({
         id: uid,
-        ...(email ? { email: email.trim().toLowerCase() } : {}),
-        ...(displayName ? { displayName: displayName.trim() } : {}),
+        ...(email ? { email: email.trim().toLowerCase(), emailLower: email.trim().toLowerCase() } : {}),
+        ...(displayName ? { displayName: displayName.trim(), displayNameLower: displayName.trim().toLowerCase() } : {}),
         ...additionalUserFields,
         ...teenSafetyPatch,
         username: formatted,

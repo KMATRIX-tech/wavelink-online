@@ -6,8 +6,8 @@ import React, {
   useCallback,
   useMemo
 } from 'react';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
-import { auth, db } from '../firebase';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { auth, db, cleanFirestoreData } from '../firebase';
 import {
   AppearanceTheme,
   CustomAppBackground,
@@ -386,9 +386,14 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       setIsSavingTheme(true);
       try {
-        await updateDoc(doc(db, 'users', user.uid), {
-          appearanceTheme: normalized
-        });
+        await setDoc(
+          doc(db, 'users', user.uid),
+          cleanFirestoreData({
+            appearanceTheme: normalized,
+            updatedAt: new Date().toISOString()
+          }),
+          { merge: true }
+        );
         return { success: true };
       } catch (err: any) {
         const msg = err?.message || 'Could not sync theme preference to cloud';

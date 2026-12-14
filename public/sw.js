@@ -734,13 +734,19 @@ self.addEventListener('push', (event) => {
       ]
     : [];
 
+  const isSoundMuted =
+    data.silent === true ||
+    notifData.soundAndVibration === false ||
+    notifData.soundAndVibration === 'false';
+
   const options = {
     body: String(data.body || 'New message or update on WaveLink'),
     icon: '/wavelink-logo.png',
     badge: '/wavelink-logo.png',
     tag: uniqueTag,
     renotify: true,
-    vibrate: [200, 100, 200],
+    silent: isSoundMuted,
+    ...(isSoundMuted ? {} : { vibrate: [200, 100, 200] }),
     requireInteraction: Boolean(data.requireInteraction || isIncomingCall),
     actions: Array.isArray(data.actions) && data.actions.length > 0 ? data.actions : defaultActions,
     data: notifData

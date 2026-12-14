@@ -282,6 +282,63 @@ interface ProfileCoverBannerProps {
   onOpenUpgradePro: () => void;
 }
 
+const VisibilityCoverVideo: React.FC<{ src: string }> = ({ src }) => {
+  const vidRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const vid = vidRef.current;
+    if (!vid) return;
+    let isVisible = false;
+
+    const syncPlayback = () => {
+      if (isVisible && !document.hidden) {
+        vid.play().catch(() => {});
+      } else if (!vid.paused) {
+        vid.pause();
+      }
+    };
+
+    const observer =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              isVisible = Boolean(entries[0]?.isIntersecting);
+              syncPlayback();
+            },
+            { threshold: 0.25 }
+          )
+        : null;
+
+    if (observer) {
+      observer.observe(vid);
+    } else {
+      isVisible = true;
+      syncPlayback();
+    }
+
+    document.addEventListener('visibilitychange', syncPlayback);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener('visibilitychange', syncPlayback);
+      try {
+        vid.pause();
+      } catch {}
+    };
+  }, [src]);
+
+  return (
+    <video
+      ref={vidRef}
+      src={src}
+      preload="metadata"
+      loop
+      muted
+      playsInline
+      className="w-full h-full object-cover"
+    />
+  );
+};
+
 export const ProfileCoverBanner: React.FC<ProfileCoverBannerProps> = ({
   profile,
   activeTheme,
@@ -299,16 +356,7 @@ export const ProfileCoverBanner: React.FC<ProfileCoverBannerProps> = ({
 
   const renderCoverSurface = () => {
     if (coverType === 'video' && profile?.coverImageUrl) {
-      return (
-        <video
-          src={profile.coverImageUrl}
-          autoPlay
-          loop
-          muted
-          playsInline
-          className="w-full h-full object-cover"
-        />
-      );
+      return <VisibilityCoverVideo src={profile.coverImageUrl} />;
     }
 
     if ((coverType === 'image' || Boolean(profile?.coverImageUrl)) && profile?.coverImageUrl) {
@@ -869,10 +917,16 @@ export const ProfileCoverModal: React.FC<ProfileCoverModalProps> = ({
                     <div className="h-28 w-full bg-black relative">
                       <video
                         src={vid.url}
-                        autoPlay
+                        preload="metadata"
                         loop
                         muted
                         playsInline
+                        onMouseEnter={(e) => {
+                          e.currentTarget.play().catch(() => {});
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.pause();
+                        }}
                         className="w-full h-full object-cover"
                       />
                     </div>

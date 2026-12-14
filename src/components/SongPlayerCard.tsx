@@ -307,6 +307,7 @@ export const SongPlayerCard: React.FC<SongPlayerCardProps> = ({
             <img
               src={albumArt}
               alt={title}
+              loading="lazy"
               className={`w-full h-full object-cover opacity-85 ${
                 isPlaying ? 'animate-spin' : ''
               }`}

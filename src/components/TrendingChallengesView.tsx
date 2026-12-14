@@ -993,6 +993,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                       <img
                         src={challengeWinners[0].photoURL}
                         alt={challengeWinners[0].displayName}
+                        loading="lazy"
                         className="w-full h-full object-cover"
                       />
                     ) : (
@@ -1050,6 +1051,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                   <img
                     src={selectedChallenge.coverImageUrl}
                     alt={selectedChallenge.title || selectedChallenge.theme}
+                    loading="lazy"
                     className="w-full h-full object-cover"
                   />
                 ) : (
@@ -1533,6 +1535,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                                     <img
                                       src={entry.authorPhotoURL}
                                       alt={entry.authorName}
+                                      loading="lazy"
                                       className="w-full h-full object-cover"
                                     />
                                   ) : (
@@ -1920,6 +1923,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                               <img
                                 src={w.photoURL}
                                 alt={w.displayName}
+                                loading="lazy"
                                 className="w-full h-full object-cover"
                               />
                             ) : (
@@ -2136,9 +2140,9 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                 {entryMediaUrl ? (
                   <div className="relative rounded-2xl overflow-hidden border" style={{ borderColor: 'var(--border-subtle)' }}>
                     {entryMediaType === 'video' ? (
-                      <video src={entryMediaUrl} controls className="w-full max-h-56 object-cover" />
+                      <video src={entryMediaUrl} controls playsInline preload="metadata" className="w-full max-h-56 object-cover" />
                     ) : (
-                      <img src={entryMediaUrl} alt="Preview" className="w-full max-h-56 object-cover" />
+                      <img src={entryMediaUrl} alt="Preview" loading="lazy" className="w-full max-h-56 object-cover" />
                     )}
                     <button
                       type="button"

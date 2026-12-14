@@ -144,7 +144,7 @@ const VideoUploadJobCard: React.FC<{
   return (
     <div
       className={`wl-upload-chip-card w-full max-w-full overflow-hidden border transition-all p-3 rounded-2xl ${
-        isLiteMode ? 'shadow-sm' : 'backdrop-blur-xl shadow-xl'
+        isLiteMode ? 'shadow-sm' : 'shadow-xl'
       }`}
       style={{
         background: 'var(--bg-surface, #0F172A)',
@@ -170,6 +170,7 @@ const VideoUploadJobCard: React.FC<{
             <img
               src={previewSrc}
               alt="Upload thumbnail"
+              loading="lazy"
               className="w-full h-full object-cover"
             />
           ) : job.mediaType === 'image' ? (
@@ -432,6 +433,7 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                     `https://api.dicebear.com/7.x/shapes/svg?seed=${job.authorId}`
                   }
                   alt={job.authorName}
+                  loading="lazy"
                   className="w-10 h-10 rounded-full object-cover ring-2 ring-[#2563EB]/20 shrink-0"
                 />
                 <div className="min-w-0">
@@ -545,6 +547,7 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                     poster={job.thumbnailUrl || job.thumbnailPreviewDataUrl || undefined}
                     muted
                     playsInline
+                    preload="metadata"
                     loop
                     autoPlay
                     className="w-full h-full max-h-[68dvh] object-contain opacity-85"
@@ -553,6 +556,7 @@ export const VideoUploadingFeedPostList: React.FC = () => {
                   <img
                     src={job.thumbnailUrl || job.thumbnailPreviewDataUrl}
                     alt="Posting media preview"
+                    loading="lazy"
                     className="w-full h-full max-h-[68dvh] object-contain opacity-90"
                   />
                 ) : (

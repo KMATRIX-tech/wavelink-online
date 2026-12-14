@@ -174,6 +174,7 @@ const chatProfileMemoryCache = new Map<string, UserProfile>();
 const checkedDmAvatarChannels = new Set<string>();
 const serverResolvedAvatarUids = new Set<string>();
 let chatGroupsMemoryCache: ChatGroup[] = [];
+let newChatFallbackScanCache: { items: UserProfile[]; fetchedAt: number } | null = null;
 
 const QUICK_REACTION_EMOJIS = ['❤️', '😂', '🔥', '👍', '🙌', '😮'];
 const WAVEFORM_BAR_HEIGHTS = [35, 62, 48, 82, 55, 92, 44, 74, 88, 50, 68, 95, 60, 78, 42, 84, 58, 72, 46, 64];
@@ -1805,25 +1806,60 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
     const timer = setTimeout(async () => {
       try {
-        const cleanQ = rawQuery.replace(/^@/, '').trim();
+        const cleanQ = rawQuery.replace(/^@+/, '').trim();
+        const rawLower = rawQuery.toLowerCase();
         const lowerQ = cleanQ.toLowerCase();
         const capQ = cleanQ.charAt(0).toUpperCase() + cleanQ.slice(1);
         const resultsMap = new Map<string, UserProfile>();
 
+        const matchesUserQuery = (prof: UserProfile): boolean => {
+          const dName = (prof.displayNameLower || prof.displayName || '').toLowerCase();
+          const uHandle = (prof.usernameLower || prof.username || '').replace(/^@+/, '').toLowerCase();
+          const uRaw = (prof.username || '').toLowerCase();
+          const uEmail = (prof.emailLower || prof.email || '').toLowerCase();
+          return (
+            (lowerQ.length > 0 && dName.includes(lowerQ)) ||
+            (lowerQ.length > 0 && uHandle.includes(lowerQ)) ||
+            uRaw.includes(rawLower) ||
+            (lowerQ.length > 0 && uEmail.startsWith(lowerQ)) ||
+            uEmail.includes(rawLower)
+          );
+        };
+
         // First match any already-cached profiles in memory (0 reads)
         chatProfileMemoryCache.forEach((prof) => {
           if (prof.id === currentUser?.uid || prof.id === SUPPORT_BOT_ID) return;
-          if (
-            (prof.displayName || '').toLowerCase().includes(lowerQ) ||
-            (prof.username || '').toLowerCase().includes(lowerQ) ||
-            (prof.email || '').toLowerCase().includes(lowerQ)
-          ) {
+          if (matchesUserQuery(prof)) {
             resultsMap.set(prof.id, prof);
           }
         });
 
-        // Query Firestore by displayName prefix and username prefix (limit 10)
+        // Query Firestore by lowercase + legacy name, @handle, and email prefixes (limit 10 each, no orderBy)
         const queries = [
+          query(
+            collection(db, 'users'),
+            where('displayNameLower', '>=', lowerQ),
+            where('displayNameLower', '<=', lowerQ + '\uf8ff'),
+            limit(10)
+          ),
+          query(
+            collection(db, 'users'),
+            where('usernameLower', '>=', lowerQ),
+            where('usernameLower', '<=', lowerQ + '\uf8ff'),
+            limit(10)
+          ),
+          query(
+            collection(db, 'users'),
+            where('emailLower', '>=', lowerQ),
+            where('emailLower', '<=', lowerQ + '\uf8ff'),
+            limit(10)
+          ),
+          query(
+            collection(db, 'users'),
+            where('email', '>=', lowerQ),
+            where('email', '<=', lowerQ + '\uf8ff'),
+            limit(10)
+          ),
           query(
             collection(db, 'users'),
             where('displayName', '>=', cleanQ),
@@ -1841,12 +1877,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             where('username', '>=', '@' + lowerQ),
             where('username', '<=', '@' + lowerQ + '\uf8ff'),
             limit(10)
-          ),
-          query(
-            collection(db, 'users'),
-            where('usernameLower', '>=', lowerQ),
-            where('usernameLower', '<=', lowerQ + '\uf8ff'),
-            limit(10)
           )
         ];
         if (capQ !== cleanQ) {
@@ -1855,6 +1885,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               collection(db, 'users'),
               where('displayName', '>=', capQ),
               where('displayName', '<=', capQ + '\uf8ff'),
+              limit(10)
+            ),
+            query(
+              collection(db, 'users'),
+              where('username', '>=', capQ),
+              where('username', '<=', capQ + '\uf8ff'),
+              limit(10)
+            ),
+            query(
+              collection(db, 'users'),
+              where('username', '>=', '@' + capQ),
+              where('username', '<=', '@' + capQ + '\uf8ff'),
               limit(10)
             )
           );
@@ -1874,6 +1916,35 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             resultsMap.set(d.id, prof);
           });
         });
+
+        // Bounded fallback scan so users missing lowercase index fields or using mixed case/substrings are still found
+        if (resultsMap.size < 10) {
+          let fallbackItems: UserProfile[] = [];
+          if (
+            newChatFallbackScanCache &&
+            Date.now() - newChatFallbackScanCache.fetchedAt < 2 * 60 * 1000
+          ) {
+            fallbackItems = newChatFallbackScanCache.items;
+          } else {
+            const fallbackSnap = await getDocs(query(collection(db, 'users'), limit(200))).catch(() => null);
+            if (isCancelled) return;
+            if (fallbackSnap) {
+              fallbackSnap.forEach((d) => {
+                if (d.id === currentUser?.uid || d.id === SUPPORT_BOT_ID) return;
+                const prof = normalizeUserProfileData(d.id, d.data() as Record<string, any>);
+                chatProfileMemoryCache.set(d.id, prof);
+                fallbackItems.push(prof);
+              });
+              newChatFallbackScanCache = { items: fallbackItems, fetchedAt: Date.now() };
+            }
+          }
+          fallbackItems.forEach((prof) => {
+            if (matchesUserQuery(prof) && !resultsMap.has(prof.id)) {
+              resultsMap.set(prof.id, prof);
+              newlyFetched.push(prof);
+            }
+          });
+        }
 
         if (newlyFetched.length > 0) {
           batchCacheUserProfiles(newlyFetched);
@@ -3101,7 +3172,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       if (unsubChatService) unsubChatService();
       unsubLegacyOrGroup();
     };
-  }, [activeChannel, isDirectMessage, showMobileChannels, currentUser?.uid, messageLimit, retryTrigger, localDeletedAtByChannel]);
+  }, [activeChannel, isDirectMessage, showMobileChannels, currentUser?.uid, messageLimit, retryTrigger, localDeletedAtByChannel[activeChannel] || '']);
 
   // Automatically load 30 older messages when scrolled near top & track stick-to-bottom state
   const handleMessagesScroll = () => {
@@ -5572,10 +5643,16 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
   const matchesMemberSearch = (m: UserProfile): boolean => {
     if (!isSearchingUsers) return true;
+    const handleSearch = cleanSearch.replace(/^@+/, '');
+    const dName = (m.displayNameLower || m.displayName || '').toLowerCase();
+    const uHandle = (m.usernameLower || m.username || '').replace(/^@+/, '').toLowerCase();
+    const uEmail = (m.emailLower || m.email || '').toLowerCase();
     return (
-      (m.displayName || '').toLowerCase().includes(cleanSearch) ||
-      (m.email || '').toLowerCase().includes(cleanSearch) ||
+      dName.includes(cleanSearch) ||
+      (handleSearch.length > 0 && uHandle.includes(handleSearch)) ||
       (m.username || '').toLowerCase().includes(cleanSearch) ||
+      uEmail.startsWith(cleanSearch) ||
+      uEmail.includes(cleanSearch) ||
       (m.bio || '').toLowerCase().includes(cleanSearch)
     );
   };
@@ -6378,7 +6455,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       className="fixed inset-0 z-40"
                       onClick={() => setShowInboxMoreMenu(false)}
                     />
-                    <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-[var(--bg-surface)]/95 backdrop-blur-xl border border-[var(--border-hairline)] shadow-2xl py-1.5 z-50 text-xs font-bold text-[var(--text-primary)]">
+                    <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-2xl py-1.5 z-50 text-xs font-bold text-[var(--text-primary)]">
                       <button
                         type="button"
                         onClick={() => {
@@ -7103,6 +7180,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                   <img
                                     src={group.logoUrl || PRESET_LOGOS[0].url}
                                     alt={group.name}
+                                    loading="lazy"
                                     className="w-[56px] h-[56px] rounded-full object-cover border-2 border-[var(--bg-surface)] bg-[var(--bg-surface)]"
                                   />
                                 </div>
@@ -7166,9 +7244,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                     {grpTypers.length > 0 ? (
                                       <span className="text-xs font-extrabold text-emerald-500 flex items-center gap-1.5 truncate mt-1">
                                         <span className="inline-flex items-center gap-0.5">
-                                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.3s]" />
-                                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.15s]" />
-                                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
+                                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                                         </span>
                                         <span className="truncate">
                                           {(((grpTypers[0]?.name || (grpTypers[0] as any)?.email || 'User') + '').split(' ')[0] || 'User')} is typing...
@@ -7396,9 +7474,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                   {isMemberTyping ? (
                                     <span className="text-xs font-extrabold text-emerald-500 flex items-center gap-1.5 truncate mt-1">
                                       <span className="inline-flex items-center gap-0.5">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.3s]" />
-                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.15s]" />
-                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                                       </span>
                                       <span>typing...</span>
                                     </span>
@@ -7458,7 +7536,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               setIsNewChatSheetOpen(true);
               setTimeout(() => newChatInputRef.current?.focus(), 60);
             }}
-            className="wavelink-floating-new-chat-btn absolute bottom-5 right-4 z-20 min-h-[48px] px-4.5 py-2.5 rounded-full text-white font-extrabold text-xs flex items-center gap-2 shadow-xl transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer border border-white/25 backdrop-blur-xl"
+            className="wavelink-floating-new-chat-btn absolute bottom-5 right-4 z-20 min-h-[48px] px-4.5 py-2.5 rounded-full text-white font-extrabold text-xs flex items-center gap-2 shadow-xl transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer border border-white/25"
             style={{
               background: 'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
             }}
@@ -7472,7 +7550,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               MODAL A: NEW CHAT SEARCH SHEET (My Contacts first + >=2 char prefix search)
              ===================================================================== */}
           {isNewChatSheetOpen && (
-            <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-4">
+            <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-0 sm:p-4">
               <div className="w-full sm:max-w-md max-h-[86dvh] rounded-t-3xl sm:rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-2xl flex flex-col overflow-hidden">
                 <div className="px-4 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
                   <div>
@@ -7694,7 +7772,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
              ===================================================================== */}
           {actionMenuRowId && (
             <div
-              className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-4"
+              className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-0 sm:p-4"
               onClick={() => setActionMenuRowId(null)}
             >
               <div
@@ -7824,7 +7902,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               MODAL C: DELETE CONVERSATION CONFIRMATION MODAL
              ===================================================================== */}
           {confirmDeleteChannelId && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
               <div className="w-full max-w-sm rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-2xl p-5 space-y-4">
                 <div className="flex items-center gap-3">
                   <div className="w-11 h-11 rounded-2xl bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0">
@@ -7864,7 +7942,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               MODAL D: 24-HOUR NOTE EDITOR MODAL (60-character speech bubble note)
              ===================================================================== */}
           {isNoteModalOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
               <div className="w-full max-w-sm rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-2xl p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
@@ -7942,7 +8020,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               MODAL E: CHAT SETTINGS SHEET ("Who can message me", "Unread first", "24h Notes")
              ===================================================================== */}
           {isChatSettingsModalOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
               <div className="w-full max-w-md rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-2xl p-5 space-y-4">
                 <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-3">
                   <div>
@@ -8101,7 +8179,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           {!activeChannel ? (
             /* Right Pane Empty State when no chat is selected (Desktop >= 1024px) */
             <div className="flex-1 h-full flex flex-col items-center justify-center p-8 text-center bg-[var(--bg-canvas)] select-none">
-              <div className="max-w-md w-full p-8 rounded-3xl bg-[var(--bg-surface)]/80 backdrop-blur-xl border border-[var(--border-hairline)] shadow-sm flex flex-col items-center gap-4">
+              <div className="max-w-md w-full p-8 rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-sm flex flex-col items-center gap-4">
                 <div
                   className="w-20 h-20 rounded-3xl flex items-center justify-center text-white shadow-md"
                   style={{
@@ -8199,9 +8277,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     {activeChannelTypingUsers.length > 0 ? (
                       <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-extrabold truncate flex items-center gap-1 mt-0.5 leading-tight">
                         <span className="inline-flex items-center gap-0.5">
-                          <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.3s]" />
-                          <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.15s]" />
-                          <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce" />
+                          <span className="w-1 h-1 rounded-full bg-emerald-500" />
+                          <span className="w-1 h-1 rounded-full bg-emerald-500" />
+                          <span className="w-1 h-1 rounded-full bg-emerald-500" />
                         </span>
                         <span>typing...</span>
                       </p>
@@ -8267,9 +8345,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     {activeChannelTypingUsers.length > 0 ? (
                       <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-extrabold truncate flex items-center gap-1 mt-0.5 leading-tight">
                         <span className="inline-flex items-center gap-0.5">
-                          <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.3s]" />
-                          <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.15s]" />
-                          <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce" />
+                          <span className="w-1 h-1 rounded-full bg-emerald-500" />
+                          <span className="w-1 h-1 rounded-full bg-emerald-500" />
+                          <span className="w-1 h-1 rounded-full bg-emerald-500" />
                         </span>
                         <span>typing...</span>
                       </p>
@@ -8682,7 +8760,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           <span
                             className={`w-1.5 h-1.5 rounded-full ${
                               isChattingWithSupportBot || directRecipientPresence.status === 'online'
-                                ? 'bg-[#22c55e] animate-pulse'
+                                ? 'bg-[#22c55e]'
                                 : 'bg-[#ef4444]'
                             }`}
                           />
@@ -8694,9 +8772,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     {activeChannelTypingUsers.length > 0 ? (
                       <p className="text-xs text-emerald-600 dark:text-emerald-400 truncate mt-0.5 flex items-center gap-1.5 font-extrabold">
                         <span className="inline-flex items-center gap-0.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.3s]" />
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.15s]" />
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                         </span>
                         <span>{(((directRecipient?.displayName || directRecipient?.username || directRecipient?.email || 'User') + '').split(' ')[0] || 'User')} is typing...</span>
                       </p>
@@ -8980,7 +9058,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
           {/* Subtle Shared/Suggested Theme Prompt Banner */}
           {showSuggestedThemeBanner && activeSuggestedTheme && (
-            <div className="mx-3 mt-2 px-3.5 py-2.5 rounded-2xl bg-[var(--bg-surface)]/95 border border-[var(--border-hairline)] shadow-sm flex flex-wrap items-center justify-between gap-2 shrink-0 z-20 backdrop-blur-md">
+            <div className="mx-3 mt-2 px-3.5 py-2.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-sm flex flex-wrap items-center justify-between gap-2 shrink-0 z-20">
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 <ChatThemeBadgeIcon themeId={activeSuggestedTheme.themeId} size={15} className="shrink-0" />
                 <span className="text-xs font-bold text-[var(--text-primary)] truncate">
@@ -9058,7 +9136,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 {[1, 2, 3].map((i) => (
                   <div
                     key={i}
-                    className={`flex items-end gap-2.5 animate-pulse ${
+                    className={`flex items-end gap-2.5 ${
                       i % 2 === 0 ? 'justify-end' : 'justify-start'
                     }`}
                   >
@@ -9410,6 +9488,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                   <video
                                     src={msg.mediaUrl}
                                     controls
+                                    playsInline
+                                    preload="metadata"
                                     className="max-h-64 w-full object-cover rounded-2xl"
                                   />
                                 </div>
@@ -9600,7 +9680,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                   <>
                                     <Clock
                                       size={12}
-                                      className="text-[var(--text-secondary)] animate-pulse shrink-0"
+                                      className="text-[var(--text-secondary)] shrink-0"
                                     />
                                     <span className="text-[10px] text-[var(--text-secondary)]">
                                       {isBrowserOnline ? 'Sending...' : 'Queued'}
@@ -9712,9 +9792,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     WaveLink Assistant is typing...
                   </span>
                   <span className="inline-flex items-center gap-1 pt-0.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] animate-bounce [animation-delay:-0.3s]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-secondary)] animate-bounce [animation-delay:-0.15s]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] animate-bounce" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-secondary)]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)]" />
                   </span>
                 </div>
               </div>
@@ -9747,9 +9827,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       : `${activeChannelTypingUsers.map((u) => ((u?.name || (u as any)?.email || 'User') + '').split(' ')[0] || 'User').join(', ')} are typing...`}
                   </span>
                   <span className="inline-flex items-center gap-1 pt-0.5" aria-label="Typing">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] animate-bounce [animation-delay:-0.3s]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-secondary)] animate-bounce [animation-delay:-0.15s]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] animate-bounce" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-secondary)]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)]" />
                   </span>
                 </div>
               </div>
@@ -9934,6 +10014,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       <img
                         src={g.url}
                         alt={g.title}
+                        loading="lazy"
                         className="h-20 w-full object-cover"
                       />
                       <span className="text-[10px] font-semibold text-[var(--text-secondary)] truncate block py-1 px-1.5 bg-[var(--bg-subtle)]">
@@ -10033,7 +10114,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               <div className="flex items-center justify-between gap-2 p-2 rounded-full bg-[var(--bg-surface)] border border-rose-400/50 shadow-lg animate-in fade-in duration-150">
                 <div className="flex items-center gap-2 min-w-0 pl-2">
                   <span className="relative flex h-3 w-3 shrink-0">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
                     <span className="relative inline-flex rounded-full h-3 w-3 bg-rose-600" />
                   </span>
                   <span className="text-xs font-extrabold text-[var(--text-primary)] truncate">
@@ -10261,6 +10341,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       <img
                         src={g.url}
                         alt={g.title}
+                        loading="lazy"
                         className="h-20 w-full object-cover"
                       />
                       <span className="text-[10px] font-semibold text-[var(--text-secondary)] truncate block py-1 px-1.5 bg-[var(--bg-subtle)]">
@@ -10309,7 +10390,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               <div className="flex items-center justify-between gap-2 sm:gap-3 p-2 rounded-3xl bg-[var(--bg-subtle)] border border-rose-400/50 animate-in fade-in duration-150">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span className="relative flex h-3 w-3 shrink-0 ml-1.5">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
                     <span className="relative inline-flex rounded-full h-3 w-3 bg-rose-600" />
                   </span>
                   <span className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] truncate">
@@ -10580,7 +10660,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       <span
                         className={`w-2 h-2 rounded-full ${
                           isChattingWithSupportBot || directRecipientPresence.status === 'online'
-                            ? 'bg-[#22c55e] animate-pulse'
+                            ? 'bg-[#22c55e]'
                             : 'bg-[#ef4444]'
                         }`}
                       />
@@ -10667,6 +10747,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   <img
                     src={activeGroup.logoUrl || PRESET_LOGOS[0].url}
                     alt={activeGroup.name}
+                    loading="lazy"
                     className="w-18 h-18 rounded-[14px] object-cover bg-[var(--bg-surface)]"
                   />
                 </div>
@@ -10733,7 +10814,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           onClick={() => setLightboxPhotoUrl(url)}
                           className="aspect-square rounded-xl overflow-hidden border border-[var(--border-hairline)] hover:border-[var(--accent-primary)] transition cursor-pointer"
                         >
-                          <img src={url} alt="Shared" className="w-full h-full object-cover" />
+                          <img src={url} alt="Shared" loading="lazy" className="w-full h-full object-cover" />
                         </button>
                       ))}
                     </div>
@@ -10804,7 +10885,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       {lightboxPhotoUrl && (
         <div
           onClick={() => setLightboxPhotoUrl(null)}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
         >
           <button
             type="button"
@@ -10817,6 +10898,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           <img
             src={lightboxPhotoUrl}
             alt="Full size shared photo"
+            loading="lazy"
             onClick={(e) => e.stopPropagation()}
             className="max-w-full max-h-[85dvh] rounded-3xl object-contain shadow-2xl"
           />
@@ -10827,7 +10909,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           MODAL 1: CREATE NEW GROUP
           ======================================================== */}
       {isCreateGroupOpen && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
               <div className="flex items-center gap-2.5">
@@ -10891,6 +10973,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   <img
                     src={newGroupLogo}
                     alt="Logo preview"
+                    loading="lazy"
                     className="w-16 h-16 rounded-2xl object-cover ring-2 ring-[#2563EB] shadow-md"
                   />
                   <div>
@@ -10934,6 +11017,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       <img
                         src={logo.url}
                         alt={logo.label}
+                        loading="lazy"
                         className="w-full h-11 object-cover"
                       />
                       {newGroupLogo === logo.url && (
@@ -11048,7 +11132,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           MODAL 2: GROUP INFO, ADMIN SETTINGS & MEMBER MANAGEMENT
           ======================================================== */}
       {isGroupInfoOpen && activeGroup && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-150">
             {/* Header */}
             <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
@@ -11085,6 +11169,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   <img
                     src={activeGroup.logoUrl || PRESET_LOGOS[0].url}
                     alt={activeGroup.name}
+                    loading="lazy"
                     className="w-16 h-16 rounded-2xl object-cover ring-2 ring-[#2563EB]/30 shadow-xs shrink-0"
                   />
                   <div className="flex-1 min-w-0">
@@ -11153,6 +11238,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       <img
                         src={editGroupLogo || activeGroup.logoUrl}
                         alt="Logo"
+                        loading="lazy"
                         className="w-12 h-12 rounded-xl object-cover ring-2 ring-[#2563EB]"
                       />
                       <input

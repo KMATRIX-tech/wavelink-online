@@ -1205,7 +1205,7 @@ export const AdminChallengesManager: React.FC<AdminChallengesManagerProps> = ({
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div className="w-8 h-8 rounded-full overflow-hidden bg-purple-500/20 flex items-center justify-center font-bold text-xs shrink-0">
                             {u.photoURL ? (
-                              <img src={u.photoURL} alt={u.displayName} className="w-full h-full object-cover" />
+                              <img src={u.photoURL} alt={u.displayName} loading="lazy" className="w-full h-full object-cover" />
                             ) : (
                               <span>{(u.displayName || 'U').slice(0, 1).toUpperCase()}</span>
                             )}
@@ -1400,7 +1400,7 @@ export const AdminChallengesManager: React.FC<AdminChallengesManagerProps> = ({
               {[1, 2, 3].map((n) => (
                 <div
                   key={n}
-                  className="h-20 rounded-2xl animate-pulse"
+                  className="h-20 rounded-2xl"
                   style={{ backgroundColor: 'var(--bg-subtle)' }}
                 />
               ))}
@@ -1444,7 +1444,7 @@ export const AdminChallengesManager: React.FC<AdminChallengesManagerProps> = ({
                         }}
                       >
                         {p.photoURL ? (
-                          <img src={p.photoURL} alt={p.displayName} className="w-full h-full object-cover" />
+                          <img src={p.photoURL} alt={p.displayName} loading="lazy" className="w-full h-full object-cover" />
                         ) : (
                           <span>{(p.displayName || 'C').slice(0, 1).toUpperCase()}</span>
                         )}
@@ -1488,6 +1488,7 @@ export const AdminChallengesManager: React.FC<AdminChallengesManagerProps> = ({
                         <img
                           src={p.latestEntryThumb}
                           alt="Entry preview"
+                          loading="lazy"
                           className="w-12 h-12 rounded-xl object-cover border shrink-0"
                           style={{ borderColor: 'var(--border-subtle)' }}
                         />
@@ -1861,7 +1862,7 @@ export const AdminChallengesManager: React.FC<AdminChallengesManagerProps> = ({
             {[1, 2].map((n) => (
               <div
                 key={n}
-                className="h-28 rounded-2xl animate-pulse"
+                className="h-28 rounded-2xl"
                 style={{ backgroundColor: 'var(--bg-subtle)' }}
               />
             ))}
@@ -2259,6 +2260,7 @@ export const AdminChallengesManager: React.FC<AdminChallengesManagerProps> = ({
                       <img
                         src={spinCandidate.photoURL}
                         alt={spinCandidate.displayName}
+                        loading="lazy"
                         className="w-full h-full object-cover"
                       />
                     ) : (
@@ -2316,7 +2318,7 @@ export const AdminChallengesManager: React.FC<AdminChallengesManagerProps> = ({
                 </div>
               </div>
             ) : (
-              <p className="text-xs font-bold text-amber-300 animate-pulse">
+              <p className="text-xs font-bold text-amber-300">
                 Spinning across eligible participants...
               </p>
             )}
@@ -2444,6 +2446,7 @@ export const AdminChallengesManager: React.FC<AdminChallengesManagerProps> = ({
                       <img
                         src={entry.thumbnailUrl || entry.imageUrl}
                         alt="Entry media"
+                        loading="lazy"
                         className="w-full max-h-60 object-cover rounded-xl"
                       />
                     ) : null}

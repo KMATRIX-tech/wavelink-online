@@ -7,6 +7,7 @@
       "properties": {
         "id": { "type": "string" },
         "email": { "type": "string" },
+        "emailLower": { "type": "string", "maxLength": 160 },
         "username": { "type": "string", "maxLength": 40 },
         "usernameLower": { "type": "string", "maxLength": 32 },
         "usernameIsPlaceholder": { "type": "boolean" },
@@ -16,6 +17,7 @@
         "usernameRecoveredBy": { "type": "string", "maxLength": 160 },
         "usernameRecoveredSource": { "type": "string", "maxLength": 160 },
         "displayName": { "type": "string", "maxLength": 80 },
+        "displayNameLower": { "type": "string", "maxLength": 80 },
         "photoURL": { "type": "string" },
         "bio": { "type": "string", "maxLength": 280 },
         "status": { "type": "string", "enum": ["active", "warned", "banned"] },

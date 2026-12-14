@@ -57,7 +57,22 @@ export const CreatorAnalyticsView: React.FC<CreatorAnalyticsViewProps> = ({
       () => {}
     );
 
+    let canonicalFollows: UserFollow[] = [];
+    let legacyFollows: UserFollow[] = [];
+    const syncMergedFollows = () => {
+      const byFollower = new Map<string, UserFollow>();
+      [...canonicalFollows, ...legacyFollows].forEach((f) => {
+        const key = f.followerId || f.id;
+        if (!byFollower.has(key)) byFollower.set(key, f);
+      });
+      setFollowersList(Array.from(byFollower.values()));
+    };
+
     const qFollows = query(
+      collection(db, 'follows'),
+      where('followingId', '==', currentUser.uid)
+    );
+    const qLegacyFollows = query(
       collection(db, 'follows'),
       where('targetUserId', '==', currentUser.uid)
     );
@@ -68,7 +83,20 @@ export const CreatorAnalyticsView: React.FC<CreatorAnalyticsViewProps> = ({
         snap.forEach((d) => {
           fList.push({ id: d.id, ...d.data() } as UserFollow);
         });
-        setFollowersList(fList);
+        canonicalFollows = fList;
+        syncMergedFollows();
+      },
+      () => {}
+    );
+    const unsubLegacyFollows = onSnapshot(
+      qLegacyFollows,
+      (snap) => {
+        const fList: UserFollow[] = [];
+        snap.forEach((d) => {
+          fList.push({ id: d.id, ...d.data() } as UserFollow);
+        });
+        legacyFollows = fList;
+        syncMergedFollows();
       },
       () => {}
     );
@@ -76,6 +104,7 @@ export const CreatorAnalyticsView: React.FC<CreatorAnalyticsViewProps> = ({
     return () => {
       unsubPosts();
       unsubFollows();
+      unsubLegacyFollows();
     };
   }, [currentUser?.uid]);
 

@@ -203,7 +203,8 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
         const map: Record<string, boolean> = {};
         snap.forEach((d) => {
           const data = d.data();
-          if (data.targetUserId) map[data.targetUserId] = true;
+          const followedUid = data.followingId || data.targetUserId;
+          if (followedUid) map[followedUid] = true;
         });
         setFollowingMap(map);
       },
@@ -666,7 +667,12 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
   };
 
   const handleDeleteSpark = async () => {
-    if (!currentSpark) return;
+    if (!currentUser || !currentSpark) return;
+    const isSparkAuthor = Boolean(
+      currentSpark.authorId === currentUser.uid ||
+        (currentSpark as Spark & { uid?: string }).uid === currentUser.uid
+    );
+    if (!isSparkAuthor && !isAdmin) return;
     if (!confirmingDelete) {
       setConfirmingDelete(true);
       setTimeout(() => setConfirmingDelete(false), 4500);
@@ -812,8 +818,12 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
 
   if (!currentSpark || typeof document === 'undefined') return null;
 
-  const isAuthor = currentSpark.authorId === currentUser?.uid;
-  const canDelete = isAuthor || isAdmin;
+  const isAuthor = Boolean(
+    currentUser?.uid &&
+      (currentSpark.authorId === currentUser.uid ||
+        (currentSpark as Spark & { uid?: string }).uid === currentUser.uid)
+  );
+  const canDelete = Boolean(currentUser && (isAuthor || isAdmin));
   const isTextSpark = currentSpark.type === 'text' || currentSpark.mediaType === 'text';
   const viewCount =
     currentSpark.viewersCount ||
@@ -845,6 +855,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
             poster={bgBlurMediaUrl}
             muted
             playsInline
+            preload="metadata"
             loop
             autoPlay
             className="w-full h-full object-cover scale-125 blur-3xl opacity-45"
@@ -862,6 +873,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
           <img
             src={bgBlurMediaUrl}
             alt=""
+            loading="lazy"
             className="w-full h-full object-cover scale-125 blur-3xl opacity-45"
           />
         )}
@@ -900,6 +912,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
               poster={bgBlurMediaUrl}
               muted
               playsInline
+              preload="metadata"
               loop
               autoPlay
               className="w-full h-full object-cover scale-110 blur-2xl opacity-55 brightness-50"
@@ -917,6 +930,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
             <img
               src={bgBlurMediaUrl}
               alt=""
+              loading="lazy"
               className="w-full h-full object-cover scale-110 blur-2xl opacity-55 brightness-50"
             />
           )}
@@ -1180,7 +1194,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
                 poster={currentSpark.thumbnailUrl}
                 autoPlay
                 playsInline
-                preload="auto"
+                preload="metadata"
                 muted={isMuted}
                 onLoadStart={() => setIsVideoBuffering(true)}
                 onWaiting={() => setIsVideoBuffering(true)}
@@ -1230,6 +1244,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
             <img
               src={currentSpark.mediaUrl}
               alt={currentSpark.caption || 'WaveLink Spark'}
+              loading="lazy"
               className="relative z-10 w-full h-full object-contain pointer-events-none"
             />
           )}
@@ -1482,18 +1497,20 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
 
                 <div className="flex items-center gap-2">
                   {/* Delete Spark Button Inside Owner Viewers Bottom Sheet */}
-                  <button
-                    type="button"
-                    onClick={handleDeleteSpark}
-                    className={`px-3.5 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                      confirmingDelete
-                        ? 'bg-rose-600 text-white'
-                        : 'bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-rose-200'
-                    }`}
-                  >
-                    <span>🗑️</span>
-                    <span>{confirmingDelete ? 'Confirm Delete' : 'Delete Spark'}</span>
-                  </button>
+                  {canDelete && (
+                    <button
+                      type="button"
+                      onClick={handleDeleteSpark}
+                      className={`px-3.5 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                        confirmingDelete
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-rose-200'
+                      }`}
+                    >
+                      <span>🗑️</span>
+                      <span>{confirmingDelete ? 'Confirm Delete' : 'Delete Spark'}</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

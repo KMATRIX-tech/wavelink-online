@@ -940,12 +940,21 @@ export const PostBody: React.FC<PostBodyProps> = ({
     });
 
     try {
-      // Find user by @username or plain username or displayName
-      const qWithAt = query(collection(db, 'users'), where('username', '==', `@${cleanUser}`), limit(1));
-      let snap = await getDocs(qWithAt);
+      // Find user by usernameLower, @username, plain username, displayName, or displayNameLower
+      const lowerCleanUser = cleanUser.toLowerCase();
+      const qLower = query(collection(db, 'users'), where('usernameLower', '==', lowerCleanUser), limit(1));
+      let snap = await getDocs(qLower);
+      if (snap.empty) {
+        const qWithAt = query(collection(db, 'users'), where('username', '==', `@${cleanUser}`), limit(1));
+        snap = await getDocs(qWithAt);
+      }
       if (snap.empty) {
         const qWithoutAt = query(collection(db, 'users'), where('username', '==', cleanUser), limit(1));
         snap = await getDocs(qWithoutAt);
+      }
+      if (snap.empty) {
+        const qDisplayNameLower = query(collection(db, 'users'), where('displayNameLower', '==', lowerCleanUser), limit(1));
+        snap = await getDocs(qDisplayNameLower);
       }
       if (snap.empty) {
         const qDisplayName = query(collection(db, 'users'), where('displayName', '==', cleanUser), limit(1));
@@ -1262,9 +1271,9 @@ export const PostBody: React.FC<PostBodyProps> = ({
                 <VolumeX size={13} className="wavelink-speaker-icon stroke-[2.5]" />
                 <span className="text-[10px] font-bold">Stop</span>
                 <span className="inline-flex items-center gap-0.5 ml-0.5" aria-hidden="true">
-                  <span className="w-0.5 h-2 bg-white rounded-full animate-bounce [animation-delay:-0.3s]" />
-                  <span className="w-0.5 h-3 bg-white rounded-full animate-bounce [animation-delay:-0.15s]" />
-                  <span className="w-0.5 h-2 bg-white rounded-full animate-bounce" />
+                  <span className="w-0.5 h-2 bg-white rounded-full" />
+                  <span className="w-0.5 h-3 bg-white rounded-full" />
+                  <span className="w-0.5 h-2 bg-white rounded-full" />
                 </span>
               </>
             ) : (

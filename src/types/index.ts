@@ -294,6 +294,7 @@ export interface UserChatNote {
 export interface UserProfile {
   id: string; // Auth UID
   email: string;
+  emailLower?: string;
   username?: string;
   usernameLower?: string;
   usernameIsPlaceholder?: boolean;
@@ -303,6 +304,7 @@ export interface UserProfile {
   usernameRecoveredBy?: string;
   usernameRecoveredSource?: string;
   displayName: string;
+  displayNameLower?: string;
   photoURL?: string;
   bio?: string;
   status: UserStatus;
@@ -1057,6 +1059,7 @@ export interface UserFollow {
   id: string;
   followerId: string;
   followerName: string;
+  followingId?: string;
   targetUserId: string;
   targetUserName?: string;
   createdAt: string;

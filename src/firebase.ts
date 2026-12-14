@@ -1280,7 +1280,29 @@ export function assertFirestoreDocumentSafe(obj: Record<string, any>, docLabel =
   return byteLength;
 }
 
-// Utility to strip any undefined fields, sanitize legacy base64 avatar fields, and enforce zero-base64 & <900 KB document safety before writing to Firestore
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    // Preserve Firestore FieldValue / Timestamp / Date instances untouched
+    if (proto && proto !== Object.prototype) {
+      return value;
+    }
+    const cleaned: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      if (v === undefined) continue;
+      cleaned[k] = stripUndefinedDeep(v);
+    }
+    return cleaned as T;
+  }
+  return value;
+}
+
+// Utility to recursively strip any undefined fields, sanitize legacy base64 avatar fields, and enforce zero-base64 & <900 KB document safety before writing to Firestore
 export function cleanFirestoreData<T extends Record<string, any>>(obj: T): Partial<T> {
   const result: Record<string, any> = {};
   const fallbackSeed =
@@ -1314,7 +1336,7 @@ export function cleanFirestoreData<T extends Record<string, any>>(obj: T): Parti
       }
     }
 
-    result[key] = value;
+    result[key] = stripUndefinedDeep(value);
   }
 
   assertFirestoreDocumentSafe(result);

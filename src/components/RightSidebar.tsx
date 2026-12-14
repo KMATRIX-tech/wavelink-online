@@ -202,21 +202,26 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
     try {
       await updateUserProfile({ followingIds: nextFollowed });
-      const userRef = doc(db, 'users', currentUser.uid);
       const followDocId = `${currentUser.uid}_${creator.id}`;
+      const legacyFollowDocId = `follow_${currentUser.uid}_${creator.id}`;
       const followRef = doc(db, 'follows', followDocId);
+      const legacyFollowRef = doc(db, 'follows', legacyFollowDocId);
 
       if (isCurrentlyFollowing) {
-        await updateDoc(userRef, { followingIds: arrayRemove(creator.id) });
-        await deleteDoc(followRef).catch(() => {});
+        await Promise.all([
+          deleteDoc(followRef).catch(() => {}),
+          deleteDoc(legacyFollowRef).catch(() => {})
+        ]);
       } else {
-        await updateDoc(userRef, { followingIds: arrayUnion(creator.id) });
         await setDoc(
           followRef,
           {
             id: followDocId,
             followerId: currentUser.uid,
+            followerName: userProfile?.displayName || currentUser.displayName || 'Waver',
             followingId: creator.id,
+            targetUserId: creator.id,
+            targetUserName: creator.displayName || undefined,
             createdAt: new Date().toISOString()
           },
           { merge: true }

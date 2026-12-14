@@ -1784,6 +1784,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                         <img
                           src={sourceImageBase64}
                           alt="Source preview"
+                          loading="lazy"
                           className="w-11 h-11 rounded-xl object-cover border border-[var(--border-hairline,#EFECE6)]"
                         />
                         <div>
@@ -1869,6 +1870,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                   <img
                     src={generatedImageUrl}
                     alt="Created with WELINK"
+                    loading="lazy"
                     className="w-full rounded-2xl object-contain max-h-80 bg-[var(--bg-canvas,#FAF7F2)]"
                   />
                   {generatedImageCaption && (
@@ -1935,7 +1937,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                     >
                       <span
                         className={`w-2 h-2 rounded-full ${
-                          isVoiceActive ? 'bg-[#0D9488] animate-ping' : 'bg-stone-400'
+                          isVoiceActive ? 'bg-[#0D9488]' : 'bg-stone-400'
                         }`}
                       />
                       <span>
@@ -1974,6 +1976,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                             `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser?.uid || 'user'}`
                           }
                           alt="You"
+                          loading="lazy"
                           className="w-full h-full object-cover"
                         />
                       </div>
@@ -1994,7 +1997,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                             style={{ height: `${activeHeight}px` }}
                             className={`w-1.5 rounded-full transition-all duration-150 ${
                               isWelinkSpeaking
-                                ? 'bg-[#0D9488] animate-pulse'
+                                ? 'bg-[#0D9488]'
                                 : isVoiceActive && !isMicMuted && userAudioLevel > 5
                                 ? 'bg-[#2563EB]'
                                 : 'bg-stone-200'
@@ -2015,7 +2018,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                             : 'bg-[var(--bg-canvas,#FAF7F2)] text-[#0D9488] border border-[var(--border-hairline,#EFECE6)]'
                         }`}
                       >
-                        {isWelinkSpeaking ? <Volume2 size={24} className="animate-bounce" /> : <Waves size={24} />}
+                        {isWelinkSpeaking ? <Volume2 size={24} /> : <Waves size={24} />}
                       </div>
                       <span className="text-[11px] font-bold text-[#0D9488]">
                         WELINK ({selectedVoice})

@@ -784,6 +784,16 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
   }, [currentUser?.uid, userProfile]);
 
   const shownForegroundNotifIdsRef = useRef<Set<string>>(new Set());
+  const listenerBlockedIdsRef = useRef<string[]>([]);
+  listenerBlockedIdsRef.current = userProfile?.blockedUserIds || [];
+  const listenerMutedChannelIdsRef = useRef<string[]>([]);
+  listenerMutedChannelIdsRef.current = userProfile?.mutedChannelIds || [];
+  const listenerNotificationSettingsRef = useRef(userProfile?.notificationSettings);
+  listenerNotificationSettingsRef.current = userProfile?.notificationSettings;
+  const listenerAllowCallsPrefRef = useRef<string>('everyone');
+  listenerAllowCallsPrefRef.current = userProfile?.privacySettings?.allowCalls || 'everyone';
+  const listenerFollowingIdsRef = useRef<string[]>([]);
+  listenerFollowingIdsRef.current = userProfile?.followingIds || [];
 
   // Listen for unread notifications to update the bell badge AND trigger OS/system-bar notifications if SW didn't already show them
   useEffect(() => {
@@ -805,8 +815,8 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     const unsub = onSnapshot(
       q,
       (snap) => {
-        const blockedIds = userProfile?.blockedUserIds || [];
-        const mutedIds = userProfile?.mutedChannelIds || [];
+        const blockedIds = listenerBlockedIdsRef.current;
+        const mutedIds = listenerMutedChannelIdsRef.current;
         const unread: string[] = [];
         snap.forEach((d) => {
           const data = d.data();
@@ -848,6 +858,18 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             }
 
             const nType = String(data.type || 'system');
+            const ns = listenerNotificationSettingsRef.current;
+            if (ns) {
+              if (ns.masterEnabled === false) return;
+              if ((nType === 'message' || nType === 'photo' || nType === 'video' || nType === 'voice' || nType === 'file') && ns.messages === false) return;
+              if ((nType === 'call' || nType === 'incoming_call' || nType === 'missed_call') && ns.calls === false) return;
+              if (nType === 'follow' && ns.followers === false) return;
+              if ((nType === 'post_like' || nType === 'post_reaction' || nType === 'spark_like') && (ns.reactions === false || ns.likesAndComments === false)) return;
+              if ((nType === 'post_comment' || nType === 'post_reply') && (ns.replies === false || ns.likesAndComments === false)) return;
+              if ((nType === 'new_post' || nType === 'followed_post') && ns.followedPosts === false) return;
+              if (nType === 'announcement' && ns.announcements === false) return;
+              if ((nType === 'challenge' || nType === 'challenge_new' || nType === 'challenge_reminder') && ns.challenges === false) return;
+            }
             const nEntityId = data.entityId ? String(data.entityId) : undefined;
             const targetUrl =
               nType === 'message' && nEntityId
@@ -873,6 +895,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                 title: String(data.title || data.actorName || 'WaveLink'),
                 body: String(data.body || 'You have a new notification on WaveLink'),
                 url: targetUrl,
+                silent: ns?.soundAndVibration === false,
                 data: {
                   type: nType,
                   ...(nEntityId ? { entityId: nEntityId } : {}),
@@ -891,7 +914,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       timers.forEach((t) => clearTimeout(t));
       unsub();
     };
-  }, [currentUser?.uid, userProfile?.blockedUserIds, userProfile?.mutedChannelIds]);
+  }, [currentUser?.uid]);
 
   // Listen to the user's active DM conversations (already bounded) to compute unread message badge count
   useEffect(() => {
@@ -942,14 +965,20 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       setHasNewPosts(false);
       return;
     }
+    let initialSnapshotHandled = false;
+    let lastSeenTopPostId: string | null = null;
     const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(1));
     const unsub = onSnapshot(
       q,
       (snap) => {
-        if (snap.empty) return;
+        if (snap.empty) {
+          initialSnapshotHandled = true;
+          return;
+        }
         const newestDoc = snap.docs[0];
         const data = newestDoc.data();
         if (!data || data.isRemoved) {
+          initialSnapshotHandled = true;
           return;
         }
         const rawCreated = data.createdAt;
@@ -962,7 +991,14 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             ? rawCreated.seconds * 1000
             : Date.now();
 
-        if (typeof window !== 'undefined' && createdMs > lastFeedVisitAtRef.current - 5000) {
+        const isLiveChange = initialSnapshotHandled && newestDoc.id !== lastSeenTopPostId;
+        initialSnapshotHandled = true;
+        lastSeenTopPostId = newestDoc.id;
+
+        if (
+          typeof window !== 'undefined' &&
+          (isLiveChange || createdMs > lastFeedVisitAtRef.current - 5000)
+        ) {
           window.dispatchEvent(
             new CustomEvent('wavelink:realtime-top-post', {
               detail: {
@@ -977,7 +1013,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         if ((data.authorId || data.uid) === currentUser.uid) {
           return;
         }
-        if (createdMs > lastFeedVisitAtRef.current + 1500) {
+        if (isLiveChange || createdMs > lastFeedVisitAtRef.current + 1500) {
           setHasNewPosts(true);
         }
       },
@@ -1556,19 +1592,19 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           (data.callerId || data.caller) !== currentUser.uid
         ) {
           const resolvedCallerId = String(data.callerId || data.caller || '');
-          const myBlocked = userProfile?.blockedUserIds || [];
+          const myBlocked = listenerBlockedIdsRef.current;
           const cachedCaller = resolvedCallerId ? getCachedUserProfile(resolvedCallerId) : null;
           if (resolvedCallerId && (myBlocked.includes(resolvedCallerId) || cachedCaller?.blockedUserIds?.includes(currentUser.uid))) {
             return;
           }
-          const allowCallsPref = userProfile?.privacySettings?.allowCalls || 'everyone';
+          const allowCallsPref = listenerAllowCallsPrefRef.current;
           if (allowCallsPref === 'none' && cachedCaller?.role !== 'admin') {
             return;
           }
           if (
             allowCallsPref === 'followers' &&
             cachedCaller?.role !== 'admin' &&
-            !(userProfile?.followingIds || []).includes(resolvedCallerId)
+            !listenerFollowingIdsRef.current.includes(resolvedCallerId)
           ) {
             return;
           }
@@ -1685,13 +1721,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       unsub1();
       unsub2();
     };
-  }, [
-    currentUser?.uid,
-    stopIncomingRingtone,
-    userProfile?.blockedUserIds,
-    userProfile?.privacySettings?.allowCalls,
-    userProfile?.followingIds
-  ]);
+  }, [currentUser?.uid, stopIncomingRingtone]);
 
   useEffect(() => {
     if (isAdmin) {
@@ -2898,7 +2928,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                 className="flex-1 text-left min-w-0 cursor-pointer"
               >
                 <div className="flex items-center gap-1.5">
-                  <span className="inline-flex h-2 w-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
+                  <span className="inline-flex h-2 w-2 rounded-full bg-sky-400 shrink-0" />
                   <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--accent-primary,#38BDF8)] truncate">
                     New update from WaveLink
                   </span>
@@ -3390,7 +3420,7 @@ function RootAppContent() {
   if (isLoading) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#F8FAFC] text-[#0F172A] px-4 font-sans select-none">
-        <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-teal-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 mb-4 animate-pulse">
+        <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-teal-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 mb-4">
           <Waves size={36} />
         </div>
         <h2 className="text-xl font-bold tracking-tight text-[#0F172A]">WaveLink</h2>

@@ -967,22 +967,61 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
       return;
     }
     const prefix = match[1].toLowerCase();
+    const capPrefix = prefix.charAt(0).toUpperCase() + prefix.slice(1);
     try {
-      const q = query(
-        collection(db, 'users'),
-        where('username', '>=', `@${prefix}`),
-        where('username', '<=', `@${prefix}\uf8ff`),
-        limit(5)
-      );
-      const snap = await getDocs(q);
-      const results = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          username: String(data.username || '').replace(/^@/, ''),
-          name: String(data.displayName || data.name || 'Creator'),
-        };
+      const snaps = await Promise.all([
+        getDocs(
+          query(
+            collection(db, 'users'),
+            where('usernameLower', '>=', prefix),
+            where('usernameLower', '<=', `${prefix}\uf8ff`),
+            limit(5)
+          )
+        ).catch(() => null),
+        getDocs(
+          query(
+            collection(db, 'users'),
+            where('username', '>=', `@${prefix}`),
+            where('username', '<=', `@${prefix}\uf8ff`),
+            limit(5)
+          )
+        ).catch(() => null),
+        getDocs(
+          query(
+            collection(db, 'users'),
+            where('username', '>=', prefix),
+            where('username', '<=', `${prefix}\uf8ff`),
+            limit(5)
+          )
+        ).catch(() => null),
+        ...(capPrefix !== prefix
+          ? [
+              getDocs(
+                query(
+                  collection(db, 'users'),
+                  where('username', '>=', `@${capPrefix}`),
+                  where('username', '<=', `@${capPrefix}\uf8ff`),
+                  limit(5)
+                )
+              ).catch(() => null)
+            ]
+          : [])
+      ]);
+      const seen = new Set<string>();
+      const results: Array<{ username: string; name: string }> = [];
+      snaps.forEach((snap) => {
+        if (!snap) return;
+        snap.docs.forEach((d) => {
+          if (seen.has(d.id)) return;
+          seen.add(d.id);
+          const data = d.data();
+          results.push({
+            username: String(data.username || data.usernameLower || '').replace(/^@/, ''),
+            name: String(data.displayName || data.name || 'Creator'),
+          });
+        });
       });
-      setMentionSuggestions(results);
+      setMentionSuggestions(results.slice(0, 5));
     } catch {
       setMentionSuggestions([]);
     }
@@ -1267,6 +1306,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
             src={previewUrl}
             poster={customCoverDataUrl || undefined}
             playsInline
+            preload="metadata"
             loop
             autoPlay
             onLoadedMetadata={handleVideoLoadedMetadata}
@@ -1876,7 +1916,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
                 />
                 {isRecordingVideo && (
                   <div className="absolute top-3 left-3 px-3 py-1 rounded-full bg-rose-600 text-white text-xs font-extrabold flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+                    <span className="w-2 h-2 rounded-full bg-white" />
                     <span>
                       {recordingSeconds}s / {maxAllowedSeconds}s
                     </span>
@@ -1908,7 +1948,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
                   type="button"
                   onClick={toggleVideoRecording}
                   className={`px-5 py-2.5 rounded-xl text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer ${
-                    isRecordingVideo ? 'bg-rose-600 animate-pulse' : 'bg-rose-500'
+                    isRecordingVideo ? 'bg-rose-600' : 'bg-rose-500'
                   }`}
                 >
                   <Video className="w-4 h-4" />
@@ -2005,6 +2045,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
                             <img
                               src={thumb}
                               alt="Recent"
+                              loading="lazy"
                               className="w-full h-full object-cover group-hover:scale-105 transition"
                             />
                           ) : (
@@ -2065,6 +2106,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
                       <img
                         src={s.previewUrl}
                         alt={`Slide ${idx + 1}`}
+                        loading="lazy"
                         className="w-full h-full object-cover"
                       />
                     )}
@@ -2244,19 +2286,21 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
                 <div className="wl-studio-card p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-extrabold">Caption</span>
-                    <button
-                      type="button"
-                      onClick={handleGenerateSmartCaption}
-                      disabled={isGeneratingSmartCaption}
-                      className="px-3 py-1.5 rounded-xl wl-studio-accent-btn text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                    >
-                      {isGeneratingSmartCaption ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Wand2 className="w-3.5 h-3.5" />
-                      )}
-                      <span>Smart Caption</span>
-                    </button>
+                    {false && (
+                      <button
+                        type="button"
+                        onClick={handleGenerateSmartCaption}
+                        disabled={isGeneratingSmartCaption}
+                        className="px-3 py-1.5 rounded-xl wl-studio-accent-btn text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        {isGeneratingSmartCaption ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Wand2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>Smart Caption</span>
+                      </button>
+                    )}
                   </div>
 
                   <textarea

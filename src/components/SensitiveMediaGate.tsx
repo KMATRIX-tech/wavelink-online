@@ -69,7 +69,7 @@ export const SensitiveMediaGate: React.FC<SensitiveMediaGateProps> = ({
             e.stopPropagation();
             setRevealed(true);
           }}
-          className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-950/60 backdrop-blur-md p-4 text-center text-white transition hover:bg-slate-950/50"
+          className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-950 p-4 text-center text-white transition hover:bg-slate-900"
           aria-label="Sensitive content — tap to view"
         >
           <div className="mb-2.5 flex h-11 w-11 items-center justify-center rounded-full bg-white/15 border border-white/25 text-white shadow-lg">
@@ -95,7 +95,7 @@ export const SensitiveMediaGate: React.FC<SensitiveMediaGateProps> = ({
             e.stopPropagation();
             setRevealed(false);
           }}
-          className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur-md border border-white/15 hover:bg-black/80"
+          className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 rounded-full bg-[#0F172A] px-2.5 py-1 text-[11px] font-semibold text-white/90 border border-white/15 hover:bg-[#1E293B]"
           title="Hide sensitive media again"
         >
           <EyeOff className="h-3 w-3" />

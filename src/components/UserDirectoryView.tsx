@@ -36,7 +36,7 @@ const DirectoryPresenceBadge: React.FC<{ user: UserProfile }> = ({ user }) => {
   if (presence.status === 'online') {
     return (
       <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-[#15803d] border border-emerald-200">
-        <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] animate-pulse" />
+        <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e]" />
         <span>Online</span>
       </span>
     );
@@ -122,9 +122,13 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
         const snap = await getDocs(q);
         if (!isMounted) return;
         const map: Record<string, boolean> = {};
+        (userProfile?.followingIds || []).forEach((uid) => {
+          if (uid) map[uid] = true;
+        });
         snap.forEach((d) => {
           const data = d.data();
-          if (data.targetUserId) map[data.targetUserId] = true;
+          const followedUid = data.followingId || data.targetUserId;
+          if (followedUid) map[followedUid] = true;
         });
         setFollowingMap(map);
       } catch (err) {
@@ -135,18 +139,23 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
     return () => {
       isMounted = false;
     };
-  }, [currentUser]);
+  }, [currentUser, userProfile?.followingIds]);
 
-  // Load directory profiles once with limit(25) + in-memory batch caching
+  // Load directory profiles without orderBy(createdAt) so docs missing createdAt are never excluded
   const loadDirectoryUsers = async (showSpinner = false) => {
     if (showSpinner) setIsRefreshing(true);
     else setIsLoading(true);
     setDirectoryError(null);
     try {
-      const q = query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(25));
+      const q = query(collection(db, 'users'), limit(100));
       const snapshot = await getDocs(q);
       const list: UserProfile[] = [];
       snapshot.forEach((d) => list.push(normalizeUserProfileData(d.id, d.data()) as UserProfile));
+      list.sort((a, b) => {
+        const msA = Date.parse(a.createdAt || a.updatedAt || '') || 0;
+        const msB = Date.parse(b.createdAt || b.updatedAt || '') || 0;
+        return msB - msA;
+      });
       batchCacheUserProfiles(list);
       setUsers(list);
       setDirectoryError(null);
@@ -170,6 +179,9 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
     loadDirectoryUsers();
   }, [currentUser?.uid]);
 
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+  const normalizedHandleSearch = normalizedSearch.replace(/^@+/, '');
+
   const filteredUsers = users.filter((u) => {
     const isConnected =
       Boolean(followingMap[u.id]) ||
@@ -178,10 +190,18 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
     if (shouldHideTeenFromSearch(u, userProfile, isConnected, isSuperAdmin || isSubAdmin)) {
       return false;
     }
+    if (!normalizedSearch) return true;
+    const displayNameLower = (u.displayNameLower || u.displayName || '').toLowerCase();
+    const usernameLower = (u.usernameLower || u.username || '').replace(/^@+/, '').toLowerCase();
+    const emailLower = (u.emailLower || u.email || '').toLowerCase();
+    const bioLower = (u.bio || '').toLowerCase();
     const matchesSearch =
-      (u.displayName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (u.email || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (u.bio || '').toLowerCase().includes(searchTerm.toLowerCase());
+      displayNameLower.includes(normalizedSearch) ||
+      (normalizedHandleSearch.length > 0 && usernameLower.includes(normalizedHandleSearch)) ||
+      (u.username || '').toLowerCase().includes(normalizedSearch) ||
+      emailLower.startsWith(normalizedSearch) ||
+      emailLower.includes(normalizedSearch) ||
+      bioLower.includes(normalizedSearch);
     return matchesSearch;
   });
 
@@ -210,7 +230,7 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
           <h2 className="text-2xl font-extrabold text-[#1C1917] flex items-center gap-2">
             <span>WaveLink Members</span>
             {isLoading ? (
-              <span className="inline-block h-6 w-12 rounded-lg bg-stone-200 animate-pulse" />
+              <span className="inline-block h-6 w-12 rounded-lg bg-stone-200" />
             ) : (
               <span>({users.length})</span>
             )}

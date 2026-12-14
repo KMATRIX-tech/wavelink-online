@@ -634,6 +634,8 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       handleDiscardFailedComment(comment.id);
       return;
     }
+    const canDeleteComment = comment.authorId === currentUser.uid || isAdmin;
+    if (!canDeleteComment) return;
     try {
       await deleteDoc(doc(db, 'posts', post.id, 'comments', comment.id));
       const nextCount = Math.max(0, totalDisplayedCount - 1);

@@ -335,7 +335,7 @@ export const FollowersListModal: React.FC<FollowersListModalProps> = ({
               {[1, 2, 3, 4].map((n) => (
                 <div
                   key={n}
-                  className="h-16 rounded-2xl bg-[var(--bg-subtle)] animate-pulse"
+                  className="h-16 rounded-2xl bg-[var(--bg-subtle)]"
                 />
               ))}
             </div>
@@ -677,6 +677,7 @@ export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
                     poster={resolveMediaDisplayUrl(post.thumbnailUrl || post.thumbUrl || post.imageUrl)}
                     controls
                     playsInline
+                    preload="metadata"
                     className="w-full max-h-[480px] object-contain"
                   />
                 </div>
@@ -917,6 +918,7 @@ export const StoryHighlightsBar: React.FC<StoryHighlightsBarProps> = ({
                   `https://api.dicebear.com/7.x/shapes/svg?seed=${hl.id}`
                 }
                 alt={hl.title}
+                loading="lazy"
                 className="w-full h-full rounded-full object-cover border-2 border-[var(--bg-surface)] bg-[var(--bg-subtle)]"
               />
             </div>
@@ -958,12 +960,14 @@ export const StoryHighlightsBar: React.FC<StoryHighlightsBarProps> = ({
                   autoPlay
                   controls
                   playsInline
+                  preload="metadata"
                   className="w-full h-full object-contain"
                 />
               ) : (
                 <img
                   src={viewingHighlight.mediaUrl || viewingHighlight.coverUrl}
                   alt={viewingHighlight.title}
+                  loading="lazy"
                   className="w-full h-full object-cover"
                 />
               )}

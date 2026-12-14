@@ -388,7 +388,7 @@ export const QuickSearchPreviewDrawer: React.FC<QuickSearchPreviewDrawerProps> =
                       Member Status
                     </span>
                     <span className="text-xs font-bold text-emerald-600 flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
                       Active Waver
                     </span>
                   </div>
@@ -580,11 +580,13 @@ export const QuickSearchPreviewDrawer: React.FC<QuickSearchPreviewDrawerProps> =
                       src={item.post.imageUrl}
                       alt=""
                       aria-hidden="true"
+                      loading="lazy"
                       className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-60 brightness-50 pointer-events-none"
                     />
                     <img
                       src={item.post.imageUrl}
                       alt="Post visual"
+                      loading="lazy"
                       className="relative z-10 w-full h-auto max-h-72 object-contain"
                     />
                   </div>
@@ -596,6 +598,7 @@ export const QuickSearchPreviewDrawer: React.FC<QuickSearchPreviewDrawerProps> =
                       src={item.post.videoUrl}
                       controls
                       playsInline
+                      preload="metadata"
                       className="w-full max-h-72 object-contain"
                     />
                   </div>

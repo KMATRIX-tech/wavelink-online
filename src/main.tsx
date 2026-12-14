@@ -53,6 +53,45 @@ if (typeof window !== 'undefined') {
       }
     }
   });
+
+  // Ensure only one media video plays at a time and pause media videos when tab is hidden
+  document.addEventListener(
+    'play',
+    (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLVideoElement)) return;
+      if (target.srcObject || target.closest('[aria-hidden="true"]')) return;
+      document.querySelectorAll('video').forEach((vid) => {
+        if (
+          vid !== target &&
+          !vid.paused &&
+          !vid.srcObject &&
+          !vid.closest('[aria-hidden="true"]')
+        ) {
+          try {
+            vid.pause();
+          } catch {
+            // ignore
+          }
+        }
+      });
+    },
+    true
+  );
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      document.querySelectorAll('video').forEach((vid) => {
+        if (!vid.paused && !vid.srcObject) {
+          try {
+            vid.pause();
+          } catch {
+            // ignore
+          }
+        }
+      });
+    }
+  });
 }
 
 // Register a SINGLE unified PWA + OneSignal service worker at root scope '/'

@@ -1103,13 +1103,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
       }
 
-      const safeAvatar = sanitizeShortHttpsUrl(photoURL.trim(), 500) || undefined;
+      const safeAvatar = sanitizeShortHttpsUrl(photoURL.trim(), 500);
 
       await updateUserProfile({
         displayName: trimmedDisplayName,
         username: trimmedUsername,
         bio: trimmedBio,
-        photoURL: safeAvatar
+        ...(safeAvatar ? { photoURL: safeAvatar } : {})
       });
       dirtyProfileFieldsRef.current = {
         displayName: false,
@@ -1524,8 +1524,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       await updateUserProfile({ followingIds: nextFollowing });
       const followDocId = `${currentUser.uid}_${targetUid}`;
+      const legacyFollowDocId = `follow_${currentUser.uid}_${targetUid}`;
       if (alreadyFollowing) {
-        await deleteDoc(doc(db, 'follows', followDocId)).catch(() => {});
+        await Promise.all([
+          deleteDoc(doc(db, 'follows', followDocId)).catch(() => {}),
+          deleteDoc(doc(db, 'follows', legacyFollowDocId)).catch(() => {})
+        ]);
         if (targetUid === effectiveTargetUid) {
           setFollowerUserIds((prev) => prev.filter((id) => id !== currentUser.uid));
         }
@@ -1536,6 +1540,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             id: followDocId,
             followerId: currentUser.uid,
             followerName: userProfile?.displayName || currentUser.displayName || 'Waver',
+            followingId: targetUid,
             targetUserId: targetUid,
             targetUserName: targetDisplayName || displayedName,
             createdAt: new Date().toISOString()
@@ -1641,8 +1646,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }) => {
     await updateUserProfile({
       coverType: coverData.coverType,
-      coverPresetId: coverData.coverPresetId,
-      coverImageUrl: coverData.coverImageUrl
+      ...(coverData.coverPresetId !== undefined ? { coverPresetId: coverData.coverPresetId } : {}),
+      ...(coverData.coverImageUrl !== undefined ? { coverImageUrl: coverData.coverImageUrl } : {})
     });
     setInviteToast({
       message:

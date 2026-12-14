@@ -443,6 +443,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
             <img
               src={lightbox.authorPhotoURL}
               alt={lightbox.authorName || 'Author'}
+              loading="lazy"
               className="w-9 h-9 rounded-full object-cover ring-2 ring-white/20 shrink-0"
             />
           )}
@@ -558,6 +559,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
         <img
           src={activeImageUrl}
           alt={lightbox.caption || 'Full-screen photo'}
+          loading="lazy"
           draggable={false}
           onClick={(e) => e.stopPropagation()}
           className={`max-w-full max-h-full object-contain select-none pointer-events-auto ${
@@ -652,7 +654,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
                 }`}
                 aria-label={`View photo ${idx + 1}`}
               >
-                <img src={imgUrl} alt="" className="w-full h-full object-cover" />
+                <img src={imgUrl} alt="" loading="lazy" className="w-full h-full object-cover" />
               </button>
             ))}
           </div>
