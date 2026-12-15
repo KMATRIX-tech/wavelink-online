@@ -158,7 +158,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
   const effectiveUnreadChat = liveUnreadChat;
   const shouldHideNav =
-    activeTab === 'studio' || isTypingInChat || isBottomSheetOpen || isHiddenOnScrollDown;
+    activeTab === 'studio' ||
+    isTypingInChat ||
+    isBottomSheetOpen ||
+    (activeTab !== 'videos' && isHiddenOnScrollDown);
 
   const navItems: {
     id: ActiveTab;

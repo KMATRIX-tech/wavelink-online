@@ -487,7 +487,7 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
           style={{ background: bgStyle }}
           className={`wavelink-explore-card relative rounded-3xl overflow-hidden ${
             compact ? 'p-3.5' : 'p-5'
-          } ${squareClass} flex flex-col justify-between cursor-pointer select-none group shadow-md`}
+          } ${squareClass} flex flex-col justify-between cursor-pointer select-none group`}
         >
           {/* Top row: optional Pinned badge + small heart */}
           <div className="flex items-center justify-between gap-2 z-10">

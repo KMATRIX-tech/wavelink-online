@@ -780,7 +780,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
       className="relative w-full h-full bg-[#0C0A09] overflow-hidden flex items-center justify-center cursor-pointer select-none"
     >
       {/* Centered Stage Row: Desktop Up/Down Buttons (left) + Fixed 9:16 Video Frame + Action Column (right) */}
-      <div className="relative z-10 w-full h-full flex items-center justify-center pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] md:pb-0 md:px-6">
+      <div className="relative z-10 w-full h-full flex items-center justify-center pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:pb-0 md:px-6">
         {/* Desktop Up / Down Arrow Buttons beside the 9:16 frame (>= 44px tap targets) */}
         <div
           onClick={(e) => e.stopPropagation()}
@@ -1008,7 +1008,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
           {/* Mute / Unmute & Expand Buttons (top-right corner, clear of faces and top tabs) */}
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute top-14 right-3 md:top-3.5 md:right-3.5 z-20 flex items-center gap-2 pointer-events-auto"
+            className="absolute top-[calc(3.75rem+env(safe-area-inset-top,0px))] right-3 md:top-3.5 md:right-3.5 z-20 flex items-center gap-2 pointer-events-auto"
           >
             <button
               type="button"
@@ -3162,7 +3162,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
               type="button"
               onClick={() => videoInputRef.current?.click()}
               style={{ background: 'var(--accent-gradient)' }}
-              className="min-h-[40px] px-3.5 py-2 rounded-2xl text-white font-extrabold text-xs flex items-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[40px] px-3.5 py-2 rounded-2xl text-white font-extrabold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus size={15} strokeWidth={2.5} />
               <span>New Reel</span>
@@ -3770,7 +3770,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-hairline)] rounded-3xl overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col"
+            className="w-full max-w-xl bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-hairline)] rounded-3xl overflow-hidden max-h-[90dvh] flex flex-col"
           >
             <div className="p-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -3903,7 +3903,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-4 space-y-2 shadow-2xl"
+            className="w-full max-w-sm rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-4 space-y-2"
           >
             <div className="flex items-center justify-between pb-2 border-b border-[var(--border-hairline)]">
               <span className="text-xs font-extrabold text-[var(--text-secondary)] uppercase tracking-wider">
@@ -4014,7 +4014,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handlePublishVideoToFirestore}
-            className="w-full max-w-lg bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-hairline)] rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4 max-h-[88dvh] overflow-y-auto"
+            className="w-full max-w-lg bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-hairline)] rounded-3xl p-5 sm:p-6 space-y-4 max-h-[88dvh] overflow-y-auto"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 flex-wrap">
