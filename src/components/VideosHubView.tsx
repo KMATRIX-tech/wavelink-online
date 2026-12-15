@@ -62,9 +62,7 @@ import { cleanCaption } from '../utils/cleanCaption';
 import { useBackCloseLayer } from '../utils/scrollAndBack';
 import {
   getOptimizedVideoUrl,
-  isLiteModeActive,
   isMobileDataOrSlowConnection,
-  isNearVertical9By16,
   useDataSaver
 } from '../services/dataSaverService';
 import { formatCompactNumber } from '../utils/safetyFilters';
@@ -89,7 +87,7 @@ import {
   MessageCircle,
   Bookmark,
   Share2,
-  HandCoins,
+  Gift,
   Volume2,
   VolumeX,
   Plus,
@@ -329,9 +327,7 @@ interface ReelSlideItemProps {
   post: Post;
   isActive: boolean;
   shouldMountVideo: boolean;
-  shouldPreloadNext: boolean;
   shouldBlockAutoplay: boolean;
-  isLiteMode: boolean;
   isMuted: boolean;
   hasPrev: boolean;
   hasNext: boolean;
@@ -340,7 +336,6 @@ interface ReelSlideItemProps {
   onVideoFailedSkip: (postId: string) => void;
   onToggleSound: (e: React.MouseEvent) => void;
   isLiked: boolean;
-  isSaved: boolean;
   isCopied: boolean;
   isOwnPost: boolean;
   isFollowingAuthor: boolean;
@@ -351,9 +346,7 @@ interface ReelSlideItemProps {
   onDoubleTapLike: (post: Post) => void;
   onOpenComments: (post: Post) => void;
   onShare: (post: Post) => void;
-  onToggleSave: (postId: string) => void;
   onOpenTip: (post: Post) => void;
-  onReport: (post: Post) => void;
   registerActiveTogglePlay?: (fn: (() => void) | null) => void;
 }
 
@@ -361,9 +354,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   post,
   isActive,
   shouldMountVideo,
-  shouldPreloadNext,
   shouldBlockAutoplay,
-  isLiteMode,
   isMuted,
   hasPrev,
   hasNext,
@@ -372,7 +363,6 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   onVideoFailedSkip,
   onToggleSound,
   isLiked,
-  isSaved,
   isCopied,
   isOwnPost,
   isFollowingAuthor,
@@ -383,25 +373,11 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   onDoubleTapLike,
   onOpenComments,
   onShare,
-  onToggleSave,
   onOpenTip,
-  onReport,
   registerActiveTogglePlay
 }) => {
   const { enabled: isDataSaverOn, qualityTier } = useDataSaver();
-  const initialResolvedVideo = resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl || '');
-  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
-    if (
-      initialResolvedVideo &&
-      (initialResolvedVideo.startsWith('https://') ||
-        initialResolvedVideo.startsWith('http://') ||
-        initialResolvedVideo.startsWith('/api/') ||
-        initialResolvedVideo.startsWith('blob:'))
-    ) {
-      return getOptimizedVideoUrl(initialResolvedVideo, isDataSaverOn) || initialResolvedVideo;
-    }
-    return null;
-  });
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(null);
 
   const [isBuffering, setIsBuffering] = useState<boolean>(false);
   const [isVideoReady, setIsVideoReady] = useState<boolean>(false);
@@ -436,8 +412,28 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     autoSkippedOnErrorRef.current = false;
   }, [post.id, post.videoWidth, post.videoHeight]);
 
+  // Only load video source when this slide is the visible active slide; pause & unload when inactive
   useEffect(() => {
-    if (!shouldMountVideo) return;
+    const unloadVideoElement = () => {
+      const vid = mainVideoRef.current;
+      if (vid) {
+        try {
+          vid.pause();
+          vid.removeAttribute('src');
+          vid.load();
+        } catch {}
+      }
+    };
+
+    if (!shouldMountVideo || !isActive) {
+      unloadVideoElement();
+      setResolvedSrc(null);
+      setIsVideoReady(false);
+      setIsBuffering(false);
+      setProgressPct(0);
+      return;
+    }
+
     const directVideo = resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl || '');
     if (
       directVideo &&
@@ -447,7 +443,9 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
         directVideo.startsWith('blob:'))
     ) {
       setResolvedSrc(getOptimizedVideoUrl(directVideo, isDataSaverOn) || directVideo);
-      return;
+      return () => {
+        unloadVideoElement();
+      };
     }
 
     let mounted = true;
@@ -466,8 +464,9 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
       });
     return () => {
       mounted = false;
+      unloadVideoElement();
     };
-  }, [shouldMountVideo, post.id, post.videoUrl, post.mediaUrl, post.hasVideoChunks, videoRetryNonce, isDataSaverOn, qualityTier]);
+  }, [shouldMountVideo, isActive, post.id, post.videoUrl, post.mediaUrl, post.hasVideoChunks, videoRetryNonce, isDataSaverOn, qualityTier]);
 
   useEffect(() => {
     if (mainVideoRef.current) {
@@ -780,24 +779,8 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
       onClick={handleVideoSurfaceClick}
       className="relative w-full h-full bg-[#0C0A09] overflow-hidden flex items-center justify-center cursor-pointer select-none"
     >
-      {/* Full-bleed blurred dark thumbnail backdrop behind stage (skipped in Lite mode) */}
-      {posterUrl && !isLiteMode && (
-        <div
-          aria-hidden="true"
-          className="hidden md:block absolute inset-0 z-[1] overflow-hidden pointer-events-none"
-        >
-          <img
-            src={posterUrl}
-            alt=""
-            loading={isActive ? 'eager' : 'lazy'}
-            className="w-full h-full object-cover scale-110 blur-3xl opacity-35 brightness-40"
-          />
-          <div className="absolute inset-0 bg-black/50" />
-        </div>
-      )}
-
-      {/* Centered Stage Row: Desktop Up/Down Buttons (left) + Centered 9:16 Video Frame + Action Column (right) */}
-      <div className="relative z-10 w-full h-full flex items-center justify-center md:px-6">
+      {/* Centered Stage Row: Desktop Up/Down Buttons (left) + Fixed 9:16 Video Frame + Action Column (right) */}
+      <div className="relative z-10 w-full h-full flex items-center justify-center pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] md:pb-0 md:px-6">
         {/* Desktop Up / Down Arrow Buttons beside the 9:16 frame (>= 44px tap targets) */}
         <div
           onClick={(e) => e.stopPropagation()}
@@ -809,7 +792,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             onClick={onGoPrev}
             aria-label="Previous video"
             title="Previous video (ArrowUp / K)"
-            className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-black/55 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center shadow-lg transition active:scale-95 disabled:opacity-30 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-black/70 hover:bg-black/90 border border-white/20 text-white flex items-center justify-center transition active:scale-95 disabled:opacity-30 cursor-pointer"
           >
             <ChevronUp size={22} />
           </button>
@@ -819,37 +802,21 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             onClick={onGoNext}
             aria-label="Next video"
             title="Next video (ArrowDown / J)"
-            className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-black/55 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center shadow-lg transition active:scale-95 disabled:opacity-30 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-black/70 hover:bg-black/90 border border-white/20 text-white flex items-center justify-center transition active:scale-95 disabled:opacity-30 cursor-pointer"
           >
             <ChevronDown size={22} />
           </button>
         </div>
 
-        {/* 9:16 Video Frame: full 100dvh on mobile, centered 9:16 rounded frame (max-h: calc(100dvh - 48px)) on desktop */}
+        {/* Fixed 9:16 Aspect-Ratio Video Container (fits cleanly above mobile bottom nav) */}
         <div
-          className={`relative w-full h-full flex items-center justify-center overflow-hidden bg-black md:wavelink-reel-desktop-frame ${
+          className={`relative flex items-center justify-center overflow-hidden bg-black wavelink-reel-stage-frame md:wavelink-reel-desktop-frame ${
             isLandscapeFullscreen
               ? 'md:!w-[min(1200px,92vw)] md:!max-w-[min(1200px,92vw)] md:!aspect-auto md:h-[calc(100dvh-48px)] md:rounded-3xl'
-              : 'md:border md:border-white/15 md:shadow-[0_0_52px_rgba(0,0,0,0.65)]'
+              : 'md:border md:border-white/15'
           }`}
         >
-          {/* Blurred darkened thumbnail behind contained videos */}
-          {posterUrl && !isLiteMode && (
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 z-[1] overflow-hidden pointer-events-none"
-            >
-              <img
-                src={posterUrl}
-                alt=""
-                loading={isActive ? 'eager' : 'lazy'}
-                className="w-full h-full object-cover scale-110 blur-2xl opacity-70 brightness-50"
-              />
-              <div className="absolute inset-0 bg-black/35" />
-            </div>
-          )}
-
-          {/* Poster thumbnail shown until first real frame renders OR when Data Saver blocks autoplay */}
+          {/* Poster thumbnail shown until first real frame renders OR when Data Saver blocks autoplay OR while inactive */}
           {posterUrl && (!shouldMountVideo || !isVideoReady || !resolvedSrc || showTapToPlayDataSaver) && (
             <img
               src={posterUrl}
@@ -871,7 +838,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             />
           )}
 
-          {/* Subtle first-frame loader / buffering spinner while video loads */}
+          {/* Subtle first-frame loader / buffering spinner while active video loads */}
           {isActive &&
             !hasVideoError &&
             (!isVideoReady || isBuffering) &&
@@ -880,14 +847,14 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                 aria-hidden="true"
                 className="absolute inset-0 z-[8] flex items-center justify-center pointer-events-none"
               >
-                <div className="w-11 h-11 rounded-full bg-[#0F172A] border border-white/20 flex items-center justify-center text-white shadow-lg">
+                <div className="w-11 h-11 rounded-full bg-[#0F172A] border border-white/20 flex items-center justify-center text-white">
                   <Loader2 size={22} className="animate-spin" />
                 </div>
               </div>
             )}
 
-          {/* Video element mounted ONLY for [activeIndex - 1, activeIndex, activeIndex + 1] */}
-          {shouldMountVideo && resolvedSrc && !hasVideoError && (
+          {/* Video element mounted & loaded ONLY for the visible active slide */}
+          {shouldMountVideo && isActive && resolvedSrc && !hasVideoError && (
             <video
               key={`${post.id}_${videoRetryNonce}`}
               ref={mainVideoRef}
@@ -939,14 +906,14 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             />
           )}
 
-          {/* Soft Dark Top & Bottom Gradients for >= 4.5:1 overlay legibility */}
+          {/* Soft Dark Top & Bottom Gradients for overlay legibility without heavy shadows */}
           <div
             aria-hidden="true"
-            className="absolute inset-x-0 top-0 h-40 z-[9] bg-gradient-to-b from-black/75 via-black/30 to-transparent pointer-events-none"
+            className="absolute inset-x-0 top-0 h-28 z-[9] bg-gradient-to-b from-black/70 via-black/25 to-transparent pointer-events-none"
           />
           <div
             aria-hidden="true"
-            className="absolute inset-x-0 bottom-0 h-64 z-[9] bg-gradient-to-t from-black/90 via-black/45 to-transparent pointer-events-none"
+            className="absolute inset-x-0 bottom-0 h-44 z-[9] bg-gradient-to-t from-black/85 via-black/40 to-transparent pointer-events-none"
           />
 
           {/* Failed Video Overlay: "Couldn't load, tap to retry" */}
@@ -955,7 +922,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               <button
                 type="button"
                 onClick={handleRetryFailedVideo}
-                className="min-h-[44px] px-4 py-2.5 rounded-full bg-black/80 hover:bg-black/95 border border-white/25 text-white text-xs font-extrabold flex items-center gap-2 shadow-xl transition active:scale-95 cursor-pointer"
+                className="min-h-[44px] px-4 py-2.5 rounded-full bg-black/85 hover:bg-black border border-white/25 text-white text-xs font-extrabold flex items-center gap-2 transition active:scale-95 cursor-pointer"
               >
                 <RotateCcw size={15} className="text-amber-400" />
                 <span>Couldn&apos;t load, tap to retry</span>
@@ -969,7 +936,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               key={burst.id}
               aria-hidden="true"
               style={{ left: `${burst.x}px`, top: `${burst.y}px` }}
-              className="wavelink-reel-heart-burst absolute z-30 pointer-events-none drop-shadow-[0_6px_22px_rgba(244,63,94,0.65)]"
+              className="wavelink-reel-heart-burst absolute z-30 pointer-events-none"
             >
               <Heart size={88} className="text-[#F43F5E] fill-[#F43F5E]" />
             </div>
@@ -982,7 +949,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               aria-hidden="true"
               className="wavelink-reel-tap-indicator absolute inset-0 z-25 flex items-center justify-center pointer-events-none"
             >
-              <div className="w-16 h-16 rounded-full bg-[#0F172A] border border-white/25 text-white flex items-center justify-center shadow-2xl">
+              <div className="w-16 h-16 rounded-full bg-[#0F172A] border border-white/25 text-white flex items-center justify-center">
                 {tapFlash.mode === 'pause' ? (
                   <Pause size={30} className="fill-white" />
                 ) : (
@@ -1012,7 +979,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                     }
                   }}
                   aria-label={hasEnded ? 'Replay video' : 'Play video'}
-                  className="pointer-events-auto min-w-[60px] min-h-[60px] w-16 h-16 rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/30 text-white flex items-center justify-center shadow-2xl transition active:scale-95 cursor-pointer"
+                  className="pointer-events-auto min-w-[60px] min-h-[60px] w-16 h-16 rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/30 text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
                 >
                   {hasEnded ? (
                     <RotateCcw size={26} />
@@ -1021,7 +988,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                   )}
                 </button>
                 {showTapToPlayDataSaver && (
-                  <span className="px-3 py-1 rounded-full bg-[#0F172A] border border-white/20 text-[11px] font-bold text-white/95 shadow-md">
+                  <span className="px-3 py-1 rounded-full bg-[#0F172A] border border-white/20 text-[11px] font-bold text-white/95">
                     Data Saver • Tap to play
                   </span>
                 )}
@@ -1029,7 +996,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                   <button
                     type="button"
                     onClick={handleReplay}
-                    className="pointer-events-auto min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/25 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-md transition active:scale-95 cursor-pointer"
+                    className="pointer-events-auto min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/25 text-white text-xs font-extrabold flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
                   >
                     <RotateCcw size={13} />
                     <span>Replay</span>
@@ -1038,23 +1005,19 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               </div>
             )}
 
-          {/* Mute / Unmute & Expand Buttons (sits cleanly below top chips bar on mobile, top-right inside desktop 9:16 frame) */}
+          {/* Mute / Unmute & Expand Buttons (top-right corner, clear of faces and top tabs) */}
           <div
             onClick={(e) => e.stopPropagation()}
-            style={{
-              top: 'calc(max(0.5rem, env(safe-area-inset-top, 0px)) + 5.75rem)',
-              right: 'max(0.75rem, env(safe-area-inset-right, 0px))'
-            }}
-            className="absolute md:!top-3.5 md:!right-3.5 z-20 flex items-center gap-2 pointer-events-auto"
+            className="absolute top-14 right-3 md:top-3.5 md:right-3.5 z-20 flex items-center gap-2 pointer-events-auto"
           >
             <button
               type="button"
               onClick={handleToggleLandscapeFullscreen}
               aria-label={isLandscapeFullscreen ? 'Exit wide frame' : 'Expand frame'}
               title={isLandscapeFullscreen ? 'Exit wide frame' : 'Expand frame'}
-              className="hidden md:flex min-w-[44px] min-h-[44px] rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/20 text-white items-center justify-center shadow-lg transition active:scale-95 cursor-pointer"
+              className="hidden md:flex min-w-[40px] min-h-[40px] rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/20 text-white items-center justify-center transition active:scale-95 cursor-pointer"
             >
-              {isLandscapeFullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+              {isLandscapeFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
             </button>
 
             <button
@@ -1062,30 +1025,26 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               onClick={onToggleSound}
               aria-label={isMuted ? 'Unmute video' : 'Mute video'}
               title={isMuted ? 'Unmute (M)' : 'Mute (M)'}
-              className="min-w-[44px] min-h-[44px] rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/20 text-white flex items-center justify-center shadow-lg transition active:scale-95 cursor-pointer"
+              className="min-w-[40px] min-h-[40px] rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/20 text-white flex items-center justify-center transition active:scale-95 cursor-pointer"
             >
               {isMuted ? (
-                <VolumeX size={18} />
+                <VolumeX size={17} />
               ) : (
-                <Volume2 size={18} className="text-[#10B981]" />
+                <Volume2 size={17} className="text-[#10B981]" />
               )}
             </button>
           </div>
 
-          {/* Bottom-Left Overlay: Creator Avatar + Name (tap opens profile), Follow, Clean Caption (2 lines + more), Hashtags */}
+          {/* Bottom-Left Overlay: Creator Name, Follow Button, Caption (strictly bottom-left, clear of right column & faces) */}
           <div
             onClick={(e) => e.stopPropagation()}
-            style={{
-              left: 'max(0.875rem, env(safe-area-inset-left, 0px))',
-              bottom: 'calc(max(1rem, env(safe-area-inset-bottom, 0px)) + 0.5rem)'
-            }}
-            className="absolute right-[4.75rem] md:right-4 z-20 flex flex-col gap-2 text-white pointer-events-auto max-w-[calc(100%-5.75rem)] md:max-w-[calc(100%-2rem)]"
+            className="absolute left-3 right-[4.75rem] bottom-3 md:left-4 md:right-4 md:bottom-4 z-20 flex flex-col gap-1.5 text-white pointer-events-auto max-w-[calc(100%-5.5rem)] md:max-w-[calc(100%-2rem)]"
           >
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => onOpenAuthorProfile(post.authorId)}
-                className="flex items-center gap-2 min-w-0 min-h-[44px] text-left cursor-pointer group"
+                className="flex items-center gap-2 min-w-0 min-h-[40px] text-left cursor-pointer group"
                 aria-label={`View ${authorDisplayName}'s profile`}
               >
                 <Avatar
@@ -1093,21 +1052,15 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                   src={authorDisplayPhoto}
                   alt={authorDisplayName}
                   fallbackName={authorDisplayName}
-                  size={38}
+                  size={34}
                   showStatus={false}
-                  ringClassName="ring-2 ring-white/90 bg-stone-800 shrink-0"
+                  ringClassName="ring-1 ring-white/80 bg-stone-800 shrink-0"
                 />
                 <div className="min-w-0 flex items-center gap-1">
-                  <span className="font-extrabold text-sm text-white truncate max-w-[140px] sm:max-w-[190px] group-hover:underline drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
+                  <span className="font-extrabold text-sm text-white truncate max-w-[140px] sm:max-w-[180px] group-hover:underline">
                     {authorDisplayName}
                   </span>
                   <CrystalBadge email={authorDisplayEmail} name="" size="sm" />
-                  {post.aiGenerated && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-white/15 text-white/90 text-[9px] font-bold uppercase tracking-wider inline-flex items-center gap-0.5 shrink-0">
-                      <Sparkles size={8} />
-                      <span>AI</span>
-                    </span>
-                  )}
                 </div>
               </button>
 
@@ -1120,10 +1073,10 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                       ? `Unfollow ${authorDisplayName}`
                       : `Follow ${authorDisplayName}`
                   }
-                  className={`min-h-[34px] px-3.5 py-1 rounded-full text-xs font-extrabold flex items-center gap-1 transition active:scale-95 cursor-pointer shrink-0 ${
+                  className={`min-h-[32px] px-3 py-1 rounded-full text-xs font-extrabold flex items-center gap-1 transition active:scale-95 cursor-pointer shrink-0 ${
                     isFollowingAuthor
                       ? 'bg-[#1E293B] text-white border border-white/35'
-                      : 'bg-[#2563EB] hover:bg-blue-600 text-white shadow-sm'
+                      : 'bg-[#2563EB] hover:bg-blue-600 text-white'
                   }`}
                 >
                   {isFollowingAuthor ? (
@@ -1142,10 +1095,10 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             </div>
 
             {cleanedCaptionText && (
-              <div className="space-y-1">
+              <div className="space-y-0.5">
                 <p
-                  className={`text-[13px] sm:text-sm text-white/95 leading-snug break-words drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] ${
-                    captionExpanded ? 'max-h-40 overflow-y-auto pr-1' : 'line-clamp-2'
+                  className={`text-[13px] sm:text-sm text-white/95 leading-snug break-words ${
+                    captionExpanded ? 'max-h-32 overflow-y-auto pr-1' : 'line-clamp-2'
                   }`}
                 >
                   {cleanedCaptionText}
@@ -1164,7 +1117,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
 
             {displayHashtags.length > 0 && (
               <div className="flex items-center gap-1.5 flex-wrap">
-                {displayHashtags.map((tag) => (
+                {displayHashtags.slice(0, 3).map((tag) => (
                   <button
                     key={tag}
                     type="button"
@@ -1178,7 +1131,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             )}
 
             {post.songTitle && (
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/90 truncate max-w-full drop-shadow-xs">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/90 truncate max-w-full">
                 <Music size={12} className="text-[#10B981] shrink-0" />
                 <span className="truncate">
                   {post.songTitle}
@@ -1188,11 +1141,86 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             )}
           </div>
 
-          {/* Thin Progress Line pinned to bottom edge */}
+          {/* Mobile Right-Side Vertical Column inside 9:16 frame (bottom-right, clear of faces & bottom nav) */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="md:hidden absolute right-2.5 bottom-3 z-20 flex flex-col items-center gap-2.5 pointer-events-auto"
+          >
+            <button
+              type="button"
+              onClick={() => onToggleLike(post)}
+              aria-label={isLiked ? 'Unlike video' : 'Like video'}
+              className="flex flex-col items-center gap-0.5 cursor-pointer min-w-[44px] min-h-[44px]"
+            >
+              <span
+                className={`w-10 h-10 rounded-full flex items-center justify-center border transition active:scale-90 ${
+                  isLiked
+                    ? 'bg-[#F43F5E] border-[#F43F5E] text-white'
+                    : 'bg-[#0F172A] hover:bg-[#1E293B] border-white/25 text-white'
+                }`}
+              >
+                <Heart size={19} className={isLiked ? 'fill-white' : ''} />
+              </span>
+              <span className="text-[11px] font-mono font-bold text-white tabular-nums">
+                {formatCompactNumber(post.likesCount || 0)}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenComments(post)}
+              aria-label="Open comments"
+              className="flex flex-col items-center gap-0.5 cursor-pointer min-w-[44px] min-h-[44px]"
+            >
+              <span className="w-10 h-10 rounded-full bg-[#0F172A] hover:bg-[#2563EB] border border-white/25 text-white flex items-center justify-center transition active:scale-90">
+                <MessageCircle size={18} />
+              </span>
+              <span className="text-[11px] font-mono font-bold text-white tabular-nums">
+                {formatCompactNumber(post.commentsCount || 0)}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onShare(post)}
+              aria-label="Share video"
+              className="flex flex-col items-center gap-0.5 cursor-pointer min-w-[44px] min-h-[44px]"
+            >
+              <span
+                className={`w-10 h-10 rounded-full flex items-center justify-center border transition active:scale-90 ${
+                  isCopied
+                    ? 'bg-[#10B981] border-[#10B981] text-white'
+                    : 'bg-[#0F172A] hover:bg-[#0284C7] border-white/25 text-white'
+                }`}
+              >
+                {isCopied ? <Check size={18} /> : <Share2 size={18} />}
+              </span>
+              <span className="text-[11px] font-mono font-bold text-white tabular-nums">
+                {isCopied
+                  ? 'Shared'
+                  : post.sharesCount
+                  ? formatCompactNumber(post.sharesCount)
+                  : 'Share'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenTip(post)}
+              aria-label={`Send gift to ${authorDisplayName}`}
+              className="flex flex-col items-center gap-0.5 cursor-pointer min-w-[44px] min-h-[44px]"
+            >
+              <span className="w-10 h-10 rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/25 text-amber-300 flex items-center justify-center transition active:scale-90">
+                <Gift size={18} />
+              </span>
+              <span className="text-[10px] font-extrabold text-white">Gift</span>
+            </button>
+          </div>
+
+          {/* Thin Progress Line pinned to bottom edge of the video frame */}
           <div
             aria-hidden="true"
-            style={{ bottom: 'env(safe-area-inset-bottom, 0px)' }}
-            className="absolute inset-x-0 z-25 h-[3px] bg-white/20 pointer-events-none"
+            className="absolute inset-x-0 bottom-0 z-25 h-[3px] bg-white/20 pointer-events-none"
           >
             <div
               className="h-full bg-white/95 transition-[width] duration-150 ease-linear"
@@ -1201,14 +1229,10 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
           </div>
         </div>
 
-        {/* Right-Side Vertical Column of Round Buttons: Like, Comment, Share, Save, Tip (+ Report) */}
+        {/* Desktop Right-Side Vertical Column of Round Buttons: Like, Comment, Share, Gift */}
         <div
           onClick={(e) => e.stopPropagation()}
-          style={{
-            right: 'max(0.625rem, env(safe-area-inset-right, 0px))',
-            bottom: 'calc(max(1rem, env(safe-area-inset-bottom, 0px)) + 0.5rem)'
-          }}
-          className="absolute md:static md:ml-4 md:self-end md:mb-6 z-20 flex flex-col items-center gap-3 pointer-events-auto"
+          className="hidden md:flex md:ml-4 md:self-end md:mb-6 z-20 flex-col items-center gap-3 pointer-events-auto"
         >
           <button
             type="button"
@@ -1217,15 +1241,15 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px] min-h-[44px]"
           >
             <span
-              className={`w-11 h-11 rounded-full flex items-center justify-center border transition active:scale-90 shadow-lg ${
+              className={`w-11 h-11 rounded-full flex items-center justify-center border transition active:scale-90 ${
                 isLiked
-                  ? 'bg-[#F43F5E] border-[#F43F5E] text-white shadow-[#F43F5E]/35'
+                  ? 'bg-[#F43F5E] border-[#F43F5E] text-white'
                   : 'bg-[#0F172A] hover:bg-[#1E293B] border-white/25 text-white'
               }`}
             >
-              <Heart size={21} className={isLiked ? 'fill-white' : ''} />
+              <Heart size={20} className={isLiked ? 'fill-white' : ''} />
             </span>
-            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
+            <span className="text-[11px] font-mono font-bold text-white tabular-nums">
               {formatCompactNumber(post.likesCount || 0)}
             </span>
           </button>
@@ -1236,10 +1260,10 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             aria-label="Open comments"
             className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px] min-h-[44px]"
           >
-            <span className="w-11 h-11 rounded-full bg-[#0F172A] hover:bg-[#2563EB] border border-white/25 text-white flex items-center justify-center transition active:scale-90 shadow-lg">
+            <span className="w-11 h-11 rounded-full bg-[#0F172A] hover:bg-[#2563EB] border border-white/25 text-white flex items-center justify-center transition active:scale-90">
               <MessageCircle size={20} />
             </span>
-            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
+            <span className="text-[11px] font-mono font-bold text-white tabular-nums">
               {formatCompactNumber(post.commentsCount || 0)}
             </span>
           </button>
@@ -1251,7 +1275,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px] min-h-[44px]"
           >
             <span
-              className={`w-11 h-11 rounded-full flex items-center justify-center border transition active:scale-90 shadow-lg ${
+              className={`w-11 h-11 rounded-full flex items-center justify-center border transition active:scale-90 ${
                 isCopied
                   ? 'bg-[#10B981] border-[#10B981] text-white'
                   : 'bg-[#0F172A] hover:bg-[#0284C7] border-white/25 text-white'
@@ -1259,7 +1283,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             >
               {isCopied ? <Check size={19} /> : <Share2 size={19} />}
             </span>
-            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
+            <span className="text-[11px] font-mono font-bold text-white tabular-nums">
               {isCopied
                 ? 'Shared'
                 : post.sharesCount
@@ -1270,47 +1294,14 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
 
           <button
             type="button"
-            onClick={() => onToggleSave(post.id)}
-            aria-label={isSaved ? 'Remove from saved' : 'Save video'}
-            className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px] min-h-[44px]"
-          >
-            <span
-              className={`w-11 h-11 rounded-full flex items-center justify-center border transition active:scale-90 shadow-lg ${
-                isSaved
-                  ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-[#2563EB]/35'
-                  : 'bg-[#0F172A] hover:bg-[#1E293B] border-white/25 text-white'
-              }`}
-            >
-              <Bookmark size={19} className={isSaved ? 'fill-white' : ''} />
-            </span>
-            <span className="text-[11px] font-mono font-bold text-white tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
-              {formatCompactNumber(post.savesCount || 0)}
-            </span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => onOpenTip(post)}
-            aria-label={`Tip ${authorDisplayName}`}
+            aria-label={`Send gift to ${authorDisplayName}`}
             className="flex flex-col items-center gap-1 group cursor-pointer min-w-[44px] min-h-[44px]"
           >
-            <span className="w-11 h-11 rounded-full bg-gradient-to-tr from-[#0D9488] to-[#2563EB] hover:opacity-95 border border-white/35 text-white flex items-center justify-center transition active:scale-90 shadow-lg shadow-[#0D9488]/30">
-              <HandCoins size={19} />
+            <span className="w-11 h-11 rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/25 text-amber-300 flex items-center justify-center transition active:scale-90">
+              <Gift size={19} />
             </span>
-            <span className="text-[10px] font-extrabold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
-              Tip
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onReport(post)}
-            aria-label="Report video"
-            className="flex flex-col items-center gap-0.5 group cursor-pointer min-w-[44px] min-h-[44px]"
-          >
-            <span className="w-11 h-11 rounded-full bg-[#0F172A] hover:bg-rose-600 border border-white/20 text-white/85 hover:text-white flex items-center justify-center transition active:scale-90 shadow-md">
-              <Flag size={16} />
-            </span>
+            <span className="text-[10px] font-extrabold text-white">Gift</span>
           </button>
         </div>
       </div>
@@ -1365,12 +1356,9 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     };
   }, []);
 
-  const isLiteMode =
-    isLiteModeActive() ||
-    (typeof document !== 'undefined' && document.documentElement.classList.contains('wl-lite'));
-
   // Always open Explore directly into the full-screen single-video Reels experience (mobile + desktop)
   const [viewMode, setViewMode] = useState<'explore' | 'reels'>('reels');
+  const [reelsFeedTab, setReelsFeedTab] = useState<'for_you' | 'following'>('for_you');
   const reelsEntryOriginRef = useRef<'explore-tab' | 'grid'>('explore-tab');
   const [reelsQueue, setReelsQueue] = useState<Post[]>([]);
   const [activeIndex, setActiveIndex] = useState<number>(() =>
@@ -1761,6 +1749,14 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         return false;
       }
 
+      if (viewMode === 'reels' && reelsFeedTab === 'following') {
+        const followingList =
+          followedIds.length > 0 ? followedIds : userProfile?.followingIds || [];
+        if (!post.authorId || !followingList.includes(post.authorId)) {
+          return false;
+        }
+      }
+
       // Search box matches AI keywords, category, caption, hashtags, and creator name/username
       // (Note: when searching, videos outside user's interests still appear if they match the search!)
       if (searchTokens.length > 0) {
@@ -1860,6 +1856,9 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     userProfile?.followingIds,
     userProfile?.countryCode,
     hideAiGenerated,
+    viewMode,
+    reelsFeedTab,
+    followedIds,
     searchQuery,
     selectedCategory,
     userInterests,
@@ -1890,7 +1889,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     }
     if (externalQueueOverrideRef.current) return;
 
-    const currentFilterKey = `${selectedCategory}::${searchQuery.trim()}::${hideAiGenerated}`;
+    const currentFilterKey = `${reelsFeedTab}::${selectedCategory}::${searchQuery.trim()}::${hideAiGenerated}`;
     const filterChanged =
       prevFilterKeyRef.current !== '' && prevFilterKeyRef.current !== currentFilterKey;
     prevFilterKeyRef.current = currentFilterKey;
@@ -1955,9 +1954,9 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     hideAiGenerated
   ]);
 
-  // If the first page of 10 mixed posts has fewer than 3 videos while in Reels mode, fetch up to 2 extra pages
+  // If the first page of 10 mixed posts has fewer than 3 videos while in Reels "For you" mode, fetch up to 2 extra pages
   useEffect(() => {
-    if (viewMode !== 'reels') return;
+    if (viewMode !== 'reels' || reelsFeedTab !== 'for_you') return;
     if (isLoading || isLoadingMore || !hasMorePosts || quotaErrorBanner) return;
     if (selectedCategory !== 'All' || searchQuery.trim().length > 0) return;
     if (exploreVideoQueue.length < 3 && autoVideoTopUpCountRef.current < 2) {
@@ -1966,6 +1965,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
     }
   }, [
     viewMode,
+    reelsFeedTab,
     isLoading,
     isLoadingMore,
     hasMorePosts,
@@ -3390,7 +3390,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
             activeCommentsPost ? 'lg:pr-[clamp(23.75rem,28vw,26.25rem)]' : ''
           }`}
         >
-          {/* Compact Safe-Area Top Bar: Back Arrow (left) + Search Icon (right) + Category Chips underneath */}
+          {/* Compact Safe-Area Top Bar: Back Arrow (left) + For you / Following tabs (center) + Search Icon (right) */}
           <div
             style={{
               paddingTop: 'max(0.5rem, env(safe-area-inset-top, 0px))',
@@ -3406,10 +3406,45 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                 onClick={handleBackButtonInReels}
                 aria-label="Back"
                 title="Back (Esc)"
-                className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/20 text-white flex items-center justify-center shadow-lg transition active:scale-95 pointer-events-auto cursor-pointer shrink-0"
+                className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-[#0F172A] hover:bg-[#1E293B] border border-white/20 text-white flex items-center justify-center transition active:scale-95 pointer-events-auto cursor-pointer shrink-0"
               >
                 <ArrowLeft size={19} />
               </button>
+
+              {/* Center: Two small tabs ("For you" and "Following") */}
+              <div
+                role="tablist"
+                aria-label="Explore video feed filter"
+                onClick={(e) => e.stopPropagation()}
+                className="pointer-events-auto inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[#0F172A] border border-white/20"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={reelsFeedTab === 'for_you'}
+                  onClick={() => setReelsFeedTab('for_you')}
+                  className={`min-h-[34px] px-3.5 py-1 rounded-full text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
+                    reelsFeedTab === 'for_you'
+                      ? 'bg-white text-[#0F172A]'
+                      : 'text-white/75 hover:text-white'
+                  }`}
+                >
+                  For you
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={reelsFeedTab === 'following'}
+                  onClick={() => setReelsFeedTab('following')}
+                  className={`min-h-[34px] px-3.5 py-1 rounded-full text-xs font-extrabold transition cursor-pointer whitespace-nowrap ${
+                    reelsFeedTab === 'following'
+                      ? 'bg-white text-[#0F172A]'
+                      : 'text-white/75 hover:text-white'
+                  }`}
+                >
+                  Following
+                </button>
+              </div>
 
               {/* Top-Right: Search Icon (>= 44px tap target) */}
               <button
@@ -3417,7 +3452,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                 onClick={() => setIsSearchOpenInReels((prev) => !prev)}
                 aria-label={isSearchOpenInReels ? 'Close search' : 'Search videos'}
                 title="Search videos"
-                className={`min-w-[44px] min-h-[44px] w-11 h-11 rounded-full border flex items-center justify-center shadow-lg transition active:scale-95 pointer-events-auto cursor-pointer shrink-0 ${
+                className={`min-w-[44px] min-h-[44px] w-11 h-11 rounded-full border flex items-center justify-center transition active:scale-95 pointer-events-auto cursor-pointer shrink-0 ${
                   isSearchOpenInReels || searchQuery.trim().length > 0
                     ? 'bg-[#2563EB] border-[#2563EB] text-white'
                     : 'bg-[#0F172A] hover:bg-[#1E293B] border-white/20 text-white'
@@ -3431,7 +3466,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
             {isSearchOpenInReels && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-md mx-auto pointer-events-auto p-2.5 rounded-2xl bg-[#0F172A] border border-white/20 shadow-2xl space-y-2"
+                className="w-full max-w-md mx-auto pointer-events-auto p-2.5 rounded-2xl bg-[#0F172A] border border-white/20 space-y-2"
               >
                 <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15">
                   <Search size={16} className="text-white/75 shrink-0" />
@@ -3516,7 +3551,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
               <div
                 role="alert"
                 onClick={(e) => e.stopPropagation()}
-                className={`w-full max-w-md mx-auto pointer-events-auto px-3.5 py-2.5 rounded-2xl text-white text-xs flex items-center justify-between gap-2 shadow-xl border ${
+                className={`w-full max-w-md mx-auto pointer-events-auto px-3.5 py-2.5 rounded-2xl text-white text-xs flex items-center justify-between gap-2 border ${
                   sizeLimitWarning || uploadError
                     ? 'bg-rose-950 border-rose-400/60'
                     : 'bg-emerald-950 border-emerald-400/50'
@@ -3551,7 +3586,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
             {quotaErrorBanner && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-md mx-auto pointer-events-auto px-3.5 py-2.5 rounded-2xl bg-[#0F172A] border border-amber-400/50 text-white text-xs flex items-center justify-between gap-2 shadow-xl"
+                className="w-full max-w-md mx-auto pointer-events-auto px-3.5 py-2.5 rounded-2xl bg-[#0F172A] border border-amber-400/50 text-white text-xs flex items-center justify-between gap-2"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <AlertCircle size={15} className="text-amber-400 shrink-0" />
@@ -3570,7 +3605,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
           {/* Full-Screen Vertical Snap Video Pager */}
           {isLoading && reelsQueue.length === 0 ? (
-            <div className="w-full h-full flex flex-col justify-end p-6 pb-20 bg-gradient-to-b from-stone-900 via-stone-950 to-black relative">
+            <div className="w-full h-full flex flex-col justify-end p-6 pb-28 bg-gradient-to-b from-stone-900 via-stone-950 to-black relative">
               <div className="absolute inset-0 flex items-center justify-center">
                 <div className="w-12 h-12 rounded-full border-3 border-white/25 border-t-white animate-spin" />
               </div>
@@ -3584,7 +3619,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
               </div>
             </div>
           ) : reelsQueue.length === 0 ? (
-            <div className="w-full h-full flex flex-col items-center justify-center gap-4 px-6 text-center bg-gradient-to-b from-stone-900 via-stone-950 to-black text-white">
+            <div className="w-full h-full flex flex-col items-center justify-center gap-4 px-6 pb-20 md:pb-0 text-center bg-gradient-to-b from-stone-900 via-stone-950 to-black text-white">
               <div className="w-14 h-14 rounded-full bg-white/10 border border-white/20 flex items-center justify-center">
                 <VideoIcon size={26} className="text-white/85" />
               </div>
@@ -3592,6 +3627,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                 <h3 className="text-base font-extrabold">
                   {searchQuery.trim()
                     ? `No videos found for "${searchQuery.trim()}"`
+                    : reelsFeedTab === 'following'
+                    ? 'No videos from people you follow yet'
                     : selectedCategory !== 'All'
                     ? `No ${selectedCategory} videos yet`
                     : 'No videos yet'}
@@ -3599,10 +3636,21 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                 <p className="text-xs text-white/70 leading-relaxed">
                   {quotaErrorBanner
                     ? 'Database quota was reached. Tap Retry or try again shortly.'
+                    : reelsFeedTab === 'following'
+                    ? 'Follow creators to see their latest reels here, or switch to For you.'
                     : 'Try another category, clear your search, or upload the first video.'}
                 </p>
               </div>
               <div className="flex items-center justify-center gap-2.5 flex-wrap">
+                {reelsFeedTab === 'following' && (
+                  <button
+                    type="button"
+                    onClick={() => setReelsFeedTab('for_you')}
+                    className="min-h-[44px] px-5 py-2 rounded-full bg-white text-stone-950 text-xs font-extrabold cursor-pointer"
+                  >
+                    Browse For you
+                  </button>
+                )}
                 {(searchQuery.trim() || selectedCategory !== 'All') && (
                   <button
                     type="button"
@@ -3640,15 +3688,14 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
               className="wavelink-reels-pager wavelink-reels-pager--fullscreen"
             >
               {reelsQueue.map((post, idx) => {
-                // Virtualization: render ONLY [currentIndex - 1, currentIndex, currentIndex + 1]; unmount all others cleanly
+                // Virtualization: render poster slides for [activeIndex - 1, activeIndex, activeIndex + 1],
+                // and mount/play ONLY the single visible video (idx === activeIndex) so others pause & unload.
                 const isInWindow = Math.abs(idx - activeIndex) <= 1;
                 const isLiked = Boolean(post.likes?.includes(currentUser?.uid || ''));
-                const isSaved = Boolean((userProfile?.savedPostIds || []).includes(post.id));
                 const isOwnPost = Boolean(currentUser?.uid && post.authorId === currentUser.uid);
                 const isFollowingAuthor = Boolean(
                   post.authorId && followedIds.includes(post.authorId)
                 );
-                const shouldPreloadNext = idx === activeIndex + 1;
 
                 return (
                   <section
@@ -3667,10 +3714,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                       <ReelSlideItem
                         post={post}
                         isActive={idx === activeIndex}
-                        shouldMountVideo={true}
-                        shouldPreloadNext={shouldPreloadNext}
+                        shouldMountVideo={idx === activeIndex}
                         shouldBlockAutoplay={shouldBlockReelAutoplay}
-                        isLiteMode={isLiteMode}
                         isMuted={isMuted}
                         hasPrev={idx > 0}
                         hasNext={idx < reelsQueue.length - 1}
@@ -3686,7 +3731,6 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                         }}
                         onToggleSound={handleToggleSound}
                         isLiked={isLiked}
-                        isSaved={isSaved}
                         isCopied={copiedId === post.id}
                         isOwnPost={isOwnPost}
                         isFollowingAuthor={isFollowingAuthor}
@@ -3700,17 +3744,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                         onDoubleTapLike={handleDoubleTapLikeReel}
                         onOpenComments={(targetPost) => setActiveCommentsPost(targetPost)}
                         onShare={handleShare}
-                        onToggleSave={handleToggleSave}
                         onOpenTip={(targetPost) => setTippingPost(targetPost)}
-                        onReport={async (targetPost) => {
-                          await reportContent({
-                            targetType: 'video',
-                            targetId: targetPost.id,
-                            targetSummary: `${targetPost.authorName}: ${(cleanCaption(targetPost.content || targetPost.text) || 'Video Reel').slice(0, 80)}`,
-                            reason: 'Reported from Reels Hub for safety review'
-                          });
-                          showGlobalToast('Video reported to WaveLink Safety Team.');
-                        }}
                         registerActiveTogglePlay={(fn) => {
                           activeTogglePlayRef.current = fn;
                         }}

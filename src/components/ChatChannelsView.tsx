@@ -176,7 +176,7 @@ const serverResolvedAvatarUids = new Set<string>();
 let chatGroupsMemoryCache: ChatGroup[] = [];
 let newChatFallbackScanCache: { items: UserProfile[]; fetchedAt: number } | null = null;
 
-const QUICK_REACTION_EMOJIS = ['❤️', '😂', '🔥', '👍', '🙌', '😮'];
+const QUICK_REACTION_EMOJIS = ['🌊', '❤️', '😂', '🔥', '👍', '🙌'];
 const WAVEFORM_BAR_HEIGHTS = [35, 62, 48, 82, 55, 92, 44, 74, 88, 50, 68, 95, 60, 78, 42, 84, 58, 72, 46, 64];
 
 interface VoiceNoteBubblePlayerProps {
@@ -1003,6 +1003,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const [isMobileComposerOpen, setIsMobileComposerOpen] = useState<boolean>(false);
   const micHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wasMicHeldRef = useRef<boolean>(false);
+  const micPressActiveRef = useRef<boolean>(false);
+  const micPointerIdRef = useRef<number | null>(null);
+  const lastSendActionMsRef = useRef<number>(0);
 
   // Mobile (< 768px) Chat Home collapsible header on scroll down / up
   const [isMobileChatHeaderHidden, setIsMobileChatHeaderHidden] = useState<boolean>(false);
@@ -1046,7 +1049,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const [actionSheetMsg, setActionSheetMsg] = useState<ChannelMessage | null>(null);
   const [lightboxPhotoUrl, setLightboxPhotoUrl] = useState<string | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const swipeTouchStartRef = useRef<{ x: number; y: number; msgId: string } | null>(null);
+  const swipeTouchStartRef = useRef<{ x: number; y: number; msgId: string; triggered: boolean } | null>(null);
+  const bubbleTouchStartRef = useRef<{ x: number; y: number; msgId: string } | null>(null);
+  const lastBubbleTapRef = useRef<{ msgId: string; time: number; x: number; y: number } | null>(null);
+  const lastDoubleTapHandledMsRef = useRef<number>(0);
 
   // Per-chat theme preferences cached locally + synced from already-subscribed userProfile
   const [localChatThemes, setLocalChatThemes] = useState<Record<string, ChatThemePreference>>(() => {
@@ -3499,6 +3505,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           // ignore
         }
       }
+      if (micHoldTimerRef.current) {
+        clearTimeout(micHoldTimerRef.current);
+        micHoldTimerRef.current = null;
+      }
       if (recordingStreamRef.current) {
         recordingStreamRef.current.getTracks().forEach((track) => track.stop());
       }
@@ -3716,6 +3726,63 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     recordingChunksRef.current = [];
     setIsRecordingVoice(false);
     setRecordingSeconds(0);
+  };
+
+  // Voice recording starts ONLY when pressing and holding the mic button (>= 220ms),
+  // never from Enter, Send, or stray taps after Send swaps to Mic.
+  const handleMicPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (Date.now() - lastSendActionMsRef.current < 450) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setShowMobileAttachTray(false);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if pointer capture is unsupported
+    }
+    micPressActiveRef.current = true;
+    micPointerIdRef.current = e.pointerId;
+    wasMicHeldRef.current = false;
+    if (micHoldTimerRef.current) {
+      clearTimeout(micHoldTimerRef.current);
+      micHoldTimerRef.current = null;
+    }
+    micHoldTimerRef.current = setTimeout(() => {
+      if (!micPressActiveRef.current) return;
+      wasMicHeldRef.current = true;
+      void startVoiceRecording();
+    }, 220);
+  };
+
+  const handleMicPointerEnd = (e: React.PointerEvent<HTMLButtonElement>, cancelled = false) => {
+    if (micPointerIdRef.current !== null && e.pointerId !== micPointerIdRef.current) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    if (micHoldTimerRef.current) {
+      clearTimeout(micHoldTimerRef.current);
+      micHoldTimerRef.current = null;
+    }
+    const wasPressActive = micPressActiveRef.current;
+    micPressActiveRef.current = false;
+    micPointerIdRef.current = null;
+    if (!wasPressActive) return;
+
+    if (wasMicHeldRef.current) {
+      wasMicHeldRef.current = false;
+      if (!cancelled && mediaRecorderRef.current?.state === 'recording' && recordingSecondsRef.current >= 1) {
+        stopVoiceRecording();
+      }
+    }
   };
 
   // Toggle emoji reaction on a message (long-press or tap reaction button)
@@ -4253,6 +4320,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         : inputText;
     if ((!effectiveRawText.trim() && !customGifUrl && !chatMediaUrl) || !currentUser || !activeChannel) return;
     if (isSendingMessageRef.current) return;
+    lastSendActionMsRef.current = Date.now();
     isSendingMessageRef.current = true;
     window.setTimeout(() => {
       isSendingMessageRef.current = false;
@@ -9157,14 +9225,16 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     return (
                       <React.Fragment key={msg.id}>
                         {showDateSeparator && (
-                          <div className="flex md:hidden justify-center py-1">
+                          <div className="flex items-center gap-3 py-1.5 px-1">
+                            <div className="flex-1 h-px bg-[var(--border-hairline)]/70" />
                             <span className="wavelink-mobile-convo-date-pill">
                               {formatChatDateLabel(msgMs)}
                             </span>
+                            <div className="flex-1 h-px bg-[var(--border-hairline)]/70" />
                           </div>
                         )}
                         <div className="w-full flex justify-center py-0.5 px-2">
-                          <span className="wavelink-convo-system-pill inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-[var(--bg-surface)]/85 border border-[var(--border-hairline)] text-[var(--text-secondary)] shadow-2xs text-center">
+                          <span className="wavelink-convo-system-pill inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-secondary)] text-center">
                             <Palette size={11} className="shrink-0 opacity-80" />
                             <span>{msg.text}</span>
                           </span>
@@ -9196,10 +9266,12 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   return (
                     <React.Fragment key={msg.id}>
                       {showDateSeparator && (
-                        <div className="flex md:hidden justify-center py-1">
+                        <div className="flex items-center gap-3 py-1.5 px-1">
+                          <div className="flex-1 h-px bg-[var(--border-hairline)]/70" />
                           <span className="wavelink-mobile-convo-date-pill">
                             {formatChatDateLabel(msgMs)}
                           </span>
+                          <div className="flex-1 h-px bg-[var(--border-hairline)]/70" />
                         </div>
                       )}
                       <div
@@ -9209,7 +9281,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         swipeTouchStartRef.current = {
                           x: touch.clientX,
                           y: touch.clientY,
-                          msgId: msg.id
+                          msgId: msg.id,
+                          triggered: false
                         };
                         if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
                         longPressTimerRef.current = setTimeout(() => {
@@ -9229,25 +9302,38 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         if (!touch || !start || start.msgId !== msg.id) return;
                         const dx = touch.clientX - start.x;
                         const dy = Math.abs(touch.clientY - start.y);
-                        if (Math.abs(dx) > 12 || dy > 12) {
+                        if (Math.abs(dx) > 10 || dy > 10) {
                           if (longPressTimerRef.current) {
                             clearTimeout(longPressTimerRef.current);
                             longPressTimerRef.current = null;
                           }
                         }
-                        if (dx > 52 && dy < 30 && !msg.isDeleted) {
-                          swipeTouchStartRef.current = null;
+                        if (!msg.isDeleted && Math.abs(dx) > 10 && Math.abs(dx) > dy * 1.2) {
+                          const clamped = Math.max(-44, Math.min(44, dx * 0.55));
+                          e.currentTarget.style.transform = `translate3d(${clamped}px, 0, 0)`;
+                        }
+                        if (!start.triggered && Math.abs(dx) >= 44 && dy < 32 && !msg.isDeleted) {
+                          start.triggered = true;
                           setReplyingTo(msg);
                         }
                       }}
-                      onTouchEnd={() => {
+                      onTouchEnd={(e) => {
+                        e.currentTarget.style.transform = '';
                         if (longPressTimerRef.current) {
                           clearTimeout(longPressTimerRef.current);
                           longPressTimerRef.current = null;
                         }
                         swipeTouchStartRef.current = null;
                       }}
-                      className={`w-full flex items-end gap-2.5 group/msg relative ${
+                      onTouchCancel={(e) => {
+                        e.currentTarget.style.transform = '';
+                        if (longPressTimerRef.current) {
+                          clearTimeout(longPressTimerRef.current);
+                          longPressTimerRef.current = null;
+                        }
+                        swipeTouchStartRef.current = null;
+                      }}
+                      className={`w-full flex items-end gap-2 group/msg relative ${
                         isOwn ? 'flex-row-reverse justify-start' : 'flex-row justify-start'
                       }`}
                     >
@@ -9308,7 +9394,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         {reactionMenuMsgId === msg.id && !msg.isDeleted && (
                           <div
                             onClick={(e) => e.stopPropagation()}
-                            className={`absolute -top-12 z-30 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-xl animate-in fade-in zoom-in-95 duration-150 ${
+                            className={`absolute -top-12 z-30 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-sm ${
                               isOwn ? 'right-0' : 'left-0'
                             }`}
                           >
@@ -9317,7 +9403,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                 key={emoji}
                                 type="button"
                                 onClick={() => handleToggleMessageReaction(msg, emoji)}
-                                className="w-8 h-8 rounded-full hover:bg-[var(--bg-subtle)] flex items-center justify-center text-base transition hover:scale-125 active:scale-95 cursor-pointer"
+                                className="w-8 h-8 rounded-full hover:bg-[var(--bg-subtle)] flex items-center justify-center text-base cursor-pointer"
                               >
                                 {emoji}
                               </button>
@@ -9339,26 +9425,62 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           </div>
                         )}
 
-                        {/* Message Bubble Card: Bold Accent Gradient for Sent, Soft Theme Card for Received */}
+                        {/* Message Bubble Card: Soft Rounded Two-Tone Bubbles (Fast, No Blur, No Heavy Shadows) */}
                         <div
+                          onTouchStart={(e) => {
+                            const touch = e.touches[0];
+                            if (!touch || e.touches.length > 1) return;
+                            bubbleTouchStartRef.current = {
+                              x: touch.clientX,
+                              y: touch.clientY,
+                              msgId: msg.id
+                            };
+                          }}
+                          onTouchEnd={(e) => {
+                            const start = bubbleTouchStartRef.current;
+                            bubbleTouchStartRef.current = null;
+                            const touch = e.changedTouches[0];
+                            if (!start || !touch || start.msgId !== msg.id || msg.isDeleted) return;
+                            const moved = Math.hypot(touch.clientX - start.x, touch.clientY - start.y);
+                            if (moved > 10) return;
+                            const now = Date.now();
+                            const prevTap = lastBubbleTapRef.current;
+                            if (
+                              prevTap &&
+                              prevTap.msgId === msg.id &&
+                              now - prevTap.time < 300 &&
+                              Math.hypot(touch.clientX - prevTap.x, touch.clientY - prevTap.y) < 32
+                            ) {
+                              lastBubbleTapRef.current = null;
+                              lastDoubleTapHandledMsRef.current = now;
+                              void handleToggleMessageReaction(msg, '🌊');
+                            } else {
+                              lastBubbleTapRef.current = {
+                                msgId: msg.id,
+                                time: now,
+                                x: touch.clientX,
+                                y: touch.clientY
+                              };
+                            }
+                          }}
                           onDoubleClick={() => {
-                            if (!msg.isDeleted) handleToggleMessageReaction(msg, '❤️');
+                            if (Date.now() - lastDoubleTapHandledMsRef.current < 450) return;
+                            if (!msg.isDeleted) void handleToggleMessageReaction(msg, '🌊');
                           }}
                           style={
                             !msg.isDeleted && isOwn
                               ? {
-                                  background:
-                                    'var(--chat-sent-bg, linear-gradient(135deg, var(--accent-primary), var(--accent-secondary)))',
+                                  background: 'var(--chat-sent-bg, #2563EB)',
                                   color: 'var(--chat-sent-text, #FFFFFF)'
                                 }
                               : undefined
                           }
-                          className={`w-full max-w-full rounded-3xl px-4 py-3 text-base sm:text-[15px] leading-relaxed relative break-words [overflow-wrap:break-word] transition ${
+                          className={`w-full max-w-full rounded-[20px] px-3.5 py-2.5 text-base sm:text-[15px] leading-relaxed relative break-words [overflow-wrap:break-word] select-text ${
                             msg.isDeleted
                               ? 'italic bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-secondary)]'
                               : isOwn
-                              ? 'wavelink-convo-bubble--sent text-white rounded-br-md shadow-sm'
-                              : 'wavelink-convo-bubble--received bg-[var(--bg-surface)] text-[var(--text-primary)] rounded-bl-md border border-[var(--border-hairline)] shadow-xs'
+                              ? 'wavelink-convo-bubble--sent text-white rounded-br-[6px]'
+                              : 'wavelink-convo-bubble--received bg-[#EDF2F7] dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F8FAFC] rounded-bl-[6px] border border-[#E2E8F0] dark:border-slate-700/70'
                           }`}
                         >
                           {isEditing ? (
@@ -9474,7 +9596,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                         loading="lazy"
                                         className={`${
                                           photoList.length === 1 ? 'max-h-64' : 'h-32'
-                                        } w-full object-cover rounded-xl group-hover/photo:scale-105 transition-transform duration-200`}
+                                        } w-full object-cover rounded-xl`}
                                       />
                                     </button>
                                   ))}
@@ -9590,49 +9712,31 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                 {failedEntry ? (
                                   <>
                                     <AlertTriangle
-                                      size={13}
+                                      size={12}
                                       className="text-rose-500 stroke-[2.25] shrink-0"
                                     />
                                     <span className="text-[10px] text-rose-500">Not sent</span>
                                   </>
                                 ) : msg._hasPendingWrites ? (
-                                  <>
-                                    <Clock
-                                      size={12}
-                                      className="text-[var(--text-secondary)] shrink-0"
-                                    />
-                                    <span className="text-[10px] text-[var(--text-secondary)]">
-                                      {isBrowserOnline ? 'Sending...' : 'Queued'}
-                                    </span>
-                                  </>
+                                  <Clock
+                                    size={11}
+                                    className="text-[var(--text-secondary)] shrink-0"
+                                  />
                                 ) : receipt?.isSeen ? (
-                                  <>
-                                    <CheckCheck
-                                      size={14}
-                                      className="text-sky-500 stroke-[2.5] shrink-0"
-                                    />
-                                    <span className="text-[10px] text-sky-500">Sent</span>
-                                  </>
+                                  <CheckCheck
+                                    size={13}
+                                    className="text-sky-500 stroke-[2.4] shrink-0"
+                                  />
                                 ) : isDelivered ? (
-                                  <>
-                                    <CheckCheck
-                                      size={14}
-                                      className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
-                                    />
-                                    <span className="text-[10px] text-[var(--text-secondary)]">
-                                      Sent
-                                    </span>
-                                  </>
+                                  <CheckCheck
+                                    size={13}
+                                    className="text-[var(--text-secondary)] stroke-[2.2] shrink-0"
+                                  />
                                 ) : (
-                                  <>
-                                    <Check
-                                      size={13}
-                                      className="text-[var(--text-secondary)] stroke-[2.25] shrink-0"
-                                    />
-                                    <span className="text-[10px] text-[var(--text-secondary)]">
-                                      Sent
-                                    </span>
-                                  </>
+                                  <Check
+                                    size={12}
+                                    className="text-[var(--text-secondary)] stroke-[2.2] shrink-0"
+                                  />
                                 )}
                               </span>
                             );
@@ -10068,8 +10172,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 </div>
               </div>
             ) : (
-              /* UNIFIED CLEAN MOBILE INPUT BAR: "+" + Text Field + Single Mic/Send Button */
-              <div className="wavelink-mobile-convo-composer flex items-end gap-2">
+              /* UNIFIED CLEAN MOBILE INPUT BAR: "+" + Text Field + Single Mic/Send Slot (Never Overlap, >= 44px) */
+              <div className="wavelink-mobile-convo-composer flex items-end gap-2.5 w-full min-w-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -10077,9 +10181,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     setShowEmojiPicker(false);
                     setShowGifPicker(false);
                   }}
-                  className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer ${
+                  className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center shrink-0 cursor-pointer ${
                     showMobileAttachTray
-                      ? 'bg-[var(--accent-primary)] text-white shadow-sm'
+                      ? 'bg-[var(--accent-primary)] text-white'
                       : 'bg-[var(--bg-subtle)] text-[var(--text-primary)] border border-[var(--border-hairline)]'
                   }`}
                   title="Attach photo, video, file, emoji or GIF"
@@ -10088,11 +10192,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   <Plus
                     size={20}
                     strokeWidth={2}
-                    className={
-                      showMobileAttachTray
-                        ? 'rotate-45 transition-transform duration-150'
-                        : 'transition-transform duration-150'
-                    }
+                    className={showMobileAttachTray ? 'rotate-45' : ''}
                   />
                 </button>
 
@@ -10100,7 +10200,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   <textarea
                     ref={mobileChatInputRef}
                     rows={1}
-                    enterKeyHint="send"
+                    enterKeyHint="enter"
                     data-chat-input="true"
                     value={inputText}
                     onChange={(e) => handleInputTextChange(e.target.value, e.currentTarget)}
@@ -10134,12 +10234,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         window.visualViewport?.dispatchEvent(new Event('resize'));
                       }, 120);
                     }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        handleSendMessage();
-                      }
-                    }}
                     placeholder={
                       activeGroup
                         ? `Message ${activeGroup.name}...`
@@ -10147,26 +10241,23 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         ? `Message ${(((directRecipient?.displayName || directRecipient?.username || directRecipient?.email || 'User') + '').split(' ')[0] || 'User')}...`
                         : 'Message...'
                     }
-                    className="flex-1 min-w-0 resize-none overflow-y-auto px-3"
+                    className="w-full flex-1 min-w-0 resize-none overflow-y-auto px-2"
                   />
                 </div>
 
                 {inputText.trim() || chatMediaUrl ? (
                   <button
+                    key="mobile-chat-send-btn"
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
-                    onPointerDown={(e) => {
-                      if (e.pointerType === 'touch') {
-                        e.preventDefault();
-                        lastTouchSendMsRef.current = Date.now();
-                        void handleSendMessage();
-                      }
-                    }}
-                    onClick={() => {
-                      if (Date.now() - lastTouchSendMsRef.current < 900) return;
+                    onPointerDown={(e) => e.preventDefault()}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      lastSendActionMsRef.current = Date.now();
                       void handleSendMessage();
                     }}
-                    className="wavelink-mobile-convo-send wavelink-mobile-convo-send--active w-11 h-11 min-w-[44px] min-h-[44px] active:scale-95 cursor-pointer shrink-0 touch-manipulation"
+                    className="wavelink-mobile-convo-send wavelink-mobile-convo-send--active w-11 h-11 min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center shrink-0 cursor-pointer touch-manipulation"
                     title="Send message"
                     aria-label="Send message"
                   >
@@ -10174,37 +10265,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   </button>
                 ) : (
                   <button
+                    key="mobile-chat-mic-btn"
                     type="button"
-                    onPointerDown={() => {
-                      setShowMobileAttachTray(false);
-                      wasMicHeldRef.current = false;
-                      if (micHoldTimerRef.current) clearTimeout(micHoldTimerRef.current);
-                      micHoldTimerRef.current = setTimeout(() => {
-                        wasMicHeldRef.current = true;
-                        startVoiceRecording();
-                      }, 180);
-                    }}
-                    onPointerUp={() => {
-                      if (micHoldTimerRef.current) {
-                        clearTimeout(micHoldTimerRef.current);
-                        micHoldTimerRef.current = null;
-                      }
-                      if (wasMicHeldRef.current) {
-                        wasMicHeldRef.current = false;
-                        stopVoiceRecording();
-                      } else if (!isRecordingVoice) {
-                        startVoiceRecording();
-                      }
-                    }}
-                    onPointerCancel={() => {
-                      if (micHoldTimerRef.current) {
-                        clearTimeout(micHoldTimerRef.current);
-                        micHoldTimerRef.current = null;
-                      }
-                    }}
-                    className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-[var(--bg-subtle)] text-[var(--accent-primary)] border border-[var(--border-hairline)] flex items-center justify-center shrink-0 active:scale-95 transition cursor-pointer select-none"
-                    title="Record voice note"
-                    aria-label="Record voice note"
+                    onPointerDown={handleMicPointerDown}
+                    onPointerUp={(e) => handleMicPointerEnd(e, false)}
+                    onPointerCancel={(e) => handleMicPointerEnd(e, true)}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="wavelink-mobile-convo-mic w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-[var(--bg-subtle)] text-[var(--accent-primary)] border border-[var(--border-hairline)] flex items-center justify-center shrink-0 cursor-pointer select-none touch-none"
+                    title="Hold to record voice note"
+                    aria-label="Hold to record voice note"
                   >
                     <Mic size={20} strokeWidth={1.9} />
                   </button>
@@ -10397,8 +10466,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   </div>
                 )}
 
-                {/* Unified 3-part Desktop Input Bar: "+" + Text Field + Single Mic/Send Button */}
-                <div className="flex items-end gap-2 w-full min-w-0">
+                {/* Unified 3-part Desktop Input Bar: "+" + Text Field + Single Mic/Send Slot (>= 44px) */}
+                <div className="flex items-end gap-2.5 w-full min-w-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -10406,7 +10475,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       setShowEmojiPicker(false);
                       setShowGifPicker(false);
                     }}
-                    className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-2xl border flex items-center justify-center transition shrink-0 cursor-pointer ${
+                    className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-2xl border flex items-center justify-center shrink-0 cursor-pointer ${
                       showMobileAttachTray
                         ? 'bg-[var(--accent-primary)] border-[var(--accent-primary)] text-white'
                         : 'bg-[var(--bg-subtle)] border-[var(--border-hairline)] text-[var(--text-primary)] hover:border-[var(--accent-primary)]'
@@ -10417,14 +10486,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     <Plus
                       size={20}
                       strokeWidth={2}
-                      className={showMobileAttachTray ? 'rotate-45 transition-transform' : 'transition-transform'}
+                      className={showMobileAttachTray ? 'rotate-45' : ''}
                     />
                   </button>
 
-                  {/* Auto-growing Rounded Message Input Field */}
+                  {/* Auto-growing Rounded Message Input Field (Enter inserts newline; Send button sends) */}
                   <textarea
                     ref={chatInputRef}
                     rows={1}
+                    enterKeyHint="enter"
                     data-chat-input="true"
                     value={inputText}
                     onChange={(e) => handleInputTextChange(e.target.value, e.currentTarget)}
@@ -10457,12 +10527,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         window.visualViewport?.dispatchEvent(new Event('resize'));
                       }, 120);
                     }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        handleSendMessage();
-                      }
-                    }}
                     placeholder={
                       activeGroup
                         ? `Message ${activeGroup.name}...`
@@ -10470,30 +10534,26 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         ? `Message ${(((directRecipient?.displayName || directRecipient?.username || directRecipient?.email || 'User') + '').split(' ')[0] || 'User')}...`
                         : 'Message...'
                     }
-                    className="flex-1 min-w-0 min-h-[44px] max-h-[120px] py-2.5 px-3.5 rounded-3xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-base sm:text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/20 resize-none overflow-y-auto leading-snug transition"
+                    className="flex-1 w-full min-w-0 min-h-[44px] max-h-[120px] py-2.5 px-3.5 rounded-3xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-base sm:text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent-primary)] focus:outline-none resize-none overflow-y-auto leading-snug"
                   />
 
                   {/* Single Right-Side Button: Switches between Mic (empty) and Send (text/media present) */}
                   {inputText.trim() || chatMediaUrl ? (
                     <button
+                      key="desktop-chat-send-btn"
                       type="button"
                       onMouseDown={(e) => e.preventDefault()}
-                      onPointerDown={(e) => {
-                        if (e.pointerType === 'touch') {
-                          e.preventDefault();
-                          lastTouchSendMsRef.current = Date.now();
-                          void handleSendMessage();
-                        }
-                      }}
-                      onClick={() => {
-                        if (Date.now() - lastTouchSendMsRef.current < 900) return;
+                      onPointerDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        lastSendActionMsRef.current = Date.now();
                         void handleSendMessage();
                       }}
                       style={{
-                        background:
-                          'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
+                        background: 'var(--chat-sent-bg, #2563EB)'
                       }}
-                      className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-2xl text-white font-bold hover:opacity-95 shadow-sm active:scale-95 transition flex items-center justify-center shrink-0 cursor-pointer touch-manipulation"
+                      className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full text-white font-bold flex items-center justify-center shrink-0 cursor-pointer touch-manipulation"
                       title="Send message"
                       aria-label="Send message"
                     >
@@ -10501,11 +10561,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     </button>
                   ) : (
                     <button
+                      key="desktop-chat-mic-btn"
                       type="button"
-                      onClick={startVoiceRecording}
-                      className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-2xl bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)] border border-[var(--border-hairline)] text-[var(--accent-primary)] flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
-                      title="Record voice note"
-                      aria-label="Record voice note"
+                      onPointerDown={handleMicPointerDown}
+                      onPointerUp={(e) => handleMicPointerEnd(e, false)}
+                      onPointerCancel={(e) => handleMicPointerEnd(e, true)}
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)] border border-[var(--border-hairline)] text-[var(--accent-primary)] flex items-center justify-center shrink-0 cursor-pointer select-none touch-none"
+                      title="Hold to record voice note"
+                      aria-label="Hold to record voice note"
                     >
                       <Mic size={20} strokeWidth={1.9} />
                     </button>

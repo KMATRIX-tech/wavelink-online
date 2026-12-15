@@ -44,6 +44,7 @@ export interface VideoPlayerProps {
   onOpenAiInfo?: (e: React.MouseEvent) => void;
   showGlassOverlays?: boolean;
   showStatus?: boolean;
+  fullQualityPoster?: boolean;
 }
 
 const SOUND_PREF_STORAGE_KEY = 'wavelink_feed_video_sound_pref';
@@ -280,7 +281,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onOpenMoreMenu,
   onOpenAiInfo,
   showGlassOverlays = false,
-  showStatus = true
+  showStatus = true,
+  fullQualityPoster = false
 }) => {
   const instanceIdRef = useRef<string>(
     `vp_${postId}_${Math.random().toString(36).substring(2, 8)}`
@@ -859,7 +861,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const optimizedPosterUrl = posterUrl
-    ? getOptimizedImagePreviewUrl(posterUrl, isDataSaverOn, userManuallyStarted)
+    ? getOptimizedImagePreviewUrl(
+        posterUrl,
+        isDataSaverOn,
+        Boolean(userManuallyStarted || fullQualityPoster)
+      )
     : undefined;
 
   const handleToggleFullscreen = async (e: React.MouseEvent) => {

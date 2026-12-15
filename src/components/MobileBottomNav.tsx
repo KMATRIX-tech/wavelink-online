@@ -60,7 +60,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       const root = document.documentElement;
       const sheetOpen =
         root.getAttribute('data-bottom-sheet-open') === 'true' ||
-        root.getAttribute('data-explore-reels-open') === 'true' ||
         root.getAttribute('data-mobile-chat-convo') === 'true' ||
         Boolean(
           document.querySelector(
@@ -133,8 +132,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         'data-bottom-sheet-open',
         'data-keyboard-open',
         'data-input-focused',
-        'data-mobile-chat-convo',
-        'data-explore-reels-open'
+        'data-mobile-chat-convo'
       ]
     });
 
@@ -272,7 +270,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     <nav
       aria-label="Mobile Navigation"
       aria-hidden={shouldHideNav ? 'true' : undefined}
-      className={`wavelink-mobile-bottom-nav md:hidden fixed left-2.5 right-2.5 bottom-3 z-40 pointer-events-none transition-all duration-200 ease-out ${
+      className={`wavelink-mobile-bottom-nav md:hidden fixed left-2.5 right-2.5 bottom-3 z-[45] pointer-events-none transition-all duration-200 ease-out ${
         shouldHideNav
           ? 'translate-y-28 opacity-0 pointer-events-none'
           : 'translate-y-0 opacity-100'
@@ -305,11 +303,11 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                 aria-hidden="true"
                 className={`flex items-center justify-center rounded-full transition-all duration-200 ease-out ${
                   isCreate
-                    ? `w-12 h-12 bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316] text-white shadow-[0_6px_20px_rgba(236,72,153,0.45)] ${
+                    ? `w-12 h-12 bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316] text-white ${
                         isActive ? 'scale-105 ring-2 ring-white' : 'hover:scale-105'
                       }`
                     : isActive
-                    ? 'h-11 px-3.5 gap-1.5 bg-white text-[#0F172A] shadow-[0_6px_20px_rgba(255,255,255,0.32)]'
+                    ? 'h-11 px-3.5 gap-1.5 bg-white text-[#0F172A]'
                     : 'w-11 h-11 bg-transparent text-white/85 hover:text-white hover:bg-white/10'
                 }`}
               >

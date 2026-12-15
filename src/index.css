@@ -296,9 +296,17 @@ html[data-theme-mode="dark"] {
   max-height: 100dvh;
 }
 
+.wavelink-reel-stage-frame {
+  aspect-ratio: 9 / 16;
+  width: min(100%, calc((100dvh - 5.5rem - env(safe-area-inset-bottom, 0px)) * 9 / 16));
+  max-width: 100%;
+  max-height: calc(100dvh - 5.5rem - env(safe-area-inset-bottom, 0px));
+}
+
 /* Desktop centered 9:16 Reels stage frame (max-height: calc(100dvh - 48px)) */
 @media (min-width: 768px) {
-  .wavelink-reel-desktop-frame {
+  .wavelink-reel-desktop-frame,
+  .wavelink-reel-stage-frame {
     aspect-ratio: 9 / 16;
     height: calc(100dvh - 48px);
     max-height: calc(100dvh - 48px);
@@ -382,8 +390,7 @@ html[data-explore-reels-open="true"] .wavelink-floating-upload-chip {
 }
 
 @media (max-width: 767px) {
-  html[data-bottom-sheet-open="true"] .wavelink-mobile-bottom-nav,
-  html[data-explore-reels-open="true"] .wavelink-mobile-bottom-nav {
+  html[data-bottom-sheet-open="true"] .wavelink-mobile-bottom-nav {
     transform: translate3d(0, 7rem, 0) !important;
     opacity: 0 !important;
     pointer-events: none !important;
@@ -403,8 +410,7 @@ html[data-explore-reels-open="true"] .wavelink-floating-upload-chip {
   .wavelink-floating-new-chat-btn,
   .wavelink-floating-upload-chip,
   html[data-explore-reels-open="true"] .wavelink-floating-ai-btn,
-  html[data-explore-reels-open="true"] .wavelink-floating-ai-toast,
-  html[data-explore-reels-open="true"] .wavelink-mobile-bottom-nav {
+  html[data-explore-reels-open="true"] .wavelink-floating-ai-toast {
     transition: opacity 120ms linear !important;
   }
 }
@@ -1967,21 +1973,53 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     transition: background 250ms ease, border-color 250ms ease;
   }
 
+  .wavelink-mobile-convo-date-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.25rem 0.75rem;
+    border-radius: 9999px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }
+
+  .wavelink-convo-bubble--received {
+    background: #EDF2F7;
+    color: #0F172A;
+    border: 1px solid #E2E8F0;
+    border-radius: 1.25rem 1.25rem 1.25rem 0.375rem;
+  }
+
+  html.dark .wavelink-convo-bubble--received {
+    background: #1E293B;
+    color: #F8FAFC;
+    border-color: rgba(148, 163, 184, 0.22);
+  }
+
+  .wavelink-convo-bubble--sent {
+    background: #2563EB;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 1.25rem 1.25rem 0.375rem 1.25rem;
+  }
+
   .wavelink-chat-center-col[data-chat-themed="true"] .wavelink-convo-bubble--received {
-    background: var(--chat-received-bg, var(--bg-surface)) !important;
-    color: var(--chat-received-text, var(--text-primary)) !important;
-    border-color: var(--chat-received-border, var(--border-hairline)) !important;
-    transition: background 250ms ease, color 250ms ease, border-color 250ms ease;
+    background: var(--chat-received-bg, #EDF2F7) !important;
+    color: var(--chat-received-text, #0F172A) !important;
+    border-color: var(--chat-received-border, #E2E8F0) !important;
   }
 
   .wavelink-chat-center-col[data-chat-themed="true"] .wavelink-convo-bubble--received .wavelink-convo-bubble-text {
-    color: var(--chat-received-text, var(--text-primary)) !important;
+    color: var(--chat-received-text, #0F172A) !important;
   }
 
   .wavelink-chat-center-col[data-chat-themed="true"] .wavelink-convo-bubble--sent {
-    background: var(--chat-sent-bg, linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))) !important;
+    background: var(--chat-sent-bg, #2563EB) !important;
     color: var(--chat-sent-text, #FFFFFF) !important;
-    transition: background 250ms ease, color 250ms ease;
   }
 
   .wavelink-chat-center-col[data-chat-themed="true"] .wavelink-convo-bubble--sent .wavelink-convo-bubble-text {
@@ -3482,17 +3520,27 @@ html[data-keyboard-open="true"] .wavelink-comments-input-footer {
   width: 100%;
   max-width: 100%;
   border-radius: 1.5rem;
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
+  background-color: #FFFFFF;
+  border: 1px solid #F1E4D8;
   overflow: hidden;
-  box-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.18);
+  box-shadow: 0 10px 26px -16px rgba(154, 52, 18, 0.16);
+}
+
+html.dark .wavelink-profile-compact-card {
+  background-color: var(--bg-surface, #111827);
+  border-color: rgba(251, 146, 60, 0.2);
+  box-shadow: 0 10px 26px -16px rgba(0, 0, 0, 0.55);
 }
 
 .wavelink-profile-compact-cover {
   position: relative;
   width: 100%;
-  height: 4.25rem; /* 68px ultra-compact cover banner on phones */
+  height: 5.25rem; /* 84px clean cover banner */
   overflow: hidden;
+  background-color: #FFF3E8;
+}
+
+html.dark .wavelink-profile-compact-cover {
   background-color: var(--bg-subtle);
 }
 
@@ -3501,26 +3549,31 @@ html[data-keyboard-open="true"] .wavelink-comments-input-footer {
 }
 
 .wavelink-profile-compact-cover .wavelink-profile-cover-fade {
-  height: 2rem;
+  height: 2.25rem;
 }
 
 .wavelink-profile-compact-inner {
   position: relative;
   z-index: 3;
-  padding: 0 0.75rem 0.75rem;
+  padding: 0 1.125rem 1.25rem;
   display: flex;
   flex-direction: column;
-  gap: 0.425rem;
+  gap: 1rem;
 }
 
 .wavelink-profile-compact-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.25rem;
-  padding: 0.2rem;
-  border-radius: 1rem;
-  background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
+  gap: 0.5rem;
+  padding: 0.375rem;
+  border-radius: 1.125rem;
+  background-color: #FFFBF7;
+  border: 1px solid #F4E4D4;
+}
+
+html.dark .wavelink-profile-compact-stats {
+  background-color: rgba(255, 255, 255, 0.03);
+  border-color: rgba(251, 146, 60, 0.22);
 }
 
 .wavelink-profile-compact-stat {
@@ -3528,15 +3581,20 @@ html[data-keyboard-open="true"] .wavelink-comments-input-footer {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
-  padding: 0.125rem 0.25rem;
-  border-radius: 0.75rem;
+  gap: 0.1875rem;
+  min-height: 54px;
+  padding: 0.5rem 0.375rem;
+  border-radius: 0.875rem;
   text-align: center;
-  transition: background-color 150ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
 
 .wavelink-profile-compact-stat:hover {
-  background-color: color-mix(in srgb, var(--accent-primary) 8%, transparent);
+  background-color: rgba(234, 88, 12, 0.08);
+}
+
+html.dark .wavelink-profile-compact-stat:hover {
+  background-color: rgba(251, 146, 60, 0.14);
 }
 
 .wavelink-profile-home-menu {
@@ -3853,10 +3911,6 @@ html.wl-lite .wavelink-profile-slide-screen {
 .wavelink-glass-pill-nav {
   background: #0F172A;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow:
-    0 18px 42px -8px rgba(2, 6, 23, 0.58),
-    0 4px 16px -2px rgba(37, 99, 235, 0.18),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.28);
 }
 
 /* Soft glowing pastel gradient circle for the centre Create '+' button in mobile pill nav */
@@ -4157,6 +4211,11 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
         Global Top Bar (fixed height) -> Chat Header (always visible, never overlapped) ->
         Scrollable Message List (flex: 1, overflow-y: auto, min-height: 0) -> Input Bar */
   html[data-mobile-chat-convo="open"] .wavelink-app-shell {
+    position: fixed;
+    top: var(--vv-offset-top, 0px);
+    left: 0;
+    right: 0;
+    width: 100%;
     height: var(--vv-height, 100dvh);
     max-height: var(--vv-height, 100dvh);
     min-height: var(--vv-height, 100dvh);
@@ -4230,34 +4289,23 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     inset: 0;
     z-index: -1;
     pointer-events: none;
-    background-color: var(--bg-canvas);
-    background-image:
-      radial-gradient(120% 75% at 14% 10%, color-mix(in srgb, var(--accent-primary) 16%, transparent) 0%, transparent 58%),
-      radial-gradient(110% 80% at 88% 22%, color-mix(in srgb, var(--accent-secondary) 14%, transparent) 0%, transparent 56%),
-      radial-gradient(95% 65% at 24% 78%, color-mix(in srgb, #ffffff 68%, var(--bg-subtle)) 0%, transparent 62%),
-      radial-gradient(105% 70% at 82% 88%, color-mix(in srgb, var(--accent-primary) 11%, transparent) 0%, transparent 60%),
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cpath d='M18 68c16-14 40-14 54 0 12-10 34-10 46 2 14-8 34-6 44 6' fill='none' stroke='%23ffffff' stroke-opacity='0.30' stroke-width='18' stroke-linecap='round'/%3E%3Cpath d='M-10 142c20-16 48-16 64 0 14-12 38-12 52 2 16-10 40-8 54 4' fill='none' stroke='%23ffffff' stroke-opacity='0.24' stroke-width='20' stroke-linecap='round'/%3E%3C/svg%3E"),
-      linear-gradient(175deg, color-mix(in srgb, var(--bg-subtle) 65%, var(--bg-canvas)) 0%, var(--bg-canvas) 55%, color-mix(in srgb, var(--accent-primary) 8%, var(--bg-canvas)) 100%);
-    background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 240px 240px, 100% 100%;
-    transition: background 250ms ease, background-color 250ms ease;
+    background-color: #F4F7FB;
+    background-image: none;
   }
 
-  /* 2. Chat Header Card — always visible right below global top bar, never overlapped */
+  /* 2. Chat Header Card — flat, fast, always visible right below global top bar */
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-header {
     margin: 0.375rem 0.625rem 0.25rem;
     padding: 0.375rem 0.5rem;
-    min-height: 56px;
-    border-radius: 1.375rem;
-    background: color-mix(in srgb, var(--bg-surface) 95%, #ffffff);
+    min-height: 54px;
+    border-radius: 1.25rem;
+    background: var(--bg-surface);
     border: 1px solid var(--border-hairline);
     color: var(--text-primary);
-    box-shadow:
-      0 10px 24px -12px rgba(15, 23, 42, 0.16),
-      0 2px 8px -2px rgba(15, 23, 42, 0.06);
+    box-shadow: none;
     flex-shrink: 0;
     position: relative;
     z-index: 35;
-    transition: background 200ms ease, border-color 200ms ease, color 200ms ease, box-shadow 200ms ease;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-call-group {
@@ -4266,7 +4314,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     gap: 0.25rem;
     padding: 0.1875rem;
     border-radius: 9999px;
-    background: color-mix(in srgb, var(--bg-subtle) 92%, var(--bg-surface));
+    background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
   }
 
@@ -4280,17 +4328,12 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
-  }
-
-  .wavelink-mobile-conversation-screen .wavelink-mobile-convo-header-btn:active {
-    transform: scale(0.93);
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-avatar-ring {
     padding: 1.5px;
     border-radius: 9999px;
-    background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
+    background: var(--accent-primary);
     flex-shrink: 0;
   }
 
@@ -4302,17 +4345,16 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     overflow-x: hidden !important;
     background: transparent !important;
     padding: 0.625rem 0.75rem 0.75rem;
-    scroll-behavior: smooth;
     overscroll-behavior-y: contain;
     -webkit-overflow-scrolling: touch;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-messages > * + * {
-    margin-top: 0.9375rem;
+    margin-top: 0.625rem;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-chat-bubble-wrap {
-    max-width: 78%;
+    max-width: 80%;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-dm-sender {
@@ -4323,24 +4365,24 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 0.25rem 0.875rem;
+    padding: 0.2rem 0.75rem;
     border-radius: 9999px;
-    background: color-mix(in srgb, var(--bg-surface) 88%, #ffffff);
+    background: var(--bg-surface);
     border: 1px solid var(--border-hairline);
     color: var(--text-secondary);
     font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.01em;
-    box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.14);
+    box-shadow: none;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-convo-bubble--received {
-    background: color-mix(in srgb, #ffffff 95%, var(--bg-subtle)) !important;
+    background: #EDF2F7 !important;
     color: #0F172A !important;
-    border: 1px solid rgba(15, 23, 42, 0.08) !important;
-    border-radius: 1.375rem 1.375rem 1.375rem 0.375rem !important;
-    padding: 0.6875rem 0.9375rem !important;
-    box-shadow: 0 6px 18px -8px rgba(15, 23, 42, 0.14);
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 1.25rem 1.25rem 1.25rem 0.375rem !important;
+    padding: 0.625rem 0.875rem !important;
+    box-shadow: none !important;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-convo-bubble--received .wavelink-convo-bubble-text {
@@ -4348,16 +4390,12 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
   }
 
   .wavelink-mobile-conversation-screen .wavelink-convo-bubble--sent {
-    background: linear-gradient(
-      135deg,
-      var(--accent-primary) 0%,
-      color-mix(in srgb, var(--accent-secondary) 78%, var(--accent-primary)) 100%
-    ) !important;
+    background: #2563EB !important;
     color: #FFFFFF !important;
     border: none !important;
-    border-radius: 1.375rem 1.375rem 0.375rem 1.375rem !important;
-    padding: 0.6875rem 0.9375rem !important;
-    box-shadow: 0 8px 20px -8px color-mix(in srgb, var(--accent-primary) 55%, transparent);
+    border-radius: 1.25rem 1.25rem 0.375rem 1.25rem !important;
+    padding: 0.625rem 0.875rem !important;
+    box-shadow: none !important;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-convo-bubble--sent .wavelink-convo-bubble-text {
@@ -4413,90 +4451,60 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     max-width: 100%;
   }
 
-  /* 4. Two-State Rounded Bottom Bar (Default 3-Button Dock <-> Text Field + Circular Send) */
+  /* 4. Fixed-Above-Keyboard Composer Bar (Non-overlapping >= 44px controls, clean spacing) */
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-bottom-bar {
     position: relative;
     z-index: 30;
     flex-shrink: 0;
     width: 100%;
     max-width: 100%;
-    padding: 0.375rem 0.75rem max(0.5rem, env(safe-area-inset-bottom, 0px));
-    background: transparent !important;
-    border-top: none !important;
+    padding: 0.5rem 0.75rem max(0.5rem, env(safe-area-inset-bottom, 0px));
+    background: var(--bg-surface) !important;
+    border-top: 1px solid var(--border-hairline) !important;
   }
 
   html[data-keyboard-open="true"] .wavelink-mobile-conversation-screen .wavelink-mobile-convo-bottom-bar {
     padding-bottom: max(0.375rem, env(safe-area-inset-bottom, 0px));
   }
 
-  .wavelink-mobile-conversation-screen .wavelink-mobile-convo-dock {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    max-width: 22rem;
-    margin: 0 auto;
-    padding: 0.375rem 0.5rem;
-    border-radius: 9999px;
-    background: color-mix(in srgb, var(--bg-surface) 94%, #ffffff);
-    border: 1px solid var(--border-hairline);
-    box-shadow:
-      0 14px 32px -12px rgba(15, 23, 42, 0.22),
-      0 4px 12px -4px rgba(15, 23, 42, 0.08);
-    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
-  }
-
-  .wavelink-mobile-conversation-screen .wavelink-mobile-convo-dock-btn {
-    width: 48px;
-    height: 48px;
-    min-width: 48px;
-    min-height: 48px;
-    border-radius: 9999px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease, color 200ms ease;
-  }
-
-  .wavelink-mobile-conversation-screen .wavelink-mobile-convo-dock-btn:active {
-    transform: scale(0.92);
-  }
-
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-composer {
     display: flex;
     align-items: flex-end;
-    gap: 0.5rem;
+    gap: 0.625rem;
     width: 100%;
     max-width: 100%;
-    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+    box-sizing: border-box;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-field {
     flex: 1 1 0%;
     min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
     display: flex;
     align-items: flex-end;
-    gap: 0.25rem;
-    padding: 0.25rem 0.5rem 0.25rem 0.375rem;
-    border-radius: 1.75rem;
-    background: color-mix(in srgb, var(--bg-surface) 95%, #ffffff);
+    padding: 0.125rem 0.5rem;
+    border-radius: 1.5rem;
+    background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
-    box-shadow: 0 10px 26px -10px rgba(15, 23, 42, 0.18);
-    transition: border-color 200ms ease, box-shadow 200ms ease;
+    box-shadow: none;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-field:focus-within {
     border-color: var(--accent-primary);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-primary) 22%, transparent);
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-field textarea {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     background: transparent !important;
     border: none !important;
     box-shadow: none !important;
     outline: none !important;
-    padding: 0.625rem 0.25rem !important;
+    padding: 0.625rem 0.375rem !important;
     font-size: 16px !important;
     line-height: 1.35 !important;
     min-height: 44px;
@@ -4504,57 +4512,54 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     color: var(--text-primary) !important;
   }
 
-  .wavelink-mobile-conversation-screen .wavelink-mobile-convo-send {
-    width: 48px;
-    height: 48px;
-    min-width: 48px;
-    min-height: 48px;
+  .wavelink-mobile-conversation-screen .wavelink-mobile-convo-send,
+  .wavelink-mobile-conversation-screen .wavelink-mobile-convo-mic {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
     border-radius: 9999px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease, box-shadow 200ms ease, background 200ms ease;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-send--active {
-    background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
+    background: #2563EB;
     color: #FFFFFF;
-    box-shadow: 0 8px 22px -4px color-mix(in srgb, var(--accent-primary) 65%, transparent);
+    box-shadow: none;
   }
 
-  .wavelink-mobile-conversation-screen .wavelink-mobile-convo-send--idle {
-    background: color-mix(in srgb, var(--bg-surface) 90%, var(--bg-subtle));
+  .wavelink-mobile-conversation-screen .wavelink-mobile-convo-mic {
+    background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
-    color: var(--text-secondary);
-    opacity: 0.72;
+    color: var(--accent-primary);
   }
 
   /* Dark Mode overrides for default (non-custom-themed) mobile conversation UI */
   html.dark .wavelink-mobile-conversation-screen .wavelink-mobile-chat-theme-bg {
-    background-color: var(--bg-canvas);
-    background-image:
-      radial-gradient(120% 75% at 14% 10%, color-mix(in srgb, var(--accent-primary) 20%, transparent) 0%, transparent 58%),
-      radial-gradient(110% 80% at 88% 22%, color-mix(in srgb, var(--accent-secondary) 16%, transparent) 0%, transparent 56%),
-      linear-gradient(175deg, #070B14 0%, #090D16 55%, #0D1628 100%);
-    background-size: 100% 100%, 100% 100%, 100% 100%;
+    background-color: #0B1120;
+    background-image: none;
   }
 
   html.dark .wavelink-mobile-conversation-screen .wavelink-mobile-convo-header,
   html.dark .wavelink-mobile-conversation-screen .wavelink-mobile-convo-date-pill,
-  html.dark .wavelink-mobile-conversation-screen .wavelink-mobile-convo-dock,
   html.dark .wavelink-mobile-conversation-screen .wavelink-mobile-convo-field {
-    background: color-mix(in srgb, var(--bg-surface) 96%, #0B1222);
+    background: var(--bg-surface);
     border-color: rgba(148, 163, 184, 0.24);
     color: var(--text-primary);
-    box-shadow: 0 12px 28px -12px rgba(2, 6, 23, 0.72);
+    box-shadow: none;
   }
 
   html.dark .wavelink-mobile-conversation-screen:not([data-chat-themed="true"]) .wavelink-convo-bubble--received {
     background: #1E293B !important;
     color: #F8FAFC !important;
     border: 1px solid rgba(148, 163, 184, 0.24) !important;
-    box-shadow: 0 8px 20px -8px rgba(2, 6, 23, 0.65);
+    box-shadow: none !important;
   }
 
   html.dark .wavelink-mobile-conversation-screen:not([data-chat-themed="true"]) .wavelink-convo-bubble--received .wavelink-convo-bubble-text {
@@ -4720,18 +4725,51 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     border-color: var(--chat-input-border, var(--border-hairline)) !important;
   }
 
+  .wavelink-mobile-convo-date-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.2rem 0.75rem;
+    border-radius: 9999px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 700;
+  }
+
+  .wavelink-convo-bubble--received {
+    background: #EDF2F7;
+    color: #0F172A;
+    border: 1px solid #E2E8F0;
+    border-radius: 1.25rem 1.25rem 1.25rem 0.375rem;
+  }
+
+  html.dark .wavelink-convo-bubble--received {
+    background: #1E293B;
+    color: #F8FAFC;
+    border-color: rgba(148, 163, 184, 0.22);
+  }
+
+  .wavelink-convo-bubble--sent {
+    background: #2563EB;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 1.25rem 1.25rem 0.375rem 1.25rem;
+  }
+
   .wavelink-chat-center-col[data-chat-themed="true"] .wavelink-convo-bubble--received {
-    background: var(--chat-received-bg, var(--bg-surface)) !important;
-    color: var(--chat-received-text, var(--text-primary)) !important;
-    border-color: var(--chat-received-border, var(--border-hairline)) !important;
+    background: var(--chat-received-bg, #EDF2F7) !important;
+    color: var(--chat-received-text, #0F172A) !important;
+    border-color: var(--chat-received-border, #E2E8F0) !important;
   }
 
   .wavelink-chat-center-col[data-chat-themed="true"] .wavelink-convo-bubble--received .wavelink-convo-bubble-text {
-    color: var(--chat-received-text, var(--text-primary)) !important;
+    color: var(--chat-received-text, #0F172A) !important;
   }
 
   .wavelink-chat-center-col[data-chat-themed="true"] .wavelink-convo-bubble--sent {
-    background: var(--chat-sent-bg, linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))) !important;
+    background: var(--chat-sent-bg, #2563EB) !important;
     color: var(--chat-sent-text, #FFFFFF) !important;
   }
 

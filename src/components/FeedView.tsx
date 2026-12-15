@@ -3,11 +3,6 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { awardProgressionAction } from '../services/progressionService';
 import {
-  useDataSaver,
-  getOptimizedImagePreviewUrl,
-  recordDataSavedBytes
-} from '../services/dataSaverService';
-import {
   scorePostByInterests,
   scoreCreatorByInterests
 } from './InterestPickerModal';
@@ -374,9 +369,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
     };
   }, [initialFocusPostId, onClearFocusPostId]);
   const [reportingPost, setReportingPost] = useState<Post | null>(null);
-
-  const { enabled: isDataSaverOn, setEnabled: setDataSaverOn, formattedSaved } = useDataSaver();
-  const [unlockedFullImages, setUnlockedFullImages] = useState<Record<string, boolean>>({});
   const userInterests = userProfile?.interests || [];
 
   const [posts, setPosts] = useState<Post[]>([]);
@@ -2253,12 +2245,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
   const getPostPrimaryThumbnail = (p: Post): string | null => {
     if (p.thumbnailUrl && p.thumbnailUrl.startsWith('https://')) {
-      return getOptimizedImagePreviewUrl(p.thumbnailUrl, isDataSaverOn);
+      return resolveMediaDisplayUrl(p.thumbnailUrl);
     }
     const rawImg =
       (p.imageUrls && p.imageUrls.length > 0 ? p.imageUrls[0] : p.imageUrl) || null;
     if (rawImg && rawImg.startsWith('https://')) {
-      return getOptimizedImagePreviewUrl(rawImg, isDataSaverOn);
+      return resolveMediaDisplayUrl(rawImg);
     }
     return null;
   };
@@ -2782,13 +2774,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                       Math.max(0, carouselIndices[post.id] || 0),
                       Math.max(0, photoList.length - 1)
                     );
-                    const activePhotoUrl = photoList[activeCarouselIdx]
-                      ? getOptimizedImagePreviewUrl(
-                          photoList[activeCarouselIdx],
-                          isDataSaverOn,
-                          Boolean(unlockedFullImages[post.id])
-                        )
-                      : '';
+                    const activePhotoUrl = photoList[activeCarouselIdx] || '';
                     const backdropThumbUrl = resolveMediaDisplayUrl(
                       post.thumbnailUrl || post.thumbUrl || photoList[activeCarouselIdx] || ''
                     );
@@ -2961,6 +2947,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                 videoHeight={post.videoHeight}
                                 aspectRatio={post.aspectRatio}
                                 showGlassOverlays={false}
+                                fullQualityPoster={true}
                                 onOpenAiInfo={() => void handleOpenAiInfo(post)}
                               />
                             </SensitiveMediaGate>
