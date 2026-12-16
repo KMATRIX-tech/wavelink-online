@@ -306,9 +306,9 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
       await updateUserProfile({ followingIds: nextFollowing });
       await toggleFollowUser(
         currentUser.uid,
-        userProfile?.displayName || currentUser.displayName || 'Waver',
+        userProfile?.displayName || currentUser.displayName || 'User',
         resolvedUid,
-        profile?.displayName,
+        profile?.displayName || 'User',
         wasFollowing
       );
     } catch {
@@ -392,7 +392,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
     profile?.displayName ||
     currentTarget?.initialProfile?.displayName ||
     profile?.username?.replace(/^@/, '') ||
-    'WaveLink Member';
+    'User';
   const displayedUsername = profile?.username
     ? profile.username.startsWith('@')
       ? profile.username

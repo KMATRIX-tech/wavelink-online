@@ -7,6 +7,7 @@ import {
   query,
   orderBy,
   limit,
+  limitToLast,
   where,
   onSnapshot,
   serverTimestamp
@@ -122,16 +123,17 @@ export async function sendMessage(fromUid, toUid, text, extraFields = {}) {
 }
 
 /**
- * Listens in real time to `chats/{chatId}/messages` ordered by `createdAt` asc, limit 200.
+ * Listens in real time to `chats/{chatId}/messages` ordered by `createdAt` asc, loading the latest N messages (default 30).
  * Returns the Firestore unsubscribe function.
  *
  * @param {string} uidA
  * @param {string} uidB
  * @param {(messages: Array<Record<string, any>>, snapshot: any) => void} callback
  * @param {(error: any) => void} [onError]
+ * @param {number} [maxMessages]
  * @returns {() => void}
  */
-export function listenMessages(uidA, uidB, callback, onError) {
+export function listenMessages(uidA, uidB, callback, onError, maxMessages = 30) {
   const chatId = getChatId(uidA, uidB);
   if (!chatId || !uidA || !uidB) {
     if (typeof callback === 'function') {
@@ -140,8 +142,9 @@ export function listenMessages(uidA, uidB, callback, onError) {
     return () => {};
   }
 
+  const safeLimit = Math.max(30, Number(maxMessages) || 30);
   const messagesRef = collection(db, 'chats', chatId, 'messages');
-  const q = query(messagesRef, orderBy('createdAt', 'asc'), limit(200));
+  const q = query(messagesRef, orderBy('createdAt', 'asc'), limitToLast(safeLimit));
 
   return onSnapshot(
     q,

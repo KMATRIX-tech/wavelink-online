@@ -2231,19 +2231,25 @@ export const FeedView: React.FC<FeedViewProps> = ({
   // Quick search suggestions for the header search pill
   const searchMatchingCreators = (() => {
     const q = feedSearchQuery.trim().toLowerCase();
-    if (!q) return [];
+    const qNoSpace = q.replace(/\s+/g, '');
+    if (!qNoSpace) return [];
     const map = new Map<string, { id: string; name: string; username: string; photoURL?: string }>();
     posts.forEach((p) => {
-      if (!p.authorId || p.isSponsored) return;
+      if (!p.authorId || p.isSponsored || p.authorId === currentUser?.uid) return;
+      const aName = (p.authorName || 'User').trim() || 'User';
+      const aNameLower = aName.toLowerCase();
+      const aUserLower = (p.authorUsername || '').toLowerCase();
       if (
-        p.authorName?.toLowerCase().includes(q) ||
-        p.authorUsername?.toLowerCase().includes(q)
+        aNameLower.includes(q) ||
+        aNameLower.replace(/\s+/g, '').includes(qNoSpace) ||
+        aUserLower.includes(q) ||
+        aUserLower.replace(/\s+/g, '').includes(qNoSpace)
       ) {
         if (!map.has(p.authorId)) {
           map.set(p.authorId, {
             id: p.authorId,
-            name: p.authorName,
-            username: p.authorUsername || `@${p.authorName.toLowerCase().replace(/\s+/g, '')}`,
+            name: aName,
+            username: p.authorUsername || `@${aNameLower.replace(/\s+/g, '')}`,
             photoURL: p.authorPhotoURL
           });
         }

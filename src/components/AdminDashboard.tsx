@@ -13,8 +13,12 @@ import {
   CLOUDINARY_CLOUD_NAME,
   CLOUDINARY_UPLOAD_PRESET,
   CLOUDINARY_IMAGE_UPLOAD_URL,
-  isFirestoreQuotaError
+  isFirestoreQuotaError,
+  isRealUserPhotoUrl,
+  getDiscoveredUserAvatar
 } from '../firebase';
+import { Avatar } from './Avatar';
+import { getSafeUserDisplayName, getSafeUsernameHandle, getUserSearchScore } from '../utils/userSearch';
 import { apiFetch, cachedApiFetchJson, invalidateApiCache, safeReadApiJson } from '../utils/apiClient';
 import { AdminPanelSkeleton, ErrorState } from './ui';
 import {
@@ -2378,21 +2382,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     const patch: Record<string, any> = {};
     const cleanEmail = String(u.email || '').trim().toLowerCase();
     const emailPrefix = cleanEmail ? cleanEmail.split('@')[0].replace(/[^a-z0-9_]/g, '') : '';
-    const displayName = String(u.displayName || (u as any).name || emailPrefix || 'Waver').trim();
-    const derivedHandle = normalizeUsernameHandle(u.username);
-    const derivedUsernameLower =
+    const existingDisplayName = String(
+      u.displayName || (u as any).name || (u as any).fullName || ''
+    ).trim();
+    const derivedDisplayName = existingDisplayName || emailPrefix || 'User';
+    const derivedHandle =
+      normalizeUsernameHandle(u.username) ||
       normalizeUsernameHandle(u.usernameLower) ||
-      derivedHandle ||
+      (emailPrefix.length >= 2 ? emailPrefix : '') ||
       buildExplicitPlaceholderUsername(u.id).usernameLower;
 
-    if (!u.username && derivedUsernameLower) {
-      patch.username = `@${derivedUsernameLower}`;
+    if (!String(u.displayName || '').trim() && derivedDisplayName) {
+      patch.displayName = derivedDisplayName;
     }
-    if (!u.usernameLower && derivedUsernameLower) {
-      patch.usernameLower = derivedUsernameLower;
+    if (!String(u.displayNameLower || '').trim() && derivedDisplayName) {
+      patch.displayNameLower = derivedDisplayName.toLowerCase();
     }
-    if (!u.displayNameLower && displayName) {
-      patch.displayNameLower = displayName.toLowerCase();
+    if (!String(u.username || '').trim() && derivedHandle) {
+      patch.username = `@${derivedHandle}`;
+    }
+    if (!String(u.usernameLower || '').trim() && derivedHandle) {
+      patch.usernameLower = derivedHandle;
+    }
+    if (!isRealUserPhotoUrl(u.photoURL)) {
+      const candidatePhoto = [
+        (u as any).avatar,
+        (u as any).googlePhotoURL,
+        (u as any).authPhotoURL,
+        (u as any).profilePicture,
+        (u as any).picture,
+        getDiscoveredUserAvatar(u.id)
+      ].find((cand) => isRealUserPhotoUrl(cand));
+      if (candidatePhoto && typeof candidatePhoto === 'string') {
+        patch.photoURL = candidatePhoto.trim();
+      }
     }
     if (!u.emailLower && cleanEmail) {
       patch.emailLower = cleanEmail;
@@ -2414,8 +2437,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       users.filter((u) => {
         const cleanEmail = String(u.email || '').trim();
         return (
-          !u.usernameLower ||
-          !u.displayNameLower ||
+          !String(u.displayName || '').trim() ||
+          !String(u.username || '').trim() ||
+          !String(u.usernameLower || '').trim() ||
+          !String(u.displayNameLower || '').trim() ||
           (cleanEmail.length > 0 && !u.emailLower) ||
           !u.createdAt
         );
@@ -2426,20 +2451,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
   const filteredAdminUsers = useMemo(() => {
     const cleanQ = memberSearchQuery.trim().toLowerCase();
     if (!cleanQ) return users;
-    const handleQ = cleanQ.replace(/^@+/, '');
+    const cleanNoSpace = cleanQ.replace(/\s+/g, '');
     return users.filter((u) => {
-      const dName = (u.displayNameLower || u.displayName || '').toLowerCase();
-      const uHandle = (u.usernameLower || u.username || '').replace(/^@+/, '').toLowerCase();
-      const uEmail = (u.emailLower || u.email || '').toLowerCase();
+      if (getUserSearchScore(u, memberSearchQuery) > 0) return true;
       const uidLower = (u.id || '').toLowerCase();
-      return (
-        dName.includes(cleanQ) ||
-        (handleQ.length > 0 && uHandle.includes(handleQ)) ||
-        (u.username || '').toLowerCase().includes(cleanQ) ||
-        uEmail.startsWith(cleanQ) ||
-        uEmail.includes(cleanQ) ||
-        uidLower.includes(cleanQ)
-      );
+      return uidLower.includes(cleanQ) || (cleanNoSpace.length > 0 && uidLower.includes(cleanNoSpace));
     });
   }, [users, memberSearchQuery]);
 
@@ -4783,28 +4799,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                   const isUpdatingThisUserPro = updatingProUserId === user.id;
                   const isUpdatingThisUserRole = updatingRoleUserId === user.id;
 
+                  const safeUserName = getSafeUserDisplayName(user);
+                  const safeUserHandle = getSafeUsernameHandle(user);
+
                   return (
                     <tr key={user.id} className="hover:bg-gray-50/50 dark:hover:bg-gray-800/30 transition">
                       <td className="py-3.5 px-4">
-                        <div className="flex items-center gap-2.5">
-                          <img
-                            src={user.photoURL || `https://api.dicebear.com/7.x/shapes/svg?seed=${user.id}`}
-                            alt={user.displayName}
-                            loading="lazy"
-                            className="w-8 h-8 rounded-full object-cover ring-1 ring-purple-500/20 shrink-0"
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Avatar
+                            uid={user.id}
+                            src={user.photoURL}
+                            alt={safeUserName}
+                            fallbackName={safeUserName}
+                            size={34}
+                            showStatus={false}
+                            targetProfile={user}
+                            ringClassName="ring-1 ring-purple-500/20"
                           />
-                          <CrystalBadge
-                            email={user.email}
-                            name={user.displayName}
-                            isPro={Boolean(user.isPro || user.isVerifiedByAdmin)}
-                            isSubAdmin={isTargetSubAdmin}
-                            size="sm"
-                          />
+                          <div className="min-w-0">
+                            <CrystalBadge
+                              email={user.email}
+                              userId={user.id}
+                              name={safeUserName}
+                              isPro={Boolean(user.isPro || user.isVerifiedByAdmin)}
+                              isSubAdmin={isTargetSubAdmin}
+                              size="sm"
+                            />
+                            <span className="block text-[11px] font-mono text-gray-500 dark:text-gray-400 truncate">
+                              {safeUserHandle}
+                            </span>
+                          </div>
                         </div>
                       </td>
 
                       <td className="py-3.5 px-4 font-mono text-xs text-gray-600 dark:text-gray-400">
-                        {redactEmailIfSupportHelper(user.email, isSupportHelper)}
+                        {user.email ? redactEmailIfSupportHelper(user.email, isSupportHelper) : 'No email'}
                       </td>
 
                       <td className="py-3.5 px-4">

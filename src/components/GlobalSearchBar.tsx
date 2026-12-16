@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { db, batchCacheUserProfiles, handleFirestoreError, OperationType, normalizeUserProfileData } from '../firebase';
-import { collection, query, where, orderBy, limit, getDocs } from 'firebase/firestore';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import { collection, query, orderBy, limit, getDocs } from 'firebase/firestore';
 import { UserProfile, Post, ActiveTab } from '../types';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -10,15 +10,8 @@ import {
   Film,
   Hash,
   MessageSquare,
-  Sparkles,
-  ArrowRight,
   TrendingUp,
-  Image as ImageIcon,
-  Heart,
-  Crown,
-  Eye,
-  SlidersHorizontal,
-  ChevronRight
+  Eye
 } from 'lucide-react';
 import { CrystalBadge } from './CrystalBadge';
 import { QuickSearchPreviewDrawer, QuickPreviewItem } from './QuickSearchPreviewDrawer';
@@ -26,8 +19,15 @@ import { Avatar } from './Avatar';
 import { triggerHaptic } from '../utils/haptics';
 import { UnifiedPostCard } from './UnifiedPostCard';
 import { cleanCaption } from '../utils/cleanCaption';
-import { shouldHideTeenFromSearch } from '../services/parentalService';
 import { openProfileSheet } from '../context/ProfileSheetContext';
+import {
+  fetchAllUsersUnfiltered,
+  fetchRecentChatPartnerIds,
+  getSafeUserDisplayName,
+  getSafeUsernameHandle,
+  splitAndRankUsersForSearch,
+  splitRecentAndSuggestedUsers
+} from '../utils/userSearch';
 
 interface GlobalSearchBarProps {
   onNavigateTab: (tab: ActiveTab) => void;
@@ -52,12 +52,14 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
   onSelectHashtag,
   className = ''
 }) => {
-  const { currentUser, userProfile, isAdmin } = useAuth();
+  const { currentUser, userProfile } = useAuth();
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
   const [isOpen, setIsOpen] = useState(false);
   const [activeCategory, setActiveCategory] = useState<'all' | 'users' | 'posts' | 'hashtags'>('all');
 
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [recentPartnerIds, setRecentPartnerIds] = useState<string[]>([]);
   const [allPosts, setAllPosts] = useState<Post[]>([]);
   const [allHashtags, setAllHashtags] = useState<string[]>(DEFAULT_TRENDING_TAGS);
 
@@ -71,31 +73,40 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
   const hasFetchedSearchData = useRef(false);
   const [isSearchingData, setIsSearchingData] = useState(false);
 
-  // Lazy fetch users & posts only when search bar is opened (no orderBy on users so docs missing createdAt are included)
+  // 250ms pause while typing before filtering
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchTerm(searchTerm);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Lazy fetch all users (without where/orderBy) + recent chat partners + recent posts
   const fetchSearchIndex = useCallback(async () => {
     if (hasFetchedSearchData.current) return;
     hasFetchedSearchData.current = true;
     setIsSearchingData(true);
     try {
-      const usersQ = query(collection(db, 'users'), limit(500));
       const postsQ = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(25));
 
-      const [usersSnap, postsSnap] = await Promise.allSettled([
-        getDocs(usersQ),
+      const [usersRes, recentRes, postsRes] = await Promise.allSettled([
+        fetchAllUsersUnfiltered(false),
+        fetchRecentChatPartnerIds(currentUser?.uid),
         getDocs(postsQ)
       ]);
 
-      if (usersSnap.status === 'fulfilled') {
-        const list: UserProfile[] = [];
-        usersSnap.value.forEach((d) => list.push(normalizeUserProfileData(d.id, d.data()) as UserProfile));
-        setAllUsers(list);
-        batchCacheUserProfiles(list);
+      if (usersRes.status === 'fulfilled') {
+        setAllUsers(usersRes.value);
       }
 
-      if (postsSnap.status === 'fulfilled') {
+      if (recentRes.status === 'fulfilled') {
+        setRecentPartnerIds(recentRes.value);
+      }
+
+      if (postsRes.status === 'fulfilled') {
         const list: Post[] = [];
         const tagSet = new Set<string>(DEFAULT_TRENDING_TAGS);
-        postsSnap.value.forEach((d) => {
+        postsRes.value.forEach((d) => {
           const post = { id: d.id, ...d.data() } as Post;
           list.push(post);
           const matches = post.content?.match(/#[a-zA-Z0-9_]+/g);
@@ -111,46 +122,13 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
     } finally {
       setIsSearchingData(false);
     }
-  }, []);
+  }, [currentUser?.uid]);
 
   useEffect(() => {
     if (isOpen || searchTerm.trim().length > 0) {
       fetchSearchIndex();
     }
   }, [isOpen, searchTerm, fetchSearchIndex]);
-
-  // Supplementary search without filters on fields that some documents lack
-  useEffect(() => {
-    const cleanQ = searchTerm.trim().replace(/^@+/, '');
-    if (cleanQ.length < 2) return;
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      if (allUsers.length >= 500) return;
-      try {
-        const snap = await getDocs(query(collection(db, 'users'), limit(500)));
-        if (cancelled) return;
-        const additions: UserProfile[] = [];
-        snap.forEach((d) => {
-          additions.push(normalizeUserProfileData(d.id, d.data()) as UserProfile);
-        });
-        if (additions.length > 0) {
-          batchCacheUserProfiles(additions);
-          setAllUsers((prev) => {
-            const byId = new Map(prev.map((u) => [u.id, u]));
-            additions.forEach((u) => byId.set(u.id, u));
-            return Array.from(byId.values());
-          });
-        }
-      } catch {
-        // ignore fallback fetch error
-      }
-    }, 320);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [searchTerm, allUsers.length]);
 
   // Keyboard shortcut listener (Cmd/Ctrl+K or '/' opens search, 'Escape' closes)
   useEffect(() => {
@@ -185,50 +163,50 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Filter matching entities
-  const cleanQuery = searchTerm.trim().toLowerCase();
-  const cleanHandleQuery = cleanQuery.replace(/^@+/, '');
+  // Filter matching entities (after 250ms debounce)
+  const cleanQuery = debouncedSearchTerm.trim().toLowerCase();
+  const cleanNoSpaceQuery = cleanQuery.replace(/\s+/g, '');
 
-  const matchedUsers = cleanQuery
-    ? allUsers.filter((u) => {
-        const isConnected =
-          (userProfile?.followingIds || []).includes(u.id) ||
-          (u.followingIds || []).includes(currentUser?.uid || '');
-        if (shouldHideTeenFromSearch(u, userProfile, isConnected, isAdmin)) {
-          return false;
-        }
-        const dName = (u.displayName && u.displayName.trim() ? u.displayName : 'User').toLowerCase();
-        const rawHandle = (u.username || '').toLowerCase();
-        const cleanHandle = rawHandle.replace(/^@+/, '');
-        const uEmail = (u.email || '').toLowerCase();
-        return (
-          dName.includes(cleanQuery) ||
-          (cleanHandleQuery.length > 0 && dName.includes(cleanHandleQuery)) ||
-          rawHandle.includes(cleanQuery) ||
-          (cleanHandleQuery.length > 0 && cleanHandle.includes(cleanHandleQuery)) ||
-          uEmail.includes(cleanQuery) ||
-          (cleanHandleQuery.length > 0 && uEmail.includes(cleanHandleQuery)) ||
-          (u.bio || '').toLowerCase().includes(cleanQuery)
-        );
-      })
-    : [];
+  const rankedUsers = useMemo(
+    () => splitAndRankUsersForSearch(allUsers, debouncedSearchTerm, currentUser?.uid),
+    [allUsers, debouncedSearchTerm, currentUser?.uid]
+  );
 
-  const matchedPosts = cleanQuery
-    ? allPosts.filter(
-        (p) =>
-          cleanCaption(p.content).toLowerCase().includes(cleanQuery) ||
-          (p.category || '').toLowerCase().includes(cleanQuery) ||
-          (p.keywords || []).some((kw) => kw.toLowerCase().includes(cleanQuery)) ||
-          (p.authorName || '').toLowerCase().includes(cleanQuery) ||
-          (p.authorUsername || '').toLowerCase().includes(cleanQuery)
-      )
-    : [];
+  const emptySections = useMemo(
+    () =>
+      splitRecentAndSuggestedUsers(
+        allUsers,
+        currentUser?.uid,
+        recentPartnerIds,
+        userProfile?.followingIds || []
+      ),
+    [allUsers, currentUser?.uid, recentPartnerIds, userProfile?.followingIds]
+  );
+
+  const matchedPosts = useMemo(() => {
+    if (!cleanNoSpaceQuery) return [];
+    return allPosts.filter((p) => {
+      const cap = cleanCaption(p.content).toLowerCase();
+      const cat = (p.category || '').toLowerCase();
+      const authorName = (p.authorName || '').toLowerCase();
+      const authorUser = (p.authorUsername || '').toLowerCase();
+      return (
+        cap.includes(cleanQuery) ||
+        cap.replace(/\s+/g, '').includes(cleanNoSpaceQuery) ||
+        cat.includes(cleanQuery) ||
+        (p.keywords || []).some((kw) => kw.toLowerCase().includes(cleanQuery)) ||
+        authorName.includes(cleanQuery) ||
+        authorName.replace(/\s+/g, '').includes(cleanNoSpaceQuery) ||
+        authorUser.includes(cleanQuery)
+      );
+    });
+  }, [allPosts, cleanQuery, cleanNoSpaceQuery]);
 
   const matchedHashtags = cleanQuery
     ? allHashtags.filter((tag) => tag.toLowerCase().includes(cleanQuery.replace(/^#/, '')))
     : allHashtags.slice(0, 5);
 
-  const totalResults = matchedUsers.length + matchedPosts.length + matchedHashtags.length;
+  const totalResults = rankedUsers.matches.length + matchedPosts.length + matchedHashtags.length;
 
   // Open Quick-Search Preview Drawer
   const handleOpenPreview = (item: QuickPreviewItem) => {
@@ -248,19 +226,63 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
     }
   };
 
-  const handleSelectPostDirect = (_post: Post) => {
-    setIsOpen(false);
-    triggerHaptic('tab');
-    onNavigateTab('feed');
-  };
+  const renderUserRow = (u: UserProfile) => {
+    const safeName = getSafeUserDisplayName(u);
+    const safeHandle = getSafeUsernameHandle(u);
 
-  const handleSelectTagDirect = (tag: string) => {
-    setIsOpen(false);
-    triggerHaptic('tab');
-    if (onSelectHashtag) {
-      onSelectHashtag(tag);
-    }
-    onNavigateTab('feed');
+    return (
+      <div
+        key={u.id}
+        onClick={() => {
+          setIsOpen(false);
+          openProfileSheet({ uid: u.id, initialProfile: u });
+        }}
+        className="p-2 rounded-xl hover:bg-slate-50 transition cursor-pointer flex items-center justify-between gap-3 group"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Avatar
+            uid={u.id}
+            src={u.photoURL}
+            alt={safeName}
+            fallbackName={safeName}
+            size={36}
+            showStatus={true}
+            targetProfile={u}
+            className="ring-1 ring-teal-500/20 rounded-full"
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 truncate">
+              <CrystalBadge
+                email={u.email}
+                userId={u.id}
+                name={safeName}
+                isPro={u.isPro}
+                hasBlueStar={u.hasBlueStar || u.isPro}
+                isSubAdmin={u.isSubAdmin || u.role === 'sub_admin'}
+                size="sm"
+              />
+            </div>
+            <span className="text-[11px] text-[var(--text-secondary)] block truncate font-mono">
+              {safeHandle}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleSelectUserDirect(u);
+            }}
+            className="min-h-[34px] px-3 py-1 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+          >
+            <MessageSquare size={11} />
+            <span>Message</span>
+          </button>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -342,7 +364,7 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
                 <User size={12} className="text-teal-600" />
                 <span>People</span>
                 {cleanQuery && (
-                  <span className="text-[10px] opacity-75 font-mono">({matchedUsers.length})</span>
+                  <span className="text-[10px] opacity-75 font-mono">({rankedUsers.matches.length})</span>
                 )}
               </button>
               <button
@@ -378,121 +400,103 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
             </div>
 
             {/* Results List */}
-            <div className="max-h-80 overflow-y-auto p-2 space-y-3">
-              {/* If query empty: show trending recommendations */}
-              {!cleanQuery && (
-                <div className="p-3 text-xs">
-                  <div className="flex items-center gap-1.5 text-emerald-700 font-bold uppercase tracking-wider text-[10px] mb-2">
-                    <TrendingUp size={13} className="text-emerald-600" />
-                    <span>Trending on WaveLink</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {DEFAULT_TRENDING_TAGS.map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => handleOpenPreview({ type: 'tag', tag })}
-                        className="px-2.5 py-1 rounded-xl bg-blue-50/70 hover:bg-blue-100 text-[#2563EB] border border-blue-200/70 text-xs font-semibold flex items-center gap-1 transition active:scale-95 cursor-pointer"
-                      >
-                        <Hash size={11} className="text-emerald-600" />
-                        <span>{tag.replace(/^#/, '')}</span>
-                      </button>
-                    ))}
-                  </div>
+            <div className="max-h-96 overflow-y-auto p-2 space-y-3">
+              {/* If query empty: show Recent Chats + Suggested People + Trending tags so list is never blank */}
+              {!rankedUsers.hasQuery && (
+                <div className="space-y-3">
+                  {isSearchingData && allUsers.length === 0 && (
+                    <div className="px-3 py-2 text-xs text-slate-500">Loading people...</div>
+                  )}
+
+                  {(activeCategory === 'all' || activeCategory === 'users') && emptySections.recentUsers.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                        Recent Chats ({emptySections.recentUsers.length})
+                      </div>
+                      {emptySections.recentUsers.map(renderUserRow)}
+                    </div>
+                  )}
+
+                  {(activeCategory === 'all' || activeCategory === 'users') && emptySections.suggestedUsers.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between">
+                        <span>Suggested People ({emptySections.suggestedUsers.length})</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsOpen(false);
+                            onNavigateTab('directory');
+                          }}
+                          className="text-[#2563EB] hover:underline cursor-pointer"
+                        >
+                          View All
+                        </button>
+                      </div>
+                      {emptySections.suggestedUsers.map(renderUserRow)}
+                    </div>
+                  )}
+
+                  {(activeCategory === 'all' || activeCategory === 'hashtags') && (
+                    <div className="p-2 text-xs border-t border-slate-100">
+                      <div className="flex items-center gap-1.5 text-emerald-700 font-bold uppercase tracking-wider text-[10px] mb-2">
+                        <TrendingUp size={13} className="text-emerald-600" />
+                        <span>Trending on WaveLink</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {DEFAULT_TRENDING_TAGS.map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => handleOpenPreview({ type: 'tag', tag })}
+                            className="px-2.5 py-1 rounded-xl bg-blue-50/70 hover:bg-blue-100 text-[#2563EB] border border-blue-200/70 text-xs font-semibold flex items-center gap-1 transition active:scale-95 cursor-pointer"
+                          >
+                            <Hash size={11} className="text-emerald-600" />
+                            <span>{tag.replace(/^#/, '')}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* No results state */}
-              {cleanQuery && totalResults === 0 && (
-                <div className="p-8 text-center text-slate-400">
-                  <Search size={26} className="mx-auto mb-2 opacity-40 text-[#2563EB]" />
-                  <p className="text-xs font-medium text-[#0F172A]">
-                    No results found for &quot;{cleanQuery}&quot;
-                  </p>
-                  <p className="text-[11px] text-slate-400 mt-1">
-                    Try searching by name, @username, or #tags
-                  </p>
-                </div>
-              )}
-
-              {/* 1. People Section */}
-              {(activeCategory === 'all' || activeCategory === 'users') && matchedUsers.length > 0 && (
+              {/* 1. People Section when typing: Matching first, then everyone else */}
+              {rankedUsers.hasQuery && (activeCategory === 'all' || activeCategory === 'users') && (
                 <div className="space-y-1">
                   <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between">
-                    <span>People ({matchedUsers.length})</span>
+                    <span>Matching People ({rankedUsers.matches.length})</span>
                     <button
                       type="button"
-                      onClick={() => onNavigateTab('directory')}
+                      onClick={() => {
+                        setIsOpen(false);
+                        onNavigateTab('directory');
+                      }}
                       className="text-[#2563EB] hover:underline cursor-pointer"
                     >
                       View All
                     </button>
                   </div>
-                  {matchedUsers.slice(0, 4).map((u) => (
-                    <div
-                      key={u.id}
-                      onClick={() => {
-                        setIsOpen(false);
-                        openProfileSheet({ uid: u.id, initialProfile: u });
-                      }}
-                      className="p-2 rounded-xl hover:bg-slate-50 transition cursor-pointer flex items-center justify-between gap-3 group"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <Avatar
-                          uid={u.id}
-                          src={u.photoURL || `https://api.dicebear.com/7.x/shapes/svg?seed=${u.id}`}
-                          alt={u.displayName || 'User'}
-                          fallbackName={u.displayName || 'User'}
-                          size={36}
-                          showStatus={true}
-                          targetProfile={u}
-                          className="ring-1 ring-teal-500/20 rounded-full"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 truncate">
-                            <span className="font-bold text-xs text-[var(--text-primary)] truncate">
-                              {u.displayName || 'User'}
-                            </span>
-                            <CrystalBadge email={u.email} name={u.displayName || 'User'} size="sm" />
-                          </div>
-                          <span className="text-[11px] text-[var(--text-secondary)] block truncate font-mono">
-                            {u.username?.startsWith('@') ? u.username : `@${u.username || (u.email ? u.email.split('@')[0] : 'user')}`}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setIsOpen(false);
-                            openProfileSheet({ uid: u.id, initialProfile: u });
-                          }}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition cursor-pointer"
-                          title="Open Profile"
-                        >
-                          <Eye size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleSelectUserDirect(u);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
-                        >
-                          <MessageSquare size={11} />
-                          <span>Chat</span>
-                        </button>
-                      </div>
+                  {rankedUsers.matches.length > 0 ? (
+                    rankedUsers.matches.map(renderUserRow)
+                  ) : (
+                    <div className="px-2 py-2 text-xs text-slate-500">
+                      No direct people match for &quot;{debouncedSearchTerm.trim()}&quot; — showing everyone below.
                     </div>
-                  ))}
+                  )}
+
+                  {rankedUsers.others.length > 0 && (
+                    <>
+                      <div className="px-2 pt-2 pb-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-t border-slate-100">
+                        Everyone Else ({rankedUsers.others.length})
+                      </div>
+                      {rankedUsers.others.map(renderUserRow)}
+                    </>
+                  )}
                 </div>
               )}
 
               {/* 2. Posts Section — Unified clean cards */}
-              {(activeCategory === 'all' || activeCategory === 'posts') && matchedPosts.length > 0 && (
+              {rankedUsers.hasQuery && (activeCategory === 'all' || activeCategory === 'posts') && matchedPosts.length > 0 && (
                 <div className="space-y-2 pt-1.5 border-t border-slate-100">
                   <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between">
                     <span>Waves &amp; Reels ({matchedPosts.length})</span>
@@ -537,7 +541,7 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
               )}
 
               {/* 3. Hashtags Section */}
-              {(activeCategory === 'all' || activeCategory === 'hashtags') && matchedHashtags.length > 0 && (
+              {rankedUsers.hasQuery && (activeCategory === 'all' || activeCategory === 'hashtags') && matchedHashtags.length > 0 && (
                 <div className="space-y-1 pt-1 border-t border-slate-100">
                   <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                     <span>Tags ({matchedHashtags.length})</span>

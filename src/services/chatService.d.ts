@@ -13,7 +13,8 @@ export function listenMessages(
   uidA: string,
   uidB: string,
   callback: (messages: Array<Record<string, any>>, snapshot: QuerySnapshot<DocumentData> | null) => void,
-  onError?: (error: any) => void
+  onError?: (error: any) => void,
+  maxMessages?: number
 ): () => void;
 
 export function listenUserChats(

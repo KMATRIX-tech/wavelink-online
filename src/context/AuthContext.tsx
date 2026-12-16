@@ -1000,8 +1000,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        const rawDisplayName = data.displayName ? String(data.displayName).trim() : '';
         const resolvedDisplayName =
-          (data.displayName && String(data.displayName).trim()) ||
+          rawDisplayName ||
           effectiveCandidateDisplayName ||
           (user.displayName && String(user.displayName).trim()) ||
           (isOwnerEmail ? 'Keylan' : emailPrefix || 'User');
@@ -1015,31 +1016,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             ? data.updatedAt
             : nowIso;
 
-        // One-time repair that runs when any user signs in: if their own document is missing usernameLower or displayNameLower, fill them in
+        // One-time repair when any user signs in: if their own users document is missing
+        // displayName, username, usernameLower, displayNameLower or photoURL, fill in what can be worked out from their account
+        const repairSessionKey = `wavelink_profile_repaired_${user.uid}`;
+        let alreadyRepairedThisSession = false;
+        try {
+          alreadyRepairedThisSession =
+            typeof window !== 'undefined' &&
+            window.sessionStorage.getItem(repairSessionKey) === '1';
+        } catch {
+          alreadyRepairedThisSession = false;
+        }
+
         const oneTimeRepairPatch: Record<string, any> = {};
-        if (!data.usernameLower) {
-          const derivedUsernameLower =
-            resolvedUsernameLower ||
-            (data.username ? normalizeUsernameHandle(data.username) : '') ||
-            buildExplicitPlaceholderUsername(user.uid).usernameLower;
-          if (derivedUsernameLower) {
-            oneTimeRepairPatch.usernameLower = derivedUsernameLower;
+        if (!alreadyRepairedThisSession) {
+          if (!rawDisplayName && resolvedDisplayName) {
+            oneTimeRepairPatch.displayName = resolvedDisplayName;
           }
-        }
-        if (!data.displayNameLower) {
-          oneTimeRepairPatch.displayNameLower = resolvedDisplayName.trim().toLowerCase();
-        }
-        if (!data.displayName) {
-          oneTimeRepairPatch.displayName = resolvedDisplayName;
-        }
-        if (!data.email && resolvedEmail) {
-          oneTimeRepairPatch.email = resolvedEmail;
-        }
-        if (!data.emailLower && resolvedEmail) {
-          oneTimeRepairPatch.emailLower = resolvedEmail;
-        }
-        if (!data.createdAt) {
-          oneTimeRepairPatch.createdAt = fallbackCreatedAt;
+          if (!String(data.displayNameLower || '').trim() && resolvedDisplayName) {
+            oneTimeRepairPatch.displayNameLower = resolvedDisplayName.trim().toLowerCase();
+          }
+          const derivedHandleForRepair =
+            normalizeUsernameHandle(resolvedUsername) ||
+            normalizeUsernameHandle(data.username) ||
+            (emailPrefix.length >= 2 ? emailPrefix : '') ||
+            buildExplicitPlaceholderUsername(user.uid).usernameLower;
+          if (!String(data.username || '').trim() && derivedHandleForRepair) {
+            oneTimeRepairPatch.username = `@${derivedHandleForRepair}`;
+            resolvedUsername = oneTimeRepairPatch.username;
+          }
+          if (!String(data.usernameLower || '').trim() && derivedHandleForRepair) {
+            oneTimeRepairPatch.usernameLower = derivedHandleForRepair;
+            resolvedUsernameLower = derivedHandleForRepair;
+          }
+          if (
+            (!String(data.photoURL || '').trim() || isPlaceholderAvatarUrl(data.photoURL)) &&
+            isRealUserPhotoUrl(bestPhotoUrl)
+          ) {
+            oneTimeRepairPatch.photoURL = bestPhotoUrl;
+          }
+          if (!data.email && resolvedEmail) {
+            oneTimeRepairPatch.email = resolvedEmail;
+          }
+          if (!data.emailLower && resolvedEmail) {
+            oneTimeRepairPatch.emailLower = resolvedEmail;
+          }
+          if (!data.createdAt) {
+            oneTimeRepairPatch.createdAt = fallbackCreatedAt;
+          }
         }
 
         const mergedProfile: UserProfile = {
@@ -1053,7 +1077,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           displayName: resolvedDisplayName,
           displayNameLower: data.displayNameLower || resolvedDisplayName.trim().toLowerCase(),
           createdAt: fallbackCreatedAt,
-          photoURL: bestPhotoUrl,
+          photoURL: isRealUserPhotoUrl(bestPhotoUrl)
+            ? bestPhotoUrl
+            : isRealUserPhotoUrl(data.photoURL)
+            ? data.photoURL
+            : '',
           role: effectiveRole,
           isSubAdmin: effectiveRole === 'sub_admin',
           isPro: Boolean(data.isPro || data.isVerifiedByAdmin || isEffectiveAdmin),
@@ -1100,7 +1128,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             ...(isEffectiveAdmin ? { points: rewardFields.points, wavePoints: rewardFields.wavePoints } : {})
           }),
           { merge: true }
-        ).catch(() => {});
+        )
+          .then(() => {
+            if (Object.keys(oneTimeRepairPatch).length > 0 && typeof window !== 'undefined') {
+              try {
+                window.sessionStorage.setItem(repairSessionKey, '1');
+              } catch {
+                // ignore storage quota
+              }
+            }
+          })
+          .catch(() => {});
 
         if (shouldPersistRealPhoto && !isRealUserPhotoUrl(user.photoURL)) {
           fbUpdateProfile(user, { photoURL: bestPhotoUrl }).catch(() => {});

@@ -2048,8 +2048,8 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
     max-width: 34rem;
     max-height: 84dvh;
     border-radius: 1.75rem;
-    box-shadow: 0 28px 60px -12px rgba(2, 6, 23, 0.45);
-    animation: wavelink-modal-pop 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: none;
+    animation: none;
   }
 
   /* Desktop Keyboard Focus & Interactive Hover Polish */
@@ -4513,7 +4513,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     font-size: 16px !important;
     line-height: 1.35 !important;
     min-height: 44px;
-    max-height: 120px;
+    max-height: 108px;
     color: var(--text-primary) !important;
   }
 
@@ -4828,7 +4828,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-battery-saver="true"]):not([data-lite-mode="true"]) .wavelink-chat-center-col[data-chat-themed="true"][data-chat-animated="true"],
   html:not([data-battery-saver="true"]):not([data-lite-mode="true"]) .wavelink-mobile-conversation-screen[data-chat-themed="true"][data-chat-animated="true"] .wavelink-mobile-chat-theme-bg {
-    animation: wavelinkChatPatternDrift 28s ease-in-out infinite;
+    animation: none;
   }
 }
 
@@ -5363,6 +5363,12 @@ html.dark .wavelink-feed-vivid-bg {
   z-index: 3;
 }
 
+.wavelink-chat-shell,
+.wavelink-chat-shell * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 .wavelink-msg-bubble-ring {
   padding: 2.5px;
   border-radius: 9999px;
@@ -5372,12 +5378,12 @@ html.dark .wavelink-feed-vivid-bg {
     color-mix(in srgb, var(--accent-primary) 50%, #ec4899) 50%,
     var(--accent-secondary) 100%
   );
-  box-shadow: 0 10px 24px -8px color-mix(in srgb, var(--accent-primary) 42%, rgba(15, 23, 42, 0.32));
+  box-shadow: none;
 }
 
 .wavelink-msg-bubble-ring--self {
   padding: 3px;
-  box-shadow: 0 12px 28px -8px color-mix(in srgb, var(--accent-primary) 55%, rgba(15, 23, 42, 0.4));
+  box-shadow: none;
 }
 
 /* Speech-bubble 24h note floating above avatar bubbles */
@@ -5399,7 +5405,7 @@ html.dark .wavelink-feed-vivid-bg {
   background: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, var(--border-hairline));
-  box-shadow: 0 8px 18px -6px rgba(15, 23, 42, 0.25);
+  box-shadow: none;
   pointer-events: auto;
 }
 
@@ -5416,16 +5422,16 @@ html.dark .wavelink-feed-vivid-bg {
   transform: translateX(-50%) rotate(45deg);
 }
 
-/* Glass segmented pill with 3 tabs: Inbox 26 | Unread | Requests */
+/* Segmented pill with 3 tabs */
 .wavelink-msg-segmented-pill {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.3rem;
   padding: 0.28rem;
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--bg-subtle) 86%, rgba(15, 23, 42, 0.08));
-  border: 1px solid color-mix(in srgb, var(--border-hairline) 90%, rgba(255, 255, 255, 0.1));
-  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  box-shadow: none;
 }
 
 .wavelink-msg-segmented-tab {
@@ -5439,22 +5445,17 @@ html.dark .wavelink-feed-vivid-bg {
   justify-content: center;
   gap: 0.35rem;
   color: var(--text-secondary);
-  transition: background 180ms ease, color 180ms ease, box-shadow 180ms ease, transform 150ms ease;
   cursor: pointer;
   white-space: nowrap;
 }
 
 .wavelink-msg-segmented-tab[data-active="true"] {
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--accent-primary) 92%, #2563eb) 0%,
-    color-mix(in srgb, var(--accent-secondary) 90%, #0d9488) 100%
-  );
+  background: var(--accent-primary);
   color: #ffffff;
-  box-shadow: 0 6px 16px -4px color-mix(in srgb, var(--accent-primary) 45%, rgba(15, 23, 42, 0.28));
+  box-shadow: none;
 }
 
-/* Conversation row card with 56px avatar + gradient ring + swipe-left tray */
+/* Conversation row card with 56px avatar + ring + swipe-left tray */
 .wavelink-msg-row-wrap {
   position: relative;
   border-radius: 1.35rem;
@@ -5473,7 +5474,6 @@ html.dark .wavelink-feed-vivid-bg {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 160ms ease, visibility 160ms ease;
 }
 
 .wavelink-msg-row-wrap[data-swiped="true"] .wavelink-msg-row-actions-tray {
@@ -5490,19 +5490,15 @@ html.dark .wavelink-feed-vivid-bg {
   gap: 0.8rem;
   padding: 0.72rem 0.85rem;
   border-radius: 1.35rem;
-  background: color-mix(in srgb, var(--bg-surface) 92%, var(--bg-subtle));
-  border: 1px solid color-mix(in srgb, var(--border-hairline) 85%, rgba(255, 255, 255, 0.08));
-  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.14);
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 160ms ease,
-    border-color 160ms ease,
-    box-shadow 160ms ease;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: none;
 }
 
 .wavelink-msg-row-card[data-active="true"] {
   background: color-mix(in srgb, var(--accent-primary) 13%, var(--bg-surface));
   border-color: color-mix(in srgb, var(--accent-primary) 45%, var(--border-hairline));
-  box-shadow: 0 10px 24px -10px color-mix(in srgb, var(--accent-primary) 28%, transparent);
+  box-shadow: none;
 }
 
 .wavelink-msg-row-card[data-focused="true"] {
@@ -5521,9 +5517,9 @@ html.dark .wavelink-feed-vivid-bg {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
+  background: var(--accent-primary);
   color: #ffffff;
-  box-shadow: 0 4px 10px -2px color-mix(in srgb, var(--accent-primary) 50%, transparent);
+  box-shadow: none;
 }
 
 .wavelink-msg-unread-badge--muted {
@@ -5532,8 +5528,35 @@ html.dark .wavelink-feed-vivid-bg {
   box-shadow: none;
 }
 
-/* Tablet (768px - 1023px) uses the same collapsible mobile inbox layout */
+/* Tablet (768px - 1023px) uses the same collapsible mobile inbox layout & locks open chat to --vv-height above keyboard */
 @media (min-width: 768px) and (max-width: 1023px) {
+  html[data-mobile-chat-convo="open"] .wavelink-app-shell {
+    position: fixed;
+    top: var(--vv-offset-top, 0px);
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: var(--vv-height, 100dvh);
+    max-height: var(--vv-height, 100dvh);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  html[data-mobile-chat-convo="open"] .wavelink-body-workspace,
+  html[data-mobile-chat-convo="open"] .wavelink-main-content,
+  html[data-mobile-chat-convo="open"] .wavelink-main-content--chat,
+  html[data-mobile-chat-convo="open"] .wavelink-chat-wrapper,
+  html[data-mobile-chat-convo="open"] .wavelink-chat-shell,
+  html[data-mobile-chat-convo="open"] .wavelink-chat-center-col {
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    height: auto !important;
+    overflow: hidden !important;
+  }
+
   .wavelink-chat-left-col {
     position: relative;
     overflow: hidden;
@@ -5548,8 +5571,6 @@ html.dark .wavelink-feed-vivid-bg {
     right: 0;
     z-index: 25;
     transform: translate3d(0, 0, 0);
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
-    will-change: transform;
   }
 
   .wavelink-chat-home-header[data-header-hidden="true"] {

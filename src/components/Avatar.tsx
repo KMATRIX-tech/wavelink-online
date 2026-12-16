@@ -14,11 +14,40 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { usePresence } from '../context/PresenceContext';
 import { useTheme } from '../context/ThemeContext';
-import { resolveUserAvatarUrl, isRealUserPhotoUrl, recordDiscoveredUserAvatar } from '../firebase';
+import { resolveUserAvatarUrl, isRealUserPhotoUrl, isPlaceholderAvatarUrl, recordDiscoveredUserAvatar } from '../firebase';
 import type { UserProfile } from '../types';
-import { User as UserIcon } from 'lucide-react';
 
 export type AvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | number;
+
+const INITIALS_AVATAR_COLORS = [
+  '#EA580C', // Warm Orange
+  '#0D9488', // Teal
+  '#2563EB', // Cobalt Blue
+  '#7C3AED', // Violet
+  '#DB2777', // Rose
+  '#D97706', // Amber
+  '#059669', // Emerald
+  '#4F46E5'  // Indigo
+];
+
+function getAvatarBgColor(seed: string): string {
+  const clean = seed || 'User';
+  let hash = 0;
+  for (let i = 0; i < clean.length; i += 1) {
+    hash = (hash * 31 + clean.charCodeAt(i)) | 0;
+  }
+  return INITIALS_AVATAR_COLORS[Math.abs(hash) % INITIALS_AVATAR_COLORS.length];
+}
+
+function getAvatarInitials(nameInput?: string): string {
+  const clean = (nameInput || '').trim();
+  if (!clean) return 'U';
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0].charAt(0)}${words[1].charAt(0)}`.toUpperCase();
+  }
+  return words[0].charAt(0).toUpperCase() || 'U';
+}
 
 export interface AvatarProps {
   uid?: string;
@@ -175,7 +204,12 @@ export const Avatar: React.FC<AvatarProps> = ({
     ringPx = s.ringPx;
   }
 
-  const initial = (fallbackName || alt || '?').trim().charAt(0).toUpperCase();
+  const safeLabel = (fallbackName || alt || 'User').trim() || 'User';
+  const initials = getAvatarInitials(safeLabel === 'User avatar' ? 'User' : safeLabel);
+  const avatarBgColor = getAvatarBgColor(effectiveUid || safeLabel);
+  const hasDisplayablePhoto = Boolean(
+    effectiveSrc && !isPlaceholderAvatarUrl(effectiveSrc) && !imageError
+  );
 
   // Hide dot completely if disabled, hidden by privacy/block, or RTDB is unreachable
   const shouldRenderDot =
@@ -223,9 +257,14 @@ export const Avatar: React.FC<AvatarProps> = ({
     >
       {/* Avatar Image Frame */}
       <div
-        className={`w-full h-full rounded-full overflow-hidden flex items-center justify-center bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 ${ringClassName}`}
+        className={`w-full h-full rounded-full overflow-hidden flex items-center justify-center ${
+          hasDisplayablePhoto
+            ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+            : 'text-white'
+        } ${ringClassName}`}
+        style={!hasDisplayablePhoto ? { backgroundColor: avatarBgColor } : undefined}
       >
-        {effectiveSrc && !imageError ? (
+        {hasDisplayablePhoto ? (
           <img
             src={effectiveSrc}
             alt={alt}
@@ -236,12 +275,13 @@ export const Avatar: React.FC<AvatarProps> = ({
             className={`w-full h-full object-cover rounded-full ${imageClassName}`}
           />
         ) : (
-          <div className="w-full h-full flex items-center justify-center font-bold text-slate-500 dark:text-slate-400 bg-slate-200 dark:bg-slate-800">
-            {initial && initial !== '?' ? (
-              <span style={{ fontSize: `${Math.round(sizePx * 0.42)}px` }}>{initial}</span>
-            ) : (
-              <UserIcon size={Math.round(sizePx * 0.52)} />
-            )}
+          <div
+            className="w-full h-full flex items-center justify-center font-extrabold text-white tracking-tight"
+            style={{ backgroundColor: avatarBgColor }}
+          >
+            <span style={{ fontSize: `${Math.max(11, Math.round(sizePx * (initials.length > 1 ? 0.36 : 0.42)))}px` }}>
+              {initials}
+            </span>
           </div>
         )}
         {children}

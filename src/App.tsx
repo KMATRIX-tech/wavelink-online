@@ -2613,6 +2613,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                     setActiveTab('feed');
                   }}
                   onOpenChallengesTab={() => setActiveTab('trending')}
+                  onStartChat={handleStartChatWithUser}
                   onViewProfile={(uid) => {
                     openProfileSheet({ uid });
                   }}

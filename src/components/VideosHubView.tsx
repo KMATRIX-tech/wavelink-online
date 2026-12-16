@@ -35,7 +35,7 @@ import {
   deleteDoc,
   updateDoc
 } from 'firebase/firestore';
-import { CreatorChallenge, Post } from '../types';
+import { CreatorChallenge, Post, UserProfile } from '../types';
 import { CrystalBadge } from './CrystalBadge';
 import { CreatorTipModal } from './CreatorTipModal';
 import { VideoUploadProgressChip } from './VideoUploadProgressChip';
@@ -83,6 +83,14 @@ import {
 import { resolveMediaDisplayUrl, deriveVideoPosterUrl } from '../utils/mediaUrl';
 import { enqueueVideoUploadJob, useVideoUploadQueue } from '../services/videoUploadQueue';
 import {
+  fetchAllUsersUnfiltered,
+  fetchRecentChatPartnerIds,
+  getSafeUserDisplayName,
+  getSafeUsernameHandle,
+  splitAndRankUsersForSearch,
+  splitRecentAndSuggestedUsers
+} from '../utils/userSearch';
+import {
   Heart,
   MessageCircle,
   Bookmark,
@@ -117,7 +125,8 @@ import {
   Minimize2,
   ChevronUp,
   ChevronDown,
-  Loader2
+  Loader2,
+  MessageSquare
 } from 'lucide-react';
 
 interface VideosHubViewProps {
@@ -125,6 +134,7 @@ interface VideosHubViewProps {
   onExitExplore?: () => void;
   onJoinChallenge?: (challenge: CreatorChallenge) => void;
   onOpenChallengesTab?: () => void;
+  onStartChat?: (userId: string) => void;
   onViewProfile?: (userId: string) => void;
   onOpenProfileFromReels?: (userId: string, postId: string, index: number) => void;
   restoreReelTarget?: { postId: string; index: number } | null;
@@ -1337,6 +1347,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   onExitExplore,
   onJoinChallenge,
   onOpenChallengesTab,
+  onStartChat,
   onViewProfile,
   onOpenProfileFromReels,
   restoreReelTarget,
@@ -1418,6 +1429,11 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   // Explore Category, Search, AI Filter & Hover Preview state
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedExploreSearch, setDebouncedExploreSearch] = useState<string>('');
+  const [exploreUsers, setExploreUsers] = useState<UserProfile[]>([]);
+  const [recentChatIds, setRecentChatIds] = useState<string[]>([]);
+  const [isLoadingExploreUsers, setIsLoadingExploreUsers] = useState<boolean>(false);
+  const hasLoadedExploreUsersRef = useRef<boolean>(false);
   const [activeHoverPostId, setActiveHoverPostId] = useState<string | null>(null);
   const [hideAiGenerated, setHideAiGenerated] = useState<boolean>(() => {
     if (userProfile?.hideAiGenerated !== undefined) return Boolean(userProfile.hideAiGenerated);
@@ -1680,6 +1696,61 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
     return () => window.clearTimeout(timer);
   }, [searchQuery, mergePostsIntoSessionCache]);
+
+  // 250ms debounced Explore user search + unfiltered users & recent chats loader
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedExploreSearch(searchQuery);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!isSearchOpenInReels && viewMode !== 'explore' && !searchQuery.trim()) {
+      return;
+    }
+    if (hasLoadedExploreUsersRef.current && exploreUsers.length > 0) {
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingExploreUsers(true);
+    Promise.allSettled([
+      fetchAllUsersUnfiltered(false),
+      fetchRecentChatPartnerIds(currentUser?.uid)
+    ])
+      .then(([usersRes, recentRes]) => {
+        if (cancelled) return;
+        hasLoadedExploreUsersRef.current = true;
+        if (usersRes.status === 'fulfilled') {
+          setExploreUsers(usersRes.value);
+        }
+        if (recentRes.status === 'fulfilled') {
+          setRecentChatIds(recentRes.value);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingExploreUsers(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSearchOpenInReels, viewMode, searchQuery, currentUser?.uid, exploreUsers.length]);
+
+  const rankedExploreUsers = useMemo(
+    () => splitAndRankUsersForSearch(exploreUsers, debouncedExploreSearch, currentUser?.uid),
+    [exploreUsers, debouncedExploreSearch, currentUser?.uid]
+  );
+
+  const emptyExplorePeople = useMemo(
+    () =>
+      splitRecentAndSuggestedUsers(
+        exploreUsers,
+        currentUser?.uid,
+        recentChatIds,
+        followedIds
+      ),
+    [exploreUsers, currentUser?.uid, recentChatIds, followedIds]
+  );
 
   const realtimeTopPostIdsRef = useRef<Set<string>>(new Set());
 
@@ -3312,6 +3383,70 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
           </div>
         )}
 
+        {/* Explore Grid People Search Results (250ms debounced, matching first then everyone else) */}
+        {debouncedExploreSearch.trim().length > 0 && exploreUsers.length > 0 && (
+          <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-3 space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-secondary)]">
+                Matching People ({rankedExploreUsers.matches.length})
+              </span>
+              {rankedExploreUsers.others.length > 0 && (
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  + {rankedExploreUsers.others.length} others
+                </span>
+              )}
+            </div>
+            <div className="max-h-64 overflow-y-auto space-y-1.5">
+              {rankedExploreUsers.ordered.map((person) => {
+                const safeName = getSafeUserDisplayName(person);
+                const safeHandle = getSafeUsernameHandle(person);
+                return (
+                  <div
+                    key={`explore_grid_user_${person.id}`}
+                    onClick={() => onViewProfile?.(person.id)}
+                    className="p-2 rounded-xl hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2.5 cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Avatar
+                        uid={person.id}
+                        src={person.photoURL}
+                        alt={safeName}
+                        fallbackName={safeName}
+                        size={38}
+                        showStatus={true}
+                        targetProfile={person}
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-[var(--text-primary)] truncate">
+                          {safeName}
+                        </p>
+                        <p className="text-[11px] font-mono text-[var(--text-secondary)] truncate">
+                          {safeHandle}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (onStartChat) {
+                          onStartChat(person.id);
+                        } else {
+                          onViewProfile?.(person.id);
+                        }
+                      }}
+                      className="min-h-[34px] px-3 py-1 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <MessageSquare size={12} />
+                      <span>Message</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Big Top Featured Card (Visual Media Only — Zero Text Overlay, Tap Video Opens Reels) */}
         {featuredExplorePost && (
           <div className="w-full">
@@ -3577,6 +3712,233 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                     <LayoutGrid size={12} />
                     <span>Grid</span>
                   </button>
+                </div>
+
+                {/* People Search & Recent / Suggested People inside Explore Reels */}
+                <div className="max-h-60 overflow-y-auto pt-1.5 border-t border-white/15 space-y-2">
+                  {isLoadingExploreUsers && exploreUsers.length === 0 ? (
+                    <p className="px-2 py-2 text-xs text-white/70">Loading people...</p>
+                  ) : rankedExploreUsers.hasQuery ? (
+                    <>
+                      <p className="px-1 text-[10px] font-extrabold uppercase tracking-wider text-white/70">
+                        Matching People ({rankedExploreUsers.matches.length})
+                      </p>
+                      {rankedExploreUsers.matches.length === 0 && (
+                        <p className="px-2 py-1 text-[11px] text-white/70">
+                          No direct match for &ldquo;{debouncedExploreSearch.trim()}&rdquo; — showing everyone below.
+                        </p>
+                      )}
+                      {rankedExploreUsers.matches.map((person) => {
+                        const safeName = getSafeUserDisplayName(person);
+                        const safeHandle = getSafeUsernameHandle(person);
+                        return (
+                          <div
+                            key={`reels_match_${person.id}`}
+                            onClick={() => {
+                              setIsSearchOpenInReels(false);
+                              onViewProfile?.(person.id);
+                            }}
+                            className="p-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-2.5 cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <Avatar
+                                uid={person.id}
+                                src={person.photoURL}
+                                alt={safeName}
+                                fallbackName={safeName}
+                                size={36}
+                                showStatus={false}
+                                targetProfile={person}
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-extrabold text-white truncate">{safeName}</p>
+                                <p className="text-[11px] font-mono text-white/70 truncate">{safeHandle}</p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setIsSearchOpenInReels(false);
+                                if (onStartChat) {
+                                  onStartChat(person.id);
+                                } else {
+                                  onViewProfile?.(person.id);
+                                }
+                              }}
+                              className="min-h-[34px] px-3 py-1 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              <MessageSquare size={12} />
+                              <span>Message</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {rankedExploreUsers.others.length > 0 && (
+                        <>
+                          <p className="px-1 pt-1.5 text-[10px] font-extrabold uppercase tracking-wider text-white/60 border-t border-white/10">
+                            Everyone Else ({rankedExploreUsers.others.length})
+                          </p>
+                          {rankedExploreUsers.others.map((person) => {
+                            const safeName = getSafeUserDisplayName(person);
+                            const safeHandle = getSafeUsernameHandle(person);
+                            return (
+                              <div
+                                key={`reels_other_${person.id}`}
+                                onClick={() => {
+                                  setIsSearchOpenInReels(false);
+                                  onViewProfile?.(person.id);
+                                }}
+                                className="p-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-2.5 cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <Avatar
+                                    uid={person.id}
+                                    src={person.photoURL}
+                                    alt={safeName}
+                                    fallbackName={safeName}
+                                    size={36}
+                                    showStatus={false}
+                                    targetProfile={person}
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-extrabold text-white truncate">{safeName}</p>
+                                    <p className="text-[11px] font-mono text-white/70 truncate">{safeHandle}</p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setIsSearchOpenInReels(false);
+                                    if (onStartChat) {
+                                      onStartChat(person.id);
+                                    } else {
+                                      onViewProfile?.(person.id);
+                                    }
+                                  }}
+                                  className="min-h-[34px] px-3 py-1 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
+                                >
+                                  <MessageSquare size={12} />
+                                  <span>Message</span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {emptyExplorePeople.recentUsers.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="px-1 text-[10px] font-extrabold uppercase tracking-wider text-white/70">
+                            Recent Chats ({emptyExplorePeople.recentUsers.length})
+                          </p>
+                          {emptyExplorePeople.recentUsers.map((person) => {
+                            const safeName = getSafeUserDisplayName(person);
+                            const safeHandle = getSafeUsernameHandle(person);
+                            return (
+                              <div
+                                key={`reels_recent_${person.id}`}
+                                onClick={() => {
+                                  setIsSearchOpenInReels(false);
+                                  onViewProfile?.(person.id);
+                                }}
+                                className="p-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-2.5 cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <Avatar
+                                    uid={person.id}
+                                    src={person.photoURL}
+                                    alt={safeName}
+                                    fallbackName={safeName}
+                                    size={36}
+                                    showStatus={false}
+                                    targetProfile={person}
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-extrabold text-white truncate">{safeName}</p>
+                                    <p className="text-[11px] font-mono text-white/70 truncate">{safeHandle}</p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setIsSearchOpenInReels(false);
+                                    if (onStartChat) {
+                                      onStartChat(person.id);
+                                    } else {
+                                      onViewProfile?.(person.id);
+                                    }
+                                  }}
+                                  className="min-h-[34px] px-3 py-1 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
+                                >
+                                  <MessageSquare size={12} />
+                                  <span>Message</span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {emptyExplorePeople.suggestedUsers.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="px-1 text-[10px] font-extrabold uppercase tracking-wider text-white/70">
+                            Suggested People ({emptyExplorePeople.suggestedUsers.length})
+                          </p>
+                          {emptyExplorePeople.suggestedUsers.map((person) => {
+                            const safeName = getSafeUserDisplayName(person);
+                            const safeHandle = getSafeUsernameHandle(person);
+                            return (
+                              <div
+                                key={`reels_suggested_${person.id}`}
+                                onClick={() => {
+                                  setIsSearchOpenInReels(false);
+                                  onViewProfile?.(person.id);
+                                }}
+                                className="p-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-2.5 cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <Avatar
+                                    uid={person.id}
+                                    src={person.photoURL}
+                                    alt={safeName}
+                                    fallbackName={safeName}
+                                    size={36}
+                                    showStatus={false}
+                                    targetProfile={person}
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-extrabold text-white truncate">{safeName}</p>
+                                    <p className="text-[11px] font-mono text-white/70 truncate">{safeHandle}</p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setIsSearchOpenInReels(false);
+                                    if (onStartChat) {
+                                      onStartChat(person.id);
+                                    } else {
+                                      onViewProfile?.(person.id);
+                                    }
+                                  }}
+                                  className="min-h-[34px] px-3 py-1 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
+                                >
+                                  <MessageSquare size={12} />
+                                  <span>Message</span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             )}
