@@ -152,11 +152,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   const pointsCount = (userProfile?.wavePoints ?? 15).toLocaleString();
   const isChallengesActive = activeTab === 'trending';
+  const isHomeDark = activeTab === 'feed';
   const isSw = language === 'sw';
 
   return (
     <>
-      <header className="sticky top-0 z-30 w-full bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] safe-area-top">
+      <header
+        className={`sticky top-0 z-30 w-full border-b safe-area-top ${
+          isHomeDark
+            ? 'wavelink-header-home-dark bg-[#090B10] border-white/10 text-white'
+            : 'bg-[var(--bg-surface)] border-[var(--border-hairline)]'
+        }`}
+      >
         <div className="w-full max-w-7xl mx-auto px-3 md:px-6 lg:px-8">
           {/* ONE clean row: 56px (h-14) on mobile, 64px (h-16) on desktop */}
           <div className="flex items-center justify-between h-14 md:h-16 gap-2 md:gap-4 min-w-0">
@@ -170,16 +177,24 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               className="flex items-center gap-2 cursor-pointer select-none shrink-0 min-h-[44px] pr-1 rounded-xl focus-visible:outline-2"
               aria-label="WaveLink Home"
             >
-              <span className="w-8 h-8 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shadow-xs shrink-0">
+              <span
+                className={`w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0 ${
+                  isHomeDark ? 'bg-[#F97316]' : 'bg-[#2563EB] shadow-xs'
+                }`}
+              >
                 <Waves size={18} />
               </span>
               <span className="font-extrabold text-base md:text-lg tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0">
-                Wave<span className="text-[#2563EB]">Link</span>
+                Wave<span className={isHomeDark ? 'text-[#FB923C]' : 'text-[#2563EB]'}>Link</span>
               </span>
             </button>
 
-            {/* Center (Desktop >= 768px): Roomy Search Box */}
-            <div className="hidden md:block flex-1 max-w-md lg:max-w-lg min-w-0">
+            {/* Right-aligned Search Box on Desktop Home, centered elsewhere */}
+            <div
+              className={`hidden md:block min-w-0 ${
+                isHomeDark ? 'ml-auto w-full max-w-xs lg:max-w-sm' : 'flex-1 max-w-md lg:max-w-lg'
+              }`}
+            >
               <GlobalSearchBar
                 onNavigateTab={(tab) => onNavigateTab?.(tab)}
                 onStartChat={(uid) => onStartChat?.(uid)}
@@ -189,7 +204,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
             {/* Right Cluster:
                 Mobile (<768px): EXACTLY 4 × 44px icons (Search, Challenges, Notifications, Avatar) — zero shrink/wrap/overlap at 360px & 390px.
-                Desktop (>=768px): Challenges, Notifications, Avatar Menu (with roomy search in center). */}
+                Desktop (>=768px): Challenges, Notifications, Avatar Menu. */}
             <div className="flex items-center gap-1 md:gap-2 shrink-0">
               {/* 1. Mobile Search Icon (44×44px) -> opens full search screen */}
               <button
@@ -199,7 +214,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   setIsAvatarMenuOpen(false);
                   setIsMobileSearchOpen(true);
                 }}
-                className="md:hidden w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl bg-[var(--bg-subtle)] hover:opacity-90 text-[var(--text-primary)] border border-[var(--border-hairline)] flex items-center justify-center wl-pressable cursor-pointer shrink-0"
+                className={`md:hidden w-11 h-11 min-w-[44px] min-h-[44px] bg-[var(--bg-subtle)] hover:opacity-90 text-[var(--text-primary)] border border-[var(--border-hairline)] flex items-center justify-center wl-pressable cursor-pointer shrink-0 ${
+                  isHomeDark ? 'rounded-full' : 'rounded-xl'
+                }`}
                 title={t('search.placeholder') || 'Search'}
                 aria-label="Open search"
               >
@@ -213,9 +230,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   triggerHaptic('tab');
                   onNavigateTab?.('trending');
                 }}
-                className={`relative w-11 h-11 lg:w-auto min-w-[44px] min-h-[44px] lg:px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 wl-pressable cursor-pointer shrink-0 ${
+                className={`relative w-11 h-11 lg:w-auto min-w-[44px] min-h-[44px] lg:px-3 border text-xs font-extrabold flex items-center justify-center gap-1.5 wl-pressable cursor-pointer shrink-0 ${
+                  isHomeDark ? 'rounded-full' : 'rounded-xl'
+                } ${
                   isChallengesActive
-                    ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : isHomeDark
+                    ? 'bg-[var(--bg-subtle)] text-amber-400 border-[var(--border-hairline)] hover:opacity-90'
                     : 'bg-[var(--bg-subtle)] text-amber-600 dark:text-amber-400 border-[var(--border-hairline)] hover:opacity-90'
                 }`}
                 title={isSw ? 'Mashindano (Challenges)' : 'Challenges'}

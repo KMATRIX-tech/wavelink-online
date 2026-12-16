@@ -297,10 +297,8 @@ html[data-theme-mode="dark"] {
 }
 
 .wavelink-reel-stage-frame {
-  aspect-ratio: 9 / 16;
-  width: min(100%, calc((100dvh - 5.75rem - env(safe-area-inset-bottom, 0px)) * 9 / 16));
-  max-width: 100%;
-  max-height: calc(100dvh - 5.75rem - env(safe-area-inset-bottom, 0px));
+  width: 100%;
+  height: 100%;
 }
 
 /* Desktop centered 9:16 Reels stage frame (max-height: calc(100dvh - 48px)) */
@@ -3912,6 +3910,14 @@ html.wl-lite .wavelink-profile-slide-screen {
   border: 1px solid rgba(255, 255, 255, 0.22);
 }
 
+.wavelink-mobile-bottom-nav .wavelink-glass-pill-nav--explore {
+  background: rgba(0, 0, 0, 0.42) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
 /* Soft glowing pastel gradient circle for the centre Create '+' button in mobile pill nav */
 .wavelink-nav-pastel-create {
   background: linear-gradient(135deg, #A5F3FC 0%, #C4B5FD 36%, #FBCFE8 70%, #FDE68A 100%);
@@ -5006,7 +5012,7 @@ html.dark .wavelink-feed-vivid-bg {
     width: 100%;
     max-width: 100vw;
     overflow-x: hidden;
-    padding-bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(6.75rem + env(safe-area-inset-bottom, 0px));
   }
 
   .wavelink-feed-column {
@@ -5962,4 +5968,72 @@ html.dark .wavelink-feed-vivid-bg {
     padding: 1rem 1.2rem;
   }
 }
+
+/* ============================================================================
+   HOME FEED DARK RESTYLE (Strictly scoped to Home feed + top header on feed)
+   Solid colors, simple dark fades only, no backdrop blur, no heavy shadows.
+   ============================================================================ */
+.wavelink-home-dark {
+  --bg-canvas: #090b10;
+  --bg-surface: #13161f;
+  --bg-subtle: #1b1f2b;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --border-hairline: rgba(255, 255, 255, 0.1);
+  --accent-primary: #f97316;
+  --accent-secondary: #ec4899;
+  --accent-highlight: #fb7185;
+  background-color: #090b10;
+  color: #f8fafc;
+  min-height: 100%;
+}
+
+.wavelink-home-dark .wavelink-feed-vivid-bg,
+html.dark .wavelink-home-dark .wavelink-feed-vivid-bg {
+  background-image: none !important;
+  background-color: #090b10 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.wavelink-home-dark .wavelink-fresh-stories-section {
+  background: #13161f !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: none !important;
+}
+
+.wavelink-home-dark *,
+.wavelink-header-home-dark,
+.wavelink-header-home-dark * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.wavelink-header-home-dark {
+  --bg-canvas: #090b10;
+  --bg-surface: #090b10;
+  --bg-subtle: #161a24;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --accent-primary: #f97316;
+  --accent-secondary: #ec4899;
+  background-color: #090b10 !important;
+  border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+  box-shadow: none !important;
+}
+
+@media (max-width: 767px) {
+  .wavelink-home-dark {
+    padding-top: 0.65rem;
+    padding-bottom: calc(6.75rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (min-width: 1024px) {
+  .wavelink-home-dark {
+    padding-bottom: 3.5rem;
+  }
+}
+
 

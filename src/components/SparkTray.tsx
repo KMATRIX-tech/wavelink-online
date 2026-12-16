@@ -40,6 +40,7 @@ interface SparkTrayProps {
   externalPostsToShare?: Post[] | null;
   onClearExternalPosts?: () => void;
   onStartChat?: (userId: string) => void;
+  variant?: 'default' | 'home-dark';
 }
 
 interface YourStoryButtonProps {
@@ -47,20 +48,22 @@ interface YourStoryButtonProps {
   userProfile: ReturnType<typeof useAuth>['userProfile'];
   language: string;
   onOpenPoster: () => void;
+  variant?: 'default' | 'home-dark';
 }
 
 const YourStoryButton: React.FC<YourStoryButtonProps> = React.memo(
-  ({ currentUser, userProfile, language, onOpenPoster }) => {
+  ({ currentUser, userProfile, language, onOpenPoster, variant = 'default' }) => {
     const { isUploadingAny, overallProgress } = useSparkUploadQueue();
+    const isHomeDark = variant === 'home-dark';
     return (
       <button
         type="button"
         onClick={onOpenPoster}
-        className="flex flex-col items-center gap-1.5 shrink-0 group focus:outline-none min-w-[64px] min-h-[44px] cursor-pointer transition-transform active:scale-95"
+        className="flex flex-col items-center gap-1.5 shrink-0 group focus:outline-none min-w-[64px] min-h-[44px] cursor-pointer active:scale-95"
         aria-label={language === 'sw' ? 'Ongeza hadithi' : 'Add your story'}
       >
         <div
-          className={`relative w-15 h-15 rounded-full p-[2.5px] bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316] transition-transform duration-200 group-hover:scale-105 shadow-xs ${
+          className={`relative w-15 h-15 rounded-full p-[2.5px] bg-gradient-to-tr from-[#F97316] via-[#FB7185] to-[#EC4899] ${
             isUploadingAny ? 'ring-2 ring-[var(--accent-primary)] ring-offset-1' : ''
           }`}
         >
@@ -76,9 +79,13 @@ const YourStoryButton: React.FC<YourStoryButtonProps> = React.memo(
                   showStatus={true}
                   onlyWhenVisible={false}
                   targetProfile={userProfile}
-                  imageClassName="opacity-85"
+                  imageClassName="opacity-90"
                 />
-                <span className="absolute bottom-0 right-0 w-5 h-5 rounded-full bg-[var(--accent-primary)] text-white ring-2 ring-[var(--bg-surface)] flex items-center justify-center shadow-xs z-20">
+                <span
+                  className={`absolute bottom-0 right-0 w-5 h-5 rounded-full text-white ring-2 ring-[var(--bg-surface)] flex items-center justify-center z-20 ${
+                    isHomeDark ? 'bg-[#F97316]' : 'bg-[var(--accent-primary)]'
+                  }`}
+                >
                   {isUploadingAny ? (
                     <Loader2 size={11} className="animate-spin" />
                   ) : (
@@ -95,7 +102,7 @@ const YourStoryButton: React.FC<YourStoryButtonProps> = React.memo(
               <Plus
                 size={22}
                 strokeWidth={2.5}
-                className="text-[var(--text-primary)] group-hover:scale-110 transition-transform"
+                className="text-[var(--text-primary)]"
               />
             )}
           </div>
@@ -115,8 +122,10 @@ const YourStoryButton: React.FC<YourStoryButtonProps> = React.memo(
 export const SparkTray: React.FC<SparkTrayProps> = ({
   externalPostsToShare,
   onClearExternalPosts,
-  onStartChat
+  onStartChat,
+  variant = 'default'
 }) => {
+  const isHomeDark = variant === 'home-dark';
   const { currentUser, userProfile } = useAuth();
   const { language } = useLanguage();
   const [activeSparks, setActiveSparks] = useState<Spark[]>([]);
@@ -292,7 +301,9 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
     <>
       <section
         aria-label={language === 'sw' ? 'Hadithi mpya' : 'Fresh stories'}
-        className="wavelink-fresh-stories-section w-full max-w-full overflow-hidden rounded-[26px] p-3.5 sm:p-4 space-y-3"
+        className={`wavelink-fresh-stories-section w-full max-w-full overflow-hidden rounded-[26px] ${
+          isHomeDark ? 'p-3 sm:p-3.5 space-y-2.5 bg-[#13161F] border border-white/10' : 'p-3.5 sm:p-4 space-y-3'
+        }`}
       >
         {/* Section Title + Clear Top "Post Spark" Button + "See all" Link */}
         <div className="flex items-center justify-between gap-2 px-0.5">
@@ -303,7 +314,11 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
             <button
               type="button"
               onClick={() => setIsMultiPosterOpen(true)}
-              className="min-h-[36px] px-3 py-1 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0D9488] text-white text-xs font-extrabold flex items-center gap-1 shadow-2xs active:scale-95 transition cursor-pointer"
+              className={`min-h-[34px] px-3 py-1 rounded-full text-white text-xs font-extrabold flex items-center gap-1 active:scale-95 cursor-pointer ${
+                isHomeDark
+                  ? 'bg-gradient-to-r from-[#F97316] to-[#EC4899]'
+                  : 'bg-gradient-to-r from-[#2563EB] to-[#0D9488] shadow-2xs'
+              }`}
             >
               <Flame size={13} />
               <span>{language === 'sw' ? 'Tuma Spark' : 'Post Spark'}</span>
@@ -312,7 +327,7 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
               <button
                 type="button"
                 onClick={() => setIsSeeAllOpen(true)}
-                className="min-h-[36px] px-2.5 py-1 rounded-xl text-xs font-extrabold text-[var(--accent-primary)] hover:underline transition cursor-pointer"
+                className="min-h-[34px] px-2.5 py-1 rounded-full text-xs font-extrabold text-[var(--accent-primary)] hover:underline cursor-pointer"
               >
                 {language === 'sw' ? 'Ona zote' : 'See all'}
               </button>
@@ -323,17 +338,18 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
         {/* Inline Background Spark Upload Queue Progress */}
         <SparkUploadQueueBanner variant="inline" />
 
-        {/* Horizontal scroll of round story avatars: "+" own story first, bright gradient ring (unseen) or grey ring (seen), name under each, online green dot */}
+        {/* Horizontal scroll of round story avatars: "+" own story first, bright orange-to-pink ring (unseen) or muted ring (seen) */}
         <div className="flex items-center gap-3.5 overflow-x-auto pt-0.5 pb-1 scrollbar-none max-w-full">
-          {/* 1. "+" for my own story first (isolated progress subscription prevents re-rendering all stories) */}
+          {/* 1. "+" for my own story first */}
           <YourStoryButton
             currentUser={currentUser}
             userProfile={userProfile}
             language={language}
             onOpenPoster={() => setIsMultiPosterOpen(true)}
+            variant={variant}
           />
 
-          {/* 2. Active Stories with Bright Gradient Ring (Unseen) or Grey Ring (Seen) & Online Green Dot */}
+          {/* 2. Active Stories with Orange-to-Pink Gradient Ring (Unseen) or Muted Ring (Seen) */}
           {userSparkGroups.map((group) => {
             const isMine = group.authorId === currentUser?.uid;
             const postCount = group.sparks.length;
@@ -345,7 +361,7 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
                 key={group.authorId}
                 type="button"
                 onClick={() => handleOpenGroup(group)}
-                className="flex flex-col items-center gap-1.5 shrink-0 group focus:outline-none min-w-[64px] min-h-[44px] cursor-pointer transition-transform active:scale-95"
+                className="flex flex-col items-center gap-1.5 shrink-0 group focus:outline-none min-w-[64px] min-h-[44px] cursor-pointer active:scale-95"
                 title={
                   postCount > 1
                     ? `${group.authorName} (${postCount} stories · ${getHoursLeft(group.latestExpiresAt)} left)`
@@ -353,10 +369,12 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
                 }
               >
                 <div
-                  className={`relative w-15 h-15 rounded-full p-[2.5px] transition-transform duration-200 group-hover:scale-105 ${
+                  className={`relative w-15 h-15 rounded-full p-[2.5px] ${
                     seen
-                      ? 'bg-slate-300 dark:bg-slate-600'
-                      : 'bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316] shadow-xs'
+                      ? isHomeDark
+                        ? 'bg-white/20'
+                        : 'bg-slate-300 dark:bg-slate-600'
+                      : 'bg-gradient-to-tr from-[#F97316] via-[#FB7185] to-[#EC4899]'
                   }`}
                 >
                   <div className="w-full h-full rounded-full bg-[var(--bg-surface)] p-[1.5px] relative flex items-center justify-center">
@@ -387,7 +405,7 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
 
                   {/* Multi-moment count badge if > 1 */}
                   {postCount > 1 && (
-                    <div className="absolute -top-0.5 -right-0.5 px-1.5 min-w-[18px] h-[18px] rounded-full bg-[var(--accent-primary)] border border-white text-white text-[9px] font-extrabold flex items-center justify-center shadow-2xs z-20 tabular-nums">
+                    <div className="absolute -top-0.5 -right-0.5 px-1.5 min-w-[18px] h-[18px] rounded-full bg-[var(--accent-primary)] border border-[var(--bg-surface)] text-white text-[9px] font-extrabold flex items-center justify-center z-20 tabular-nums">
                       {postCount}
                     </div>
                   )}

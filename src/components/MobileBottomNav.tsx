@@ -283,7 +283,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       }}
     >
       <div
-        className={`wavelink-glass-pill-nav mx-auto max-w-[24.5rem] rounded-full px-2 py-1.5 flex items-center justify-between gap-1 ${
+        className={`wavelink-glass-pill-nav ${
+          activeTab === 'videos' ? 'wavelink-glass-pill-nav--explore' : ''
+        } mx-auto max-w-[24.5rem] rounded-full px-2 py-1.5 flex items-center justify-between gap-1 ${
           shouldHideNav ? 'pointer-events-none' : 'pointer-events-auto'
         }`}
       >

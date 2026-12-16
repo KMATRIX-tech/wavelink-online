@@ -25,13 +25,15 @@ interface RichEventCardProps {
   onRsvp?: (id: string) => void;
   onDelete?: (id: string) => void;
   isFeedBanner?: boolean;
+  darkSurface?: boolean;
 }
 
 export const RichEventCard: React.FC<RichEventCardProps> = ({
   announcement,
   onRsvp,
   onDelete,
-  isFeedBanner = false
+  isFeedBanner = false,
+  darkSurface = false
 }) => {
   const { currentUser, isAdmin } = useAuth();
   const { language, t } = useLanguage();
@@ -86,16 +88,34 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
   // Compact pinned notice card for the home feed with a single small badge
   if (isFeedBanner) {
     return (
-      <article className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-4 shadow-2xs transition">
+      <article
+        className={`border p-3.5 ${
+          darkSurface
+            ? 'rounded-3xl bg-[#13161F] border-white/10'
+            : 'rounded-2xl bg-[var(--bg-surface)] border-[var(--border-hairline)] shadow-2xs transition'
+        }`}
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 mb-1 flex-wrap">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/12 text-[#2563EB] dark:text-blue-400 border border-blue-500/25">
-                <Pin size={10} className="text-[#2563EB] dark:text-blue-400" />
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                  darkSurface
+                    ? 'bg-[#F97316]/15 text-[#FB923C] border-[#F97316]/30'
+                    : 'bg-blue-500/12 text-[#2563EB] dark:text-blue-400 border-blue-500/25'
+                }`}
+              >
+                <Pin size={10} className={darkSurface ? 'text-[#FB923C]' : 'text-[#2563EB] dark:text-blue-400'} />
                 <span>{language === 'sw' ? 'Tangazo la Jamii' : 'Pinned Notice'}</span>
               </span>
               {countryMeta && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-500/12 text-[#0D9488] dark:text-teal-400 border border-teal-500/25">
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                    darkSurface
+                      ? 'bg-teal-500/15 text-teal-300 border-teal-500/30'
+                      : 'bg-teal-500/12 text-[#0D9488] dark:text-teal-400 border-teal-500/25'
+                  }`}
+                >
                   <span>{countryMeta.flag}</span>
                   <span>{language === 'sw' ? countryMeta.nameSw : countryMeta.nameEn}</span>
                 </span>
@@ -118,9 +138,11 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
             <button
               type="button"
               onClick={() => onRsvp(announcement.id)}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0 transition active:scale-95 ${
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0 active:scale-95 cursor-pointer ${
                 isRsvped
                   ? 'bg-[#0D9488] text-white'
+                  : darkSurface
+                  ? 'bg-[#1B1F2B] hover:bg-[#232838] text-[#FB923C] border border-white/10'
                   : 'bg-[var(--bg-subtle)] hover:opacity-90 text-[#2563EB] dark:text-blue-400 border border-[var(--border-hairline)]'
               }`}
             >

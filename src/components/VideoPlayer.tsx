@@ -45,6 +45,7 @@ export interface VideoPlayerProps {
   showGlassOverlays?: boolean;
   showStatus?: boolean;
   fullQualityPoster?: boolean;
+  fillCard?: boolean;
 }
 
 const SOUND_PREF_STORAGE_KEY = 'wavelink_feed_video_sound_pref';
@@ -282,7 +283,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onOpenAiInfo,
   showGlassOverlays = false,
   showStatus = true,
-  fullQualityPoster = false
+  fullQualityPoster = false,
+  fillCard = false
 }) => {
   const instanceIdRef = useRef<string>(
     `vp_${postId}_${Math.random().toString(36).substring(2, 8)}`
@@ -918,8 +920,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       onClick={handleVideoSurfaceTap}
       style={
         {
-          aspectRatio: isFullscreen ? undefined : String(clampedRatio),
-          maxHeight: isFullscreen ? '100dvh' : '72dvh',
+          aspectRatio: isFullscreen ? undefined : fillCard ? '4 / 5' : String(clampedRatio),
+          maxHeight: isFullscreen ? '100dvh' : fillCard ? 'none' : '72dvh',
           contain: 'layout paint',
           isolation: 'isolate',
           transform: 'translateZ(0)',
@@ -930,6 +932,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       className={`relative w-full min-w-0 max-w-full ${
         isFullscreen
           ? 'fixed inset-0 z-50 h-[100dvh] rounded-none'
+          : fillCard
+          ? 'h-full rounded-[28px]'
           : 'rounded-2xl'
       } overflow-hidden bg-[#0B101B] flex items-center justify-center select-none cursor-pointer ${className}`}
     >
@@ -1016,7 +1020,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
             }
           }}
-          className="relative z-[2] w-full h-full object-contain block pointer-events-none"
+          className={`relative z-[2] w-full h-full ${
+            fillCard && !isFullscreen ? 'object-cover' : 'object-contain'
+          } block pointer-events-none`}
         />
       )}
 
@@ -1068,7 +1074,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             setHasError(true);
             setIsBuffering(false);
           }}
-          className="relative z-[2] w-full h-full object-contain block"
+          className={`relative z-[2] w-full h-full ${
+            fillCard && !isFullscreen ? 'object-cover' : 'object-contain'
+          } block`}
         />
       ) : (
         !posterUrl && (
@@ -1112,102 +1120,169 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Bottom-Left "AI info" Pill */}
-      {onOpenAiInfo && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenAiInfo(e);
-          }}
-          aria-label="Open WELINK AI info summary"
-          className={`absolute left-3 z-20 min-h-[34px] px-3 py-1 rounded-full bg-black/70 border border-white/15 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${
-            controlsVisible || !isPlaying || hasEnded ? 'bottom-15' : 'bottom-3'
-          }`}
-        >
-          <Sparkles size={12} className="text-amber-300 shrink-0" />
-          <span>AI info</span>
-        </button>
-      )}
-
-      {/* Lightweight Video Control Bar */}
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className={`absolute left-2.5 right-2.5 bottom-2.5 z-20 rounded-full bg-black/75 border border-white/15 px-2 py-1 flex items-center gap-2 text-white transition-opacity duration-200 ${
-          controlsVisible || !isPlaying || hasEnded
-            ? 'opacity-100 pointer-events-auto'
-            : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={handleTogglePlayPauseButton}
-          aria-label={hasEnded ? 'Replay video' : isPlaying ? 'Pause video' : 'Play video'}
-          className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 cursor-pointer"
-        >
-          {hasEnded ? (
-            <RotateCcw size={15} />
-          ) : isPlaying ? (
-            <Pause size={15} className="fill-white" />
-          ) : (
-            <Play size={15} className="ml-0.5 fill-white" />
-          )}
-        </button>
-
-        {/* Seek Bar */}
-        <div
-          onClick={handleSeekBarClick}
-          role="slider"
-          aria-label="Video progress"
-          aria-valuemin={0}
-          aria-valuemax={Math.round(effectiveDuration || 100)}
-          aria-valuenow={Math.round(currentTime)}
-          className="flex-1 h-8 flex items-center cursor-pointer"
-        >
-          <div className="w-full h-1.5 rounded-full bg-white/30 overflow-hidden relative">
-            <div
-              className="h-full rounded-full bg-[#3B82F6]"
-              style={{ width: `${hasEnded ? 100 : progressPercent}%` }}
-            />
-          </div>
-        </div>
-
-        {hasEnded ? (
-          <button
-            type="button"
-            onClick={handleReplayClick}
-            className="px-2.5 py-1 rounded-full bg-white/20 text-[11px] font-bold text-white shrink-0 cursor-pointer"
+      {/* Compact Top-Right Controls when fillCard is active and not fullscreen (avoids overlapping bottom author/actions) */}
+      {fillCard && !isFullscreen ? (
+        <>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-3.5 right-3.5 z-20 flex items-center gap-1.5"
           >
-            {language === 'sw' ? 'Rudia' : 'Replay'}
-          </button>
-        ) : (
-          effectiveDuration > 0 && (
-            <span className="text-[11px] font-mono font-semibold text-white/90 tabular-nums shrink-0">
-              {formatCompactTime(currentTime)}
-            </span>
-          )
-        )}
+            {onOpenAiInfo && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenAiInfo(e);
+                }}
+                aria-label="Open WELINK AI info summary"
+                className="min-h-[38px] px-2.5 py-1 rounded-full bg-black/65 border border-white/15 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Sparkles size={12} className="text-amber-300 shrink-0" />
+                <span>AI info</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              aria-label={isMuted ? 'Unmute video' : 'Mute video'}
+              title={isMuted ? 'Unmute' : 'Mute'}
+              className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-full bg-black/65 border border-white/15 flex items-center justify-center text-white cursor-pointer"
+            >
+              {isMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              aria-label="Full screen"
+              title="Full screen"
+              className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-full bg-black/65 border border-white/15 flex items-center justify-center text-white cursor-pointer"
+            >
+              <Maximize2 size={15} />
+            </button>
+          </div>
 
-        <button
-          type="button"
-          onClick={handleToggleSound}
-          aria-label={isMuted ? 'Unmute video' : 'Mute video'}
-          title={isMuted ? 'Unmute' : 'Mute'}
-          className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 cursor-pointer"
-        >
-          {isMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-        </button>
+          {/* Center play badge when user paused manually */}
+          {!isPlaying && !hasEnded && userPausedRef.current && !(blockAutoplay || isDataSaverOn) && (
+            <div className="absolute inset-0 z-[9] flex items-center justify-center pointer-events-none">
+              <div className="w-12 h-12 rounded-full bg-black/65 border border-white/20 text-white flex items-center justify-center">
+                <Play size={22} className="ml-0.5 fill-white" />
+              </div>
+            </div>
+          )}
 
-        <button
-          type="button"
-          onClick={handleToggleFullscreen}
-          aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
-          title={isFullscreen ? 'Exit full screen' : 'Full screen'}
-          className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 cursor-pointer"
-        >
-          {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-        </button>
-      </div>
+          {/* Thin progress indicator along bottom edge */}
+          {effectiveDuration > 0 && (
+            <div
+              aria-hidden="true"
+              className="absolute bottom-0 inset-x-0 h-[3px] z-20 bg-white/15 pointer-events-none"
+            >
+              <div
+                className="h-full bg-[#F97316]"
+                style={{ width: `${hasEnded ? 100 : progressPercent}%` }}
+              />
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          {/* Bottom-Left "AI info" Pill */}
+          {onOpenAiInfo && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenAiInfo(e);
+              }}
+              aria-label="Open WELINK AI info summary"
+              className={`absolute left-3 z-20 min-h-[34px] px-3 py-1 rounded-full bg-black/70 border border-white/15 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${
+                controlsVisible || !isPlaying || hasEnded ? 'bottom-15' : 'bottom-3'
+              }`}
+            >
+              <Sparkles size={12} className="text-amber-300 shrink-0" />
+              <span>AI info</span>
+            </button>
+          )}
+
+          {/* Lightweight Video Control Bar */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute left-2.5 right-2.5 bottom-2.5 z-20 rounded-full bg-black/75 border border-white/15 px-2 py-1 flex items-center gap-2 text-white transition-opacity duration-200 ${
+              controlsVisible || !isPlaying || hasEnded
+                ? 'opacity-100 pointer-events-auto'
+                : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={handleTogglePlayPauseButton}
+              aria-label={hasEnded ? 'Replay video' : isPlaying ? 'Pause video' : 'Play video'}
+              className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 cursor-pointer"
+            >
+              {hasEnded ? (
+                <RotateCcw size={15} />
+              ) : isPlaying ? (
+                <Pause size={15} className="fill-white" />
+              ) : (
+                <Play size={15} className="ml-0.5 fill-white" />
+              )}
+            </button>
+
+            {/* Seek Bar */}
+            <div
+              onClick={handleSeekBarClick}
+              role="slider"
+              aria-label="Video progress"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(effectiveDuration || 100)}
+              aria-valuenow={Math.round(currentTime)}
+              className="flex-1 h-8 flex items-center cursor-pointer"
+            >
+              <div className="w-full h-1.5 rounded-full bg-white/30 overflow-hidden relative">
+                <div
+                  className="h-full rounded-full bg-[#3B82F6]"
+                  style={{ width: `${hasEnded ? 100 : progressPercent}%` }}
+                />
+              </div>
+            </div>
+
+            {hasEnded ? (
+              <button
+                type="button"
+                onClick={handleReplayClick}
+                className="px-2.5 py-1 rounded-full bg-white/20 text-[11px] font-bold text-white shrink-0 cursor-pointer"
+              >
+                {language === 'sw' ? 'Rudia' : 'Replay'}
+              </button>
+            ) : (
+              effectiveDuration > 0 && (
+                <span className="text-[11px] font-mono font-semibold text-white/90 tabular-nums shrink-0">
+                  {formatCompactTime(currentTime)}
+                </span>
+              )
+            )}
+
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              aria-label={isMuted ? 'Unmute video' : 'Mute video'}
+              title={isMuted ? 'Unmute' : 'Mute'}
+              className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 cursor-pointer"
+            >
+              {isMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+              title={isFullscreen ? 'Exit full screen' : 'Full screen'}
+              className="min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 cursor-pointer"
+            >
+              {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 };

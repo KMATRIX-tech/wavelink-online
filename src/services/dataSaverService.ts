@@ -299,9 +299,28 @@ function isCloudinaryVideoTransformSegment(segment: string): boolean {
 }
 
 /**
+ * Builds the Cloudinary playback transformation string:
+ * - Uses automatic quality & format (`q_auto,f_auto`)
+ * - Delivers higher resolution (up to 1080p) on Wi-Fi / fast non-cellular connections
+ * - Delivers 720p on mobile data, slower links, or Data Saver
+ */
+export function getCloudinaryPlaybackTransform(
+  dataSaverOn: boolean = isDataSaverEnabled()
+): string {
+  const isCellularOrSlow = isMobileDataOrSlowConnection();
+  if (dataSaverOn) {
+    return 'q_auto:eco,f_auto,w_1280,h_1280,c_limit';
+  }
+  if (isCellularOrSlow) {
+    return 'q_auto,f_auto,w_1280,h_1280,c_limit';
+  }
+  return 'q_auto,f_auto,w_1920,h_1920,c_limit';
+}
+
+/**
  * Transforms a Cloudinary video URL adaptively based on network conditions and Data Saver:
- * - Never forces 1080p playback/loading by default.
- * - Caps at 480p (or 360p on very weak/Save-Data links) on slower connections, and 720p max on fast connections.
+ * - Delivers through Cloudinary with automatic quality & format (q_auto, f_auto)
+ * - Uses higher resolution (1080p) on Wi-Fi and 720p on mobile data
  */
 export function getOptimizedVideoUrl(
   rawUrl?: string | null,
@@ -336,8 +355,8 @@ export function getOptimizedVideoUrl(
     segments.shift();
   }
 
-  const profile = getAdaptiveVideoQualityProfile(dataSaverOn);
-  return `${prefix}${profile.cloudinaryTransform}/${segments.join('/')}`;
+  const transform = getCloudinaryPlaybackTransform(dataSaverOn);
+  return `${prefix}${transform}/${segments.join('/')}`;
 }
 
 /**
