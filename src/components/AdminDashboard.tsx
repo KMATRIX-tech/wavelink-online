@@ -75,6 +75,13 @@ import {
   updateUpgradeFeedbackStatus,
   recordUpgradeFeedback
 } from '../services/upgradeFeedbackService';
+import {
+  archiveAllPostsInBatches,
+  exportAllPostsBackupJson,
+  permanentlyDeleteAllPostsInBatches,
+  restoreArchivedPostsInBatches,
+  type FeedResetProgress
+} from '../services/postService';
 import { approveVerification, rejectVerification, approvePaymentRequest, rejectPaymentRequest } from '../services/verificationService';
 import { CrystalBadge } from './CrystalBadge';
 import { SupportDeskView } from './SupportDeskView';
@@ -143,7 +150,10 @@ import {
   RefreshCw,
   Activity,
   Search,
-  Wrench
+  Wrench,
+  Archive,
+  RotateCcw,
+  Download
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -297,6 +307,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
   const [isRepairingUsers, setIsRepairingUsers] = useState(false);
   const [repairUsersStatus, setRepairUsersStatus] = useState<{ message: string; isError?: boolean } | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
+  const [resetFeedOption, setResetFeedOption] = useState<'archive' | 'delete'>('archive');
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [isResettingFeed, setIsResettingFeed] = useState(false);
+  const [isRestoringArchived, setIsRestoringArchived] = useState(false);
+  const [isDownloadingPostsBackup, setIsDownloadingPostsBackup] = useState(false);
+  const [hasDownloadedBackup, setHasDownloadedBackup] = useState(false);
+  const [resetFeedProgress, setResetFeedProgress] = useState<FeedResetProgress | null>(null);
+  const [resetFeedError, setResetFeedError] = useState<string | null>(null);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
 
@@ -2339,6 +2357,99 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     }
   };
 
+  // Admin-only Reset Feed handlers (never touches users, chats, follows, stories, settings, or pinned notice)
+  const handleDownloadPostsBackup = async () => {
+    if ((!isAdmin && !isOwnerEmailAccount) || isDownloadingPostsBackup || isResettingFeed) return;
+    setResetFeedError(null);
+    setIsDownloadingPostsBackup(true);
+    try {
+      const backup = await exportAllPostsBackupJson((prog) => setResetFeedProgress(prog));
+      const blob = new Blob([backup.json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = backup.fileName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setHasDownloadedBackup(true);
+      setActionFeedback(`Downloaded backup JSON (${backup.count} posts).`);
+      setTimeout(() => setActionFeedback(null), 5000);
+    } catch (err: any) {
+      console.error('Failed to download posts backup:', err);
+      setResetFeedError(sanitizeUserFacingError(err, 'Could not export posts backup.'));
+    } finally {
+      setIsDownloadingPostsBackup(false);
+    }
+  };
+
+  const handleExecuteResetFeed = async () => {
+    if (
+      (!isAdmin && !isOwnerEmailAccount) ||
+      resetConfirmText.trim() !== 'RESET' ||
+      isResettingFeed ||
+      isRestoringArchived
+    ) {
+      return;
+    }
+    setResetFeedError(null);
+    setIsResettingFeed(true);
+    try {
+      if (resetFeedOption === 'archive') {
+        const res = await archiveAllPostsInBatches((prog) => setResetFeedProgress(prog));
+        setPosts([]);
+        setResetConfirmText('');
+        recordAdminAuditLog({
+          action: 'hide_content',
+          targetId: 'posts',
+          targetLabel: 'Feed Reset (Archive)',
+          details: `Archived ${res.archivedCount} posts & reels`
+        }).catch(() => {});
+        setActionFeedback(`Archived ${res.archivedCount} posts & reels. Feed and Explore caches cleared.`);
+      } else {
+        const res = await permanentlyDeleteAllPostsInBatches((prog) => setResetFeedProgress(prog));
+        setPosts([]);
+        setResetConfirmText('');
+        recordAdminAuditLog({
+          action: 'delete_post',
+          targetId: 'posts',
+          targetLabel: 'Feed Reset (Permanent Delete)',
+          details: `Permanently deleted ${res.deletedPosts} posts (${res.deletedTotalDocs} total docs)`
+        }).catch(() => {});
+        setActionFeedback(`Permanently deleted ${res.deletedPosts} posts & reels (${res.deletedTotalDocs} docs). Feed caches cleared.`);
+      }
+      setTimeout(() => setActionFeedback(null), 6000);
+    } catch (err: any) {
+      console.error('Failed to reset feed:', err);
+      setResetFeedError(sanitizeUserFacingError(err, 'Feed reset failed mid-way. Please retry.'));
+    } finally {
+      setIsResettingFeed(false);
+    }
+  };
+
+  const handleRestoreArchivedPosts = async () => {
+    if ((!isAdmin && !isOwnerEmailAccount) || isResettingFeed || isRestoringArchived) return;
+    setResetFeedError(null);
+    setIsRestoringArchived(true);
+    try {
+      const res = await restoreArchivedPostsInBatches((prog) => setResetFeedProgress(prog));
+      setActionFeedback(
+        res.restoredCount > 0
+          ? `Restored ${res.restoredCount} archived posts & reels.`
+          : 'No archived posts found to restore.'
+      );
+      setTimeout(() => setActionFeedback(null), 5000);
+      loadedDataKeysRef.current.delete('posts');
+      void loadAdminData(true);
+    } catch (err: any) {
+      console.error('Failed to restore archived posts:', err);
+      setResetFeedError(sanitizeUserFacingError(err, 'Could not restore archived posts.'));
+    } finally {
+      setIsRestoringArchived(false);
+    }
+  };
+
   // Reject Payment Request
   const handleRejectPaymentRequest = async (req: PaymentRequest) => {
     const reason = 'SMS Transaction ID could not be matched with mobile money statement';
@@ -3971,6 +4082,229 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Admin-Only Tool: Reset Feed */}
+          {!isSupportHelper && (isAdmin || isOwnerEmailAccount) && (
+            <div className="bg-white dark:bg-[#131927] border border-gray-200 dark:border-gray-800 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
+              <div className="flex items-start justify-between flex-wrap gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-extrabold text-sm sm:text-base text-gray-900 dark:text-white flex items-center gap-2">
+                      <RotateCcw size={18} className="text-orange-500" />
+                      <span>Reset feed</span>
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300 text-[10px] font-extrabold uppercase tracking-wider">
+                      Admins Only
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Clear Feed, Explore, and Reels without touching users, chats, follows, stories, settings, or the pinned notice.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isResettingFeed || isRestoringArchived || isDownloadingPostsBackup}
+                  onClick={handleRestoreArchivedPosts}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-2 transition cursor-pointer shrink-0"
+                >
+                  {isRestoringArchived ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <RotateCcw size={14} />
+                  )}
+                  <span>{isRestoringArchived ? 'Restoring...' : 'Restore archived posts'}</span>
+                </button>
+              </div>
+
+              {/* Option A vs Option B */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {/* Option A: Archive all posts (default) */}
+                <button
+                  type="button"
+                  disabled={isResettingFeed || isRestoringArchived}
+                  onClick={() => setResetFeedOption('archive')}
+                  className={`text-left rounded-2xl border p-4 transition cursor-pointer space-y-2 ${
+                    resetFeedOption === 'archive'
+                      ? 'border-orange-500 bg-orange-50/70 dark:bg-orange-950/25 ring-2 ring-orange-500/20'
+                      : 'border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900/30 hover:border-gray-300 dark:hover:border-gray-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Archive size={16} className="text-orange-600 dark:text-orange-400 shrink-0" />
+                      <span className="text-xs sm:text-sm font-extrabold text-gray-900 dark:text-white">
+                        Option A: Archive all posts
+                      </span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-md bg-orange-500/15 text-orange-700 dark:text-orange-300 text-[10px] font-extrabold uppercase">
+                      Default
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
+                    Marks every post and reel as archived so they disappear from Feed, Explore, and Reels. You can bring them back anytime with &ldquo;Restore archived posts&rdquo;.
+                  </p>
+                </button>
+
+                {/* Option B: Delete everything permanently */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    if (!isResettingFeed && !isRestoringArchived) {
+                      setResetFeedOption('delete');
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.key === 'Enter' || e.key === ' ') && !isResettingFeed && !isRestoringArchived) {
+                      e.preventDefault();
+                      setResetFeedOption('delete');
+                    }
+                  }}
+                  className={`text-left rounded-2xl border p-4 transition cursor-pointer space-y-2.5 ${
+                    resetFeedOption === 'delete'
+                      ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/25 ring-2 ring-rose-500/20'
+                      : 'border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900/30 hover:border-gray-300 dark:hover:border-gray-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Trash2 size={16} className="text-rose-600 dark:text-rose-400 shrink-0" />
+                      <span className="text-xs sm:text-sm font-extrabold text-gray-900 dark:text-white">
+                        Option B: Delete everything permanently
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
+                    Deletes all posts, reels, comments, and likes in batches of 400 with a live progress counter.
+                  </p>
+                  <div className="p-2.5 rounded-xl bg-rose-100/90 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-[11px] font-bold text-rose-800 dark:text-rose-200 flex items-start gap-2">
+                    <AlertTriangle size={14} className="shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                    <span>Warning: Option B cannot be undone. Back up your posts before deleting permanently.</span>
+                  </div>
+                  <div
+                    className="flex items-center gap-2 flex-wrap pt-0.5"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      disabled={isDownloadingPostsBackup || isResettingFeed}
+                      onClick={handleDownloadPostsBackup}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-xs font-extrabold text-gray-900 dark:text-white inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                    >
+                      {isDownloadingPostsBackup ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Download size={13} />
+                      )}
+                      <span>{isDownloadingPostsBackup ? 'Preparing JSON...' : 'Download backup'}</span>
+                    </button>
+                    {hasDownloadedBackup && (
+                      <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1">
+                        <CheckCircle2 size={13} />
+                        Backup saved
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* RESET confirmation gate + Execute button */}
+              <div className="rounded-2xl bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-800 p-4 flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="flex-1 space-y-1">
+                  <label
+                    htmlFor="admin-reset-feed-confirm"
+                    className="block text-xs font-extrabold text-gray-800 dark:text-gray-200"
+                  >
+                    Type <span className="font-mono px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-800">RESET</span> to confirm
+                  </label>
+                  <input
+                    id="admin-reset-feed-confirm"
+                    type="text"
+                    value={resetConfirmText}
+                    disabled={isResettingFeed || isRestoringArchived}
+                    onChange={(e) => setResetConfirmText(e.target.value)}
+                    placeholder="RESET"
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#131927] border border-gray-300 dark:border-gray-700 text-sm font-mono font-bold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={
+                    resetConfirmText.trim() !== 'RESET' ||
+                    isResettingFeed ||
+                    isRestoringArchived ||
+                    isDownloadingPostsBackup
+                  }
+                  onClick={handleExecuteResetFeed}
+                  className={`min-h-[42px] px-5 py-2.5 rounded-xl text-xs font-extrabold text-white inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0 ${
+                    resetFeedOption === 'delete'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-orange-600 hover:bg-orange-700'
+                  }`}
+                >
+                  {isResettingFeed ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : resetFeedOption === 'delete' ? (
+                    <Trash2 size={15} />
+                  ) : (
+                    <Archive size={15} />
+                  )}
+                  <span>
+                    {isResettingFeed
+                      ? resetFeedOption === 'delete'
+                        ? 'Deleting in batches of 400...'
+                        : 'Archiving posts...'
+                      : resetFeedOption === 'delete'
+                      ? 'Delete everything permanently'
+                      : 'Archive all posts'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Live Progress Counter & Completion/Error Message */}
+              {resetFeedProgress && (
+                <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/40 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs font-bold text-gray-800 dark:text-gray-200">
+                    <span>{resetFeedProgress.message}</span>
+                    {resetFeedProgress.total > 0 && (
+                      <span className="font-mono tabular-numbers text-[11px] text-gray-600 dark:text-gray-400 shrink-0">
+                        {resetFeedProgress.processed} / {resetFeedProgress.total}
+                        {typeof resetFeedProgress.deletedItems === 'number' && resetFeedProgress.deletedItems > 0
+                          ? ` (${resetFeedProgress.deletedItems} docs)`
+                          : ''}
+                      </span>
+                    )}
+                  </div>
+                  {resetFeedProgress.total > 0 && (
+                    <div className="w-full h-2 rounded-full bg-gray-200 dark:bg-gray-800 overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-200 ${
+                          resetFeedOption === 'delete' ? 'bg-rose-600' : 'bg-orange-500'
+                        }`}
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round((resetFeedProgress.processed / Math.max(1, resetFeedProgress.total)) * 100)
+                          )}%`
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {resetFeedError && (
+                <div className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs font-bold text-rose-700 dark:text-rose-200 flex items-center gap-2">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{resetFeedError}</span>
+                </div>
+              )}
             </div>
           )}
 

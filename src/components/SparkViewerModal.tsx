@@ -28,6 +28,7 @@ import { validateAndModerateText } from '../services/moderationService';
 import { useBottomSheetLock } from '../utils/sheetLock';
 import { useBackCloseLayer } from '../utils/scrollAndBack';
 import { getOptimizedVideoUrl, useDataSaver } from '../services/dataSaverService';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface SparkViewerModalProps {
   sparks: Spark[];
@@ -136,7 +137,8 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isViewersSheetOpen, setIsViewersSheetOpen] = useState(false);
   const [isRepliesSheetOpen, setIsRepliesSheetOpen] = useState(false);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [isConfirmDeleteOpen, setIsConfirmDeleteOpen] = useState(false);
+  const [isDeletingSpark, setIsDeletingSpark] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Reply state
@@ -173,10 +175,19 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isOverlayOpen =
-    isMenuOpen || isViewersSheetOpen || isRepliesSheetOpen || isReplyFocused || showEmojiTray;
+    isMenuOpen ||
+    isViewersSheetOpen ||
+    isRepliesSheetOpen ||
+    isReplyFocused ||
+    showEmojiTray ||
+    isConfirmDeleteOpen;
 
   useBottomSheetLock(Boolean(currentSpark), 'spark-viewer');
   useBackCloseLayer('spark_viewer', Boolean(currentSpark), () => {
+    if (isConfirmDeleteOpen) {
+      if (!isDeletingSpark) setIsConfirmDeleteOpen(false);
+      return;
+    }
     if (isViewersSheetOpen) {
       setIsViewersSheetOpen(false);
       setIsPaused(false);
@@ -250,7 +261,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
   }, [currentSpark?.id, currentUser?.uid]);
 
   const handleNext = useCallback(() => {
-    setConfirmingDelete(false);
+    setIsConfirmDeleteOpen(false);
     setIsMenuOpen(false);
     setShowEmojiTray(false);
     if (currentIndex < sparks.length - 1) {
@@ -262,7 +273,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
   }, [currentIndex, sparks.length, onClose]);
 
   const handlePrev = useCallback(() => {
-    setConfirmingDelete(false);
+    setIsConfirmDeleteOpen(false);
     setIsMenuOpen(false);
     setShowEmojiTray(false);
     if (currentIndex > 0) {
@@ -666,23 +677,23 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
     }
   };
 
-  const handleDeleteSpark = async () => {
+  const handleConfirmDeleteSpark = async () => {
     if (!currentUser || !currentSpark) return;
     const isSparkAuthor = Boolean(
       currentSpark.authorId === currentUser.uid ||
         (currentSpark as Spark & { uid?: string }).uid === currentUser.uid
     );
-    if (!isSparkAuthor && !isAdmin) return;
-    if (!confirmingDelete) {
-      setConfirmingDelete(true);
-      setTimeout(() => setConfirmingDelete(false), 4500);
+    if (!isSparkAuthor && !isAdmin) {
+      setIsConfirmDeleteOpen(false);
       return;
     }
+    setIsDeletingSpark(true);
     try {
       await deleteSparkAndStorageFile(currentSpark, true);
-      setConfirmingDelete(false);
+      setIsConfirmDeleteOpen(false);
       setIsMenuOpen(false);
       setIsViewersSheetOpen(false);
+      showGlobalToast('Spark permanently deleted');
       if (sparks.length <= 1) {
         onClose();
       } else {
@@ -690,6 +701,8 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `sparks/${currentSpark.id}`);
+    } finally {
+      setIsDeletingSpark(false);
     }
   };
 
@@ -1136,14 +1149,13 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
                     {canDelete && (
                       <button
                         type="button"
-                        onClick={handleDeleteSpark}
-                        className={`w-full px-3 py-2.5 rounded-2xl text-left text-xs font-bold flex items-center justify-between transition cursor-pointer ${
-                          confirmingDelete
-                            ? 'bg-rose-600 text-white'
-                            : 'text-rose-300 hover:bg-rose-500/20'
-                        }`}
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          setIsConfirmDeleteOpen(true);
+                        }}
+                        className="w-full px-3 py-2.5 rounded-2xl text-left text-xs font-bold flex items-center justify-between transition cursor-pointer text-rose-300 hover:bg-rose-500/20"
                       >
-                        <span>{confirmingDelete ? 'Tap again to confirm' : 'Delete Spark'}</span>
+                        <span>Delete Spark</span>
                         <span>🗑️</span>
                       </button>
                     )}
@@ -1500,15 +1512,13 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
                   {canDelete && (
                     <button
                       type="button"
-                      onClick={handleDeleteSpark}
-                      className={`px-3.5 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                        confirmingDelete
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-rose-200'
-                      }`}
+                      onClick={() => {
+                        setIsConfirmDeleteOpen(true);
+                      }}
+                      className="px-3.5 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-rose-200"
                     >
                       <span>🗑️</span>
-                      <span>{confirmingDelete ? 'Confirm Delete' : 'Delete Spark'}</span>
+                      <span>Delete Spark</span>
                     </button>
                   )}
 
@@ -1601,6 +1611,18 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
             </div>
           </div>
         )}
+        {/* In-App Delete Spark Confirmation Modal */}
+        <ConfirmDeleteModal
+          isOpen={isConfirmDeleteOpen}
+          title="Delete Spark permanently?"
+          description="This Spark and its views, likes, replies, and uploaded media file will be permanently removed."
+          confirmLabel="Delete Spark"
+          isDeleting={isDeletingSpark}
+          onCancel={() => {
+            if (!isDeletingSpark) setIsConfirmDeleteOpen(false);
+          }}
+          onConfirm={handleConfirmDeleteSpark}
+        />
       </div>
     </div>,
     document.body

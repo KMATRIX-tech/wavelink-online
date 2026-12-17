@@ -133,7 +133,12 @@ export const QuickSearchPreviewDrawer: React.FC<QuickSearchPreviewDrawerProps> =
         );
         const snap = await getDocs(postsQ);
         const list: Post[] = [];
-        snap.forEach((d) => list.push({ id: d.id, ...d.data() } as Post));
+        snap.forEach((d) => {
+          const post = { id: d.id, ...d.data() } as Post;
+          if (!post.isArchived) {
+            list.push(post);
+          }
+        });
         list.sort((a, b) => {
           const timeA = a.createdAt ? Date.parse(a.createdAt) || 0 : 0;
           const timeB = b.createdAt ? Date.parse(b.createdAt) || 0 : 0;
@@ -168,7 +173,7 @@ export const QuickSearchPreviewDrawer: React.FC<QuickSearchPreviewDrawerProps> =
         const regex = new RegExp(`#${cleanTag}\\b`, 'i');
         snap.forEach((doc) => {
           const post = { id: doc.id, ...doc.data() } as Post;
-          if (post.content && regex.test(post.content)) {
+          if (!post.isArchived && post.content && regex.test(post.content)) {
             matching.push(post);
           }
         });

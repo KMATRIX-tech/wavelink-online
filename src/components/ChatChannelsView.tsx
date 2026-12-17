@@ -701,10 +701,7 @@ const ChatPersonGridCard: React.FC<ChatPersonGridCardProps> = ({
         <div className="relative shrink-0">
           <Avatar
             uid={person.id}
-            src={
-              person.photoURL ||
-              `https://api.dicebear.com/7.x/shapes/svg?seed=${person.id}`
-            }
+            src={person.photoURL || undefined}
             alt={person.displayName || 'User'}
             fallbackName={person.displayName || 'User'}
             size={44}
@@ -764,10 +761,7 @@ const ChatPersonGridCard: React.FC<ChatPersonGridCardProps> = ({
       >
         <Avatar
           uid={person.id}
-          src={
-            person.photoURL ||
-            `https://api.dicebear.com/7.x/shapes/svg?seed=${person.id}`
-          }
+          src={person.photoURL || undefined}
           alt={person.displayName || 'User'}
           fallbackName={person.displayName || 'User'}
           size={56}
@@ -1462,7 +1456,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const [noteDraftText, setNoteDraftText] = useState<string>('');
   const [isSavingNote, setIsSavingNote] = useState<boolean>(false);
 
-  // Top "..." menu, Chat Settings modal, swipe-left row tray, long-press action sheet & delete confirmation modal
+  // Top search toggle, "..." menu, Chat Settings modal, swipe-left row tray, long-press action sheet & delete confirmation modal
+  const [isInboxSearchOpen, setIsInboxSearchOpen] = useState<boolean>(false);
   const [showInboxMoreMenu, setShowInboxMoreMenu] = useState<boolean>(false);
   const [isChatSettingsModalOpen, setIsChatSettingsModalOpen] = useState<boolean>(false);
   const [swipedRowId, setSwipedRowId] = useState<string | null>(null);
@@ -1812,16 +1807,16 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     };
   }, [currentUser?.uid, followingIdsKey, contactIdsKey]);
 
-  // 1b. Preload unfiltered users when New Chat opens + 250ms debounced in-app matching (matching first, then everyone else)
+  // 1b. Preload unfiltered users ONLY when New Chat opens + 250ms debounced in-app matching (matching first, then everyone else)
   useEffect(() => {
-    const rawQuery = (isNewChatSheetOpen ? newChatSearchQuery : searchQuery).trim();
-    if (!isNewChatSheetOpen && !rawQuery) {
+    if (!isNewChatSheetOpen) {
       setNewChatSearchResults([]);
       setNewChatOtherUsers([]);
       setIsSearchingNewChat(false);
       return;
     }
 
+    const rawQuery = newChatSearchQuery.trim();
     let isCancelled = false;
     if (rawQuery) {
       setIsSearchingNewChat(true);
@@ -1885,7 +1880,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       isCancelled = true;
       clearTimeout(timer);
     };
-  }, [newChatSearchQuery, searchQuery, isNewChatSheetOpen, currentUser?.uid]);
+  }, [newChatSearchQuery, isNewChatSheetOpen, currentUser?.uid]);
 
   // 2. Load user-created groups once with limit(20) scoped to memberIds and in-memory caching
   useEffect(() => {
@@ -2403,6 +2398,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 ? chatData.lastMessageText
                 : '';
 
+          // Never track empty conversations with zero messages
+          if (!lastMsgText && !updatedIso) return;
+
           const lastSenderId = String(chatData.lastSenderId || chatData.lastMessageSenderId || '');
           const lastSenderName = String(chatData.lastMessageSenderName || '');
           const lastSenderPhotoURL = chatData.lastMessageSenderPhotoURL || '';
@@ -2420,14 +2418,12 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             requestStatus: 'accepted'
           };
 
-          if (lastMsgText || updatedIso) {
-            nextLatestPatch[dmChannelId] = {
-              text: lastMsgText,
-              senderName: lastSenderName,
-              senderId: lastSenderId,
-              createdAt: updatedIso
-            };
-          }
+          nextLatestPatch[dmChannelId] = {
+            text: lastMsgText,
+            senderName: lastSenderName,
+            senderId: lastSenderId,
+            createdAt: updatedIso
+          };
         });
 
         if (Object.keys(nextMetaPatch).length > 0) {
@@ -2780,10 +2776,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         activeList.push({
           ...entry,
           name: memberProfile?.displayName || entry.name || 'User',
-          photoURL:
-            memberProfile?.photoURL ||
-            entry.photoURL ||
-            `https://api.dicebear.com/7.x/shapes/svg?seed=${entry.userId}`
+          photoURL: memberProfile?.photoURL || entry.photoURL || undefined
         });
       }
     });
@@ -3320,9 +3313,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               {
                 id: directRecipient.id,
                 name: directRecipient.displayName || 'Recipient',
-                photoURL:
-                  directRecipient.photoURL ||
-                  `https://api.dicebear.com/7.x/shapes/svg?seed=${directRecipient.id}`,
+                photoURL: directRecipient.photoURL || ''
               },
             ]
           : [];
@@ -3359,7 +3350,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       return {
         id: uid,
         name: profile?.displayName || 'Member',
-        photoURL: profile?.photoURL || `https://api.dicebear.com/7.x/shapes/svg?seed=${uid}`,
+        photoURL: profile?.photoURL || ''
       };
     });
 
@@ -4400,6 +4391,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       ? '[GIF]'
       : chatMediaType === 'audio'
       ? `🎤 Voice note (${formatVoiceDuration(voiceNoteDuration)})`
+      : chatMediaType === 'video'
+      ? '🎬 Video'
       : chatMediaType === 'file'
       ? `📎 ${chatFileName || 'Attachment'}`
       : chatMediaUrls.length > 1
@@ -5018,16 +5011,22 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       const memberIds = Array.from(new Set([currentUser.uid, ...selectedMemberIds]));
       const nowIso = new Date().toISOString();
 
+      const welcomeText = `Welcome to ${newGroupName.trim()}! Wave, chat, and share ideas together. 🎉`;
+      const creatorDisplayName = userProfile?.displayName || currentUser.displayName || 'Wave Creator';
       const groupData: ChatGroup = {
         id: groupId,
         name: newGroupName.trim(),
         description: newGroupDesc.trim() || undefined,
         logoUrl: newGroupLogo || PRESET_LOGOS[0].url,
         creatorId: currentUser.uid,
-        creatorName: userProfile?.displayName || currentUser.displayName || 'Wave Creator',
+        creatorName: creatorDisplayName,
         creatorEmail: currentUser.email || 'user',
         adminIds: [currentUser.uid],
         memberIds: memberIds,
+        lastMessageText: welcomeText,
+        lastMessageAt: nowIso,
+        lastMessageSenderId: currentUser.uid,
+        lastMessageSenderName: creatorDisplayName,
         createdAt: nowIso,
         updatedAt: nowIso
       };
@@ -5048,11 +5047,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           senderEmail: currentUser.email || 'system',
           senderName: userProfile?.displayName || currentUser.displayName || 'Group Admin',
           senderUsername: '@admin',
-          senderPhotoURL:
-            userProfile?.photoURL ||
-            currentUser.photoURL ||
-            `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`,
-          text: `Welcome to ${newGroupName.trim()}! Wave, chat, and share ideas together. 🎉`,
+          senderPhotoURL: userProfile?.photoURL || currentUser.photoURL || undefined,
+          text: welcomeText,
           mediaType: 'none',
           moderationChecked: true,
           moderationCheckedAt: nowIso,
@@ -5195,19 +5191,26 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           prev.map((g) => (g.id === activeChannel ? { ...g, disappearingHours: validHours } : g))
         );
       } else if (isDirectMessage) {
+        const hasExistingDm = Boolean(
+          channelMetaMap[activeChannel]?.lastMessageText ||
+            channelMetaMap[activeChannel]?.lastMessageAt ||
+            messages.length > 0
+        );
         const rawOtherId = directRecipient?.id || getOtherDmParticipantId(activeChannel, currentUser.uid);
         const participants = Array.from(new Set([currentUser.uid, rawOtherId].filter(Boolean))).sort();
-        await setDoc(
-          doc(db, 'channels', activeChannel),
-          {
-            id: activeChannel,
-            conversationId: activeChannel,
-            participants,
-            disappearingHours: validHours,
-            updatedAt: nowIso
-          },
-          { merge: true }
-        );
+        if (hasExistingDm) {
+          await setDoc(
+            doc(db, 'channels', activeChannel),
+            {
+              id: activeChannel,
+              conversationId: activeChannel,
+              participants,
+              disappearingHours: validHours,
+              updatedAt: nowIso
+            },
+            { merge: true }
+          );
+        }
         setChannelMetaMap((prev) => ({
           ...prev,
           [activeChannel]: {
@@ -5225,12 +5228,20 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           ? '7 days'
           : '30 days';
       showGlobalToast(`⏱️ Disappearing messages set to ${label}`);
-      writeChatThemeSystemLine(
-        activeChannel,
-        validHours === 0
-          ? 'turned off disappearing messages.'
-          : `set disappearing messages to ${label}.`
-      ).catch(() => {});
+      const shouldWriteSysLine = Boolean(
+        !isDirectMessage ||
+          channelMetaMap[activeChannel]?.lastMessageText ||
+          channelMetaMap[activeChannel]?.lastMessageAt ||
+          messages.length > 0
+      );
+      if (shouldWriteSysLine) {
+        writeChatThemeSystemLine(
+          activeChannel,
+          validHours === 0
+            ? 'turned off disappearing messages.'
+            : `set disappearing messages to ${label}.`
+        ).catch(() => {});
+      }
     } catch (err) {
       handleFirestoreError(
         err,
@@ -5415,7 +5426,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
     await persistUserChatThemesMap(nextMap);
 
-    if (shareWithOthers && !isChattingWithSupportBot) {
+    const hasExistingChannelMessages = Boolean(
+      !isDirectMessage ||
+        channelMetaMap[activeChannel]?.lastMessageText ||
+        channelMetaMap[activeChannel]?.lastMessageAt ||
+        messages.length > 0
+    );
+
+    if (shareWithOthers && !isChattingWithSupportBot && hasExistingChannelMessages) {
       const sharerName = userProfile?.displayName || currentUser.displayName || 'Someone';
       const suggestion: SharedChatThemeSuggestion = {
         themeId: cleanPref?.themeId || 'default',
@@ -5465,16 +5483,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       ? 'You reset the theme to Default'
       : `You changed the theme to ${themeLabel}`;
 
-    writeChatThemeSystemLine(
-      activeChannel,
-      shareWithOthers && !isChattingWithSupportBot
-        ? `${((userProfile?.displayName || userProfile?.username || userProfile?.email || 'Someone') + '').split(' ')[0] || 'Someone'} suggested the ${themeLabel} theme`
-        : systemText,
-      shareWithOthers && !isChattingWithSupportBot ? undefined : currentUser.uid
-    ).catch(() => {});
+    if (hasExistingChannelMessages) {
+      writeChatThemeSystemLine(
+        activeChannel,
+        shareWithOthers && !isChattingWithSupportBot
+          ? `${((userProfile?.displayName || userProfile?.username || userProfile?.email || 'Someone') + '').split(' ')[0] || 'Someone'} suggested the ${themeLabel} theme`
+          : systemText,
+        shareWithOthers && !isChattingWithSupportBot ? undefined : currentUser.uid
+      ).catch(() => {});
+    }
 
     showGlobalToast(
-      shareWithOthers
+      shareWithOthers && hasExistingChannelMessages
         ? `Saved ${themeLabel} theme and shared suggestion.`
         : `Chat theme set to ${themeLabel}.`
     );
@@ -5485,11 +5505,19 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     const nextMap = { ...localChatThemes };
     delete nextMap[activeChannel];
     await persistUserChatThemesMap(nextMap);
-    writeChatThemeSystemLine(
-      activeChannel,
-      'You reset the theme to Default',
-      currentUser.uid
-    ).catch(() => {});
+    const hasExistingChannelMessages = Boolean(
+      !isDirectMessage ||
+        channelMetaMap[activeChannel]?.lastMessageText ||
+        channelMetaMap[activeChannel]?.lastMessageAt ||
+        messages.length > 0
+    );
+    if (hasExistingChannelMessages) {
+      writeChatThemeSystemLine(
+        activeChannel,
+        'You reset the theme to Default',
+        currentUser.uid
+      ).catch(() => {});
+    }
     showGlobalToast('Chat theme reset to default.');
   };
 
@@ -5531,8 +5559,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       )
     };
 
+    const hasExistingChannelMessages = Boolean(
+      !isDirectMessage ||
+        channelMetaMap[activeChannel]?.lastMessageText ||
+        channelMetaMap[activeChannel]?.lastMessageAt ||
+        messages.length > 0
+    );
     try {
-      if (isDirectMessage) {
+      if (isDirectMessage && hasExistingChannelMessages) {
         await setDoc(
           doc(db, 'channels', activeChannel),
           cleanFirestoreData({ suggestedTheme: updatedSuggestion, updatedAt: nowIso }),
@@ -5549,11 +5583,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     }
 
     const themeLabel = getChatThemeDisplayName(activeSuggestedTheme.themeId);
-    writeChatThemeSystemLine(
-      activeChannel,
-      `You changed the theme to ${themeLabel}`,
-      currentUser.uid
-    ).catch(() => {});
+    if (hasExistingChannelMessages) {
+      writeChatThemeSystemLine(
+        activeChannel,
+        `You changed the theme to ${themeLabel}`,
+        currentUser.uid
+      ).catch(() => {});
+    }
     showGlobalToast(`Applied ${themeLabel} chat theme.`);
   };
 
@@ -5567,8 +5603,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       )
     };
 
+    const hasExistingChannelMessages = Boolean(
+      !isDirectMessage ||
+        channelMetaMap[activeChannel]?.lastMessageText ||
+        channelMetaMap[activeChannel]?.lastMessageAt ||
+        messages.length > 0
+    );
     try {
-      if (isDirectMessage) {
+      if (isDirectMessage && hasExistingChannelMessages) {
         await setDoc(
           doc(db, 'channels', activeChannel),
           cleanFirestoreData({ suggestedTheme: updatedSuggestion, updatedAt: nowIso }),
@@ -5661,7 +5703,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
   const matchesMemberSearch = (m: UserProfile): boolean => {
     if (!isSearchingUsers) return true;
-    return getUserSearchScore(m, searchQuery) > 0;
+    if (getUserSearchScore(m, searchQuery) > 0) return true;
+    if (!currentUser?.uid) return false;
+    const dmId = computeDmConversationId(currentUser.uid, m.id);
+    const latestText = (
+      latestMessageByChannel[dmId]?.text ||
+      channelMetaMap[dmId]?.lastMessageText ||
+      ''
+    ).toLowerCase();
+    return latestText.includes(cleanSearch);
   };
 
   // Helper to check if a user's 24-hour chatNote is currently active (not expired)
@@ -5675,7 +5725,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   };
 
   const myActiveNoteText = getActiveChatNoteText(userProfile?.chatNote);
-  const showNotesInInbox = userProfile?.showChatNotes !== false;
 
   const sortMembersByRecentActivity = (a: UserProfile, b: UserProfile): number => {
     if (!currentUser?.uid) return 0;
@@ -5715,13 +5764,19 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     return (Date.parse(latestB) || 0) - (Date.parse(latestA) || 0);
   };
 
-  // Filter & sort groups
+  // Filter & sort groups (searching existing group name or preview inside Inbox)
   const filteredGroups = groups
-    .filter(
-      (g) =>
-        !isChannelDeletedForMe(g.id, latestMessageByChannel[g.id]?.createdAt || g.lastMessageAt) &&
-        (g.name || 'Group').toLowerCase().includes(searchQuery.toLowerCase())
-    )
+    .filter((g) => {
+      if (isChannelDeletedForMe(g.id, latestMessageByChannel[g.id]?.createdAt || g.lastMessageAt)) {
+        return false;
+      }
+      if (!cleanSearch) return true;
+      const nameMatch = (g.name || 'Group').toLowerCase().includes(cleanSearch);
+      const previewMatch = (latestMessageByChannel[g.id]?.text || g.lastMessageText || '')
+        .toLowerCase()
+        .includes(cleanSearch);
+      return nameMatch || previewMatch;
+    })
     .sort((a, b) => {
       const pinA = pinnedChannelIds.includes(a.id) ? 1 : 0;
       const pinB = pinnedChannelIds.includes(b.id) ? 1 : 0;
@@ -5738,36 +5793,24 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       return (Date.parse(latestB) || 0) - (Date.parse(latestA) || 0);
     });
 
-  // 1) Inbox DM members: strictly conversations I started/accepted or contacts I have exchanged a message with (excluding pending stranger requests & blocked users)
+  // 1) Inbox DM members: strictly conversations that have >= 1 sent/received message (excluding blocked users)
   const recentChatMembers = allMembers
     .filter(
       (m) =>
         m.id !== currentUser?.uid &&
         !(userProfile?.blockedUserIds || []).includes(m.id) &&
         hasTextedMember(m.id) &&
-        !isPendingRequestMember(m.id) &&
         matchesMemberSearch(m)
     )
     .sort(sortMembersByRecentActivity);
 
-  // 2) Pending Message Requests (from strangers not yet accepted)
-  const requestChatMembers = allMembers
-    .filter(
-      (m) =>
-        m.id !== currentUser?.uid &&
-        !(userProfile?.blockedUserIds || []).includes(m.id) &&
-        isPendingRequestMember(m.id) &&
-        matchesMemberSearch(m)
-    )
-    .sort(sortMembersByRecentActivity);
-
-  // 3) My Contacts (for the top floating bubble cluster & New Chat sheet — 0 new reads: people I follow, invite-link contacts, and people I've chatted with)
+  // 2) My Contacts (for New Chat sheet suggested list — 0 new reads)
   const connectedMembers = allMembers
     .filter(
       (m) =>
         m.id !== currentUser?.uid &&
         !(userProfile?.blockedUserIds || []).includes(m.id) &&
-        (m.id === SUPPORT_BOT_ID || isMemberInMyContacts(m.id) || (hasTextedMember(m.id) && !isPendingRequestMember(m.id)))
+        (m.id === SUPPORT_BOT_ID || isMemberInMyContacts(m.id) || hasTextedMember(m.id))
     )
     .sort((a, b) => {
       const onlineA = a.id === SUPPORT_BOT_ID || getCachedIsOnline(a.id) ? 1 : 0;
@@ -5775,11 +5818,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       if (onlineA !== onlineB) return onlineB - onlineA;
       return sortMembersByRecentActivity(a, b);
     });
-
-  // Top cluster bubbles: max 8 contacts/online friends arranged loosely around my center bubble
-  const clusterContacts = connectedMembers.slice(0, 8);
-  const leftClusterContacts = clusterContacts.slice(0, Math.ceil(clusterContacts.length / 2));
-  const rightClusterContacts = clusterContacts.slice(Math.ceil(clusterContacts.length / 2));
 
   // Build unified Inbox rows (combining DMs and Groups I am in)
   type UnifiedInboxRow =
@@ -5885,13 +5923,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const unarchivedInboxRows = allUnifiedInboxRows.filter((r) => !r.isArchived);
   const archivedInboxRows = allUnifiedInboxRows.filter((r) => r.isArchived);
   const unreadInboxRows = unarchivedInboxRows.filter((r) => r.unreadCount > 0);
-  const groupInboxRows = allUnifiedInboxRows.filter((r) => r.kind === 'group');
+  const groupInboxRows = unarchivedInboxRows.filter((r) => r.kind === 'group');
 
-  // Requests never create notification badges on the Inbox tab — only on the Requests tab
-  const pendingRequestsCount = requestChatMembers.length;
   const unreadConversationsCount = unreadInboxRows.length;
-  const inboxTabBadgeNumber =
-    unreadConversationsCount > 0 ? unreadConversationsCount : unarchivedInboxRows.length;
 
   // Total unread messages across non-request, non-muted inbox conversations for global nav badge
   const totalUnreadMessages = unarchivedInboxRows.reduce(
@@ -6326,27 +6360,31 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     isUnread: boolean;
   }) => {
     const { previewText, senderPrefix, mediaType, isUnread } = params;
-    const lower = (previewText || '').toLowerCase();
+    const trimmedLower = (previewText || '').trim().toLowerCase();
     const isPhoto =
       mediaType === 'image' ||
-      lower.startsWith('📷') ||
-      lower.includes('sent a photo') ||
-      lower.includes('shared a photo');
+      trimmedLower === 'photo' ||
+      trimmedLower.startsWith('📷') ||
+      trimmedLower.includes('sent a photo') ||
+      trimmedLower.includes('shared a photo');
     const isVideo =
       mediaType === 'video' ||
-      lower.startsWith('🎬') ||
-      lower.includes('sent a video') ||
-      lower.includes('video clip');
+      trimmedLower === 'video' ||
+      trimmedLower.startsWith('🎬') ||
+      trimmedLower.includes('sent a video') ||
+      trimmedLower.includes('video clip');
     const isAudio =
       mediaType === 'audio' ||
-      lower.startsWith('🎤') ||
-      lower.includes('voice note') ||
-      lower.includes('sent an audio');
+      trimmedLower === 'voice note' ||
+      trimmedLower.startsWith('🎤') ||
+      trimmedLower.includes('voice note') ||
+      trimmedLower.includes('sent an audio');
     const isFile =
       mediaType === 'file' ||
-      lower.startsWith('📎') ||
-      lower.includes('sent a file') ||
-      lower.includes('attachment');
+      trimmedLower === 'attachment' ||
+      trimmedLower.startsWith('📎') ||
+      trimmedLower.includes('sent a file') ||
+      trimmedLower.includes('attachment');
 
     const textWeightClass = isUnread
       ? 'font-extrabold text-[var(--text-primary)]'
@@ -6393,7 +6431,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   };
 
   return (
-    <div className="wavelink-chat-wrapper w-full max-w-full overflow-x-hidden">
+    <>
+      <div className="wavelink-chat-wrapper w-full max-w-full overflow-x-hidden">
       <div
         ref={chatShellRef}
         className="wavelink-chat-shell bg-[var(--bg-surface)] text-[var(--text-primary)] border-y lg:border border-[var(--border-hairline)] shadow-sm w-full max-w-full overflow-hidden"
@@ -6406,18 +6445,23 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             isMobileListScreenVisible ? 'flex' : 'hidden lg:flex'
           }`}
         >
-          {/* 1. TOP BAR: Round glass back button on left, centered title "Message", round glass "..." menu on right */}
+          {/* 1. TOP BAR: Back button, Title, Search (searches inside existing chats), and "..." menu */}
           <div
             ref={chatHomeHeaderRef}
             data-header-hidden={isMobileChatHeaderHidden ? 'true' : 'false'}
-            className="wavelink-chat-home-header wavelink-msg-glass-header px-3.5 py-3 shrink-0"
+            className="wavelink-chat-home-header wavelink-msg-glass-header px-3.5 py-3 shrink-0 space-y-2.5"
           >
             <div className="flex items-center justify-between gap-2 relative">
-              {/* Left: Round Glass Back Button */}
+              {/* Left: Back Button */}
               <button
                 type="button"
                 onClick={() => {
-                  if (inboxTab === 'archived' || inboxTab === 'groups') {
+                  if (isInboxSearchOpen) {
+                    setIsInboxSearchOpen(false);
+                    setSearchQuery('');
+                    return;
+                  }
+                  if (inboxTab === 'archived' || inboxTab === 'groups' || inboxTab === 'unread') {
                     setInboxTab('inbox');
                     return;
                   }
@@ -6425,32 +6469,55 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     new CustomEvent('wavelink:navigate', { detail: { tab: 'feed' } })
                   );
                 }}
-                className="wavelink-msg-glass-circle-btn"
-                title={inboxTab === 'archived' || inboxTab === 'groups' ? 'Back to Inbox' : 'Back to Home'}
+                className="wavelink-msg-glass-circle-btn cursor-pointer"
+                title={
+                  isInboxSearchOpen
+                    ? 'Close search'
+                    : inboxTab !== 'inbox'
+                    ? 'Back to Chats'
+                    : 'Back to Home'
+                }
                 aria-label="Back"
               >
                 <ArrowLeft size={18} />
               </button>
 
-              {/* Center: Title "Message" */}
+              {/* Center: Title */}
               <div className="flex flex-col items-center justify-center min-w-0 pointer-events-none">
                 <h2 className="font-extrabold text-[17px] tracking-tight text-[var(--text-primary)] leading-tight">
                   {inboxTab === 'archived'
                     ? 'Archived'
-                    : inboxTab === 'groups'
-                    ? 'Groups'
-                    : 'Message'}
+                    : 'Chats'}
                 </h2>
               </div>
 
-              {/* Right: Round Glass "..." Menu Button */}
-              <div className="relative">
+              {/* Right: Search Icon (existing chats) + "..." Menu Button */}
+              <div className="flex items-center gap-1.5 relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isInboxSearchOpen) {
+                      setIsInboxSearchOpen(false);
+                      setSearchQuery('');
+                    } else {
+                      setIsInboxSearchOpen(true);
+                      window.setTimeout(() => searchInputRef.current?.focus(), 40);
+                    }
+                  }}
+                  className="wavelink-msg-glass-circle-btn cursor-pointer"
+                  title="Search chats"
+                  aria-label="Search existing chats"
+                  aria-expanded={isInboxSearchOpen}
+                >
+                  {isInboxSearchOpen ? <X size={18} /> : <Search size={18} />}
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setShowInboxMoreMenu((prev) => !prev)}
-                  className="wavelink-msg-glass-circle-btn"
+                  className="wavelink-msg-glass-circle-btn cursor-pointer"
                   title="More options"
-                  aria-label="Message menu"
+                  aria-label="Chats menu"
                   aria-expanded={showInboxMoreMenu}
                 >
                   <MoreHorizontal size={19} />
@@ -6462,7 +6529,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       className="fixed inset-0 z-40"
                       onClick={() => setShowInboxMoreMenu(false)}
                     />
-                    <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-2xl py-1.5 z-50 text-xs font-bold text-[var(--text-primary)]">
+                    <div className="absolute right-0 top-full mt-2 w-56 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-sm py-1.5 z-50 text-xs font-bold text-[var(--text-primary)]">
                       <button
                         type="button"
                         onClick={() => {
@@ -6473,7 +6540,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           setNewGroupLogo(PRESET_LOGOS[0].url);
                           setIsCreateGroupOpen(true);
                         }}
-                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-[var(--bg-subtle)] transition text-left cursor-pointer"
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-[var(--bg-subtle)] text-left cursor-pointer"
                       >
                         <Users size={15} className="text-[var(--accent-primary)]" />
                         <span>New group</span>
@@ -6485,7 +6552,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           setShowInboxMoreMenu(false);
                           handleMarkAllAsRead();
                         }}
-                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-[var(--bg-subtle)] transition text-left cursor-pointer"
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-[var(--bg-subtle)] text-left cursor-pointer"
                       >
                         <CheckCheck size={15} className="text-emerald-500" />
                         <span>Mark all as read</span>
@@ -6495,17 +6562,13 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         type="button"
                         onClick={() => {
                           setShowInboxMoreMenu(false);
-                          setInboxTab((prev) => (prev === 'groups' ? 'inbox' : 'groups'));
+                          setNoteDraftText(myActiveNoteText || '');
+                          setIsNoteModalOpen(true);
                         }}
-                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 hover:bg-[var(--bg-subtle)] transition text-left cursor-pointer"
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-[var(--bg-subtle)] text-left cursor-pointer"
                       >
-                        <span className="flex items-center gap-2.5">
-                          <Hash size={15} className="text-[var(--accent-secondary)]" />
-                          <span>Groups</span>
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--bg-subtle)] text-[10px] font-extrabold text-[var(--text-secondary)]">
-                          {filteredGroups.length}
-                        </span>
+                        <MessageSquare size={15} className="text-[var(--accent-primary)]" />
+                        <span>{myActiveNoteText ? 'Edit 24h note' : 'Share 24h note'}</span>
                       </button>
 
                       <button
@@ -6514,7 +6577,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           setShowInboxMoreMenu(false);
                           setInboxTab((prev) => (prev === 'archived' ? 'inbox' : 'archived'));
                         }}
-                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 hover:bg-[var(--bg-subtle)] transition text-left cursor-pointer"
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 hover:bg-[var(--bg-subtle)] text-left cursor-pointer"
                       >
                         <span className="flex items-center gap-2.5">
                           <Archive size={15} className="text-amber-500" />
@@ -6535,7 +6598,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           setShowInboxMoreMenu(false);
                           setIsChatSettingsModalOpen(true);
                         }}
-                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-[var(--bg-subtle)] transition text-left cursor-pointer"
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-[var(--bg-subtle)] text-left cursor-pointer"
                       >
                         <SlidersHorizontal size={15} className="text-[var(--accent-primary)]" />
                         <span>Chat settings</span>
@@ -6545,6 +6608,33 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 )}
               </div>
             </div>
+
+            {isInboxSearchOpen && (
+              <div className="relative">
+                <Search
+                  size={15}
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)] pointer-events-none"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search inside your chats..."
+                  className="w-full min-h-[40px] pl-9 pr-9 py-2 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent-primary)] focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Scrollable Message Inbox Body with Pull-to-Refresh */}
@@ -6554,11 +6644,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               if (swipedRowId) setSwipedRowId(null);
             }}
             {...inboxPullToRefresh.bindTouchHandlers}
-            className="wavelink-chat-home-scroll flex-1 overflow-y-auto px-3.5 pt-2 space-y-3.5 pb-36"
+            className="wavelink-chat-home-scroll flex-1 overflow-y-auto px-3.5 pt-2.5 space-y-3 pb-36"
           >
             {(inboxPullToRefresh.pullDistance > 8 || inboxPullToRefresh.isRefreshing) && (
               <div
-                className="flex items-center justify-center overflow-hidden transition-transform duration-150"
+                className="flex items-center justify-center overflow-hidden"
                 style={{
                   height: `${Math.max(inboxPullToRefresh.pullDistance, inboxPullToRefresh.isRefreshing ? 40 : 0)}px`,
                 }}
@@ -6571,7 +6661,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   />
                   <span>
                     {inboxPullToRefresh.isRefreshing
-                      ? 'Refreshing inbox…'
+                      ? 'Refreshing chats…'
                       : inboxPullToRefresh.isReadyToRefresh
                       ? 'Release to refresh'
                       : 'Pull to refresh'}
@@ -6579,177 +6669,44 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 </span>
               </div>
             )}
-            {/* 2. FLOATING PROFILE BUBBLE CLUSTER ROW (my bigger center bubble with "+" & "Add note", surrounded by max 8 contacts/online friends) */}
-            <div className="wavelink-msg-bubble-cluster">
-              {/* Left cluster contacts (max 4) */}
-              {leftClusterContacts.map((person, idx) => {
-                const firstName = (((person?.displayName || person?.username || person?.email || 'User') + '').split(' ')[0] || 'User');
-                const isBot = person.id === SUPPORT_BOT_ID;
-                const contactNote = showNotesInInbox ? getActiveChatNoteText(person.chatNote) : null;
-                const offsetClass =
-                  idx % 2 === 0
-                    ? 'wavelink-msg-bubble-node--offset-up'
-                    : 'wavelink-msg-bubble-node--offset-down';
 
-                return (
-                  <button
-                    key={`cluster_left_${person.id}`}
-                    type="button"
-                    onClick={() => handleOpenMemberChat(person.id)}
-                    className={`wavelink-msg-bubble-node ${offsetClass} group`}
-                    title={`Chat with ${person.displayName}`}
-                  >
-                    {contactNote && (
-                      <span className="wavelink-msg-note-bubble" title={contactNote}>
-                        {contactNote}
-                      </span>
-                    )}
-                    <div className="wavelink-msg-bubble-ring transition-transform group-hover:scale-105 group-active:scale-95">
-                      <Avatar
-                        uid={person.id}
-                        src={
-                          person.photoURL ||
-                          `https://api.dicebear.com/7.x/shapes/svg?seed=${person.id}`
-                        }
-                        alt={person.displayName}
-                        fallbackName={person.displayName}
-                        size={48}
-                        showStatus={!isBot}
-                        targetProfile={person}
-                        imageClassName="border-2 border-[var(--bg-surface)]"
-                      />
-                      {isBot && (
-                        <span
-                          className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-[#22c55e] ring-2 ring-[var(--bg-surface)]"
-                          title="Online"
-                        />
-                      )}
-                    </div>
-                    <span className="text-[11px] font-bold text-[var(--text-primary)] max-w-[62px] truncate">
-                      {firstName}
-                    </span>
-                  </button>
-                );
-              })}
-
-              {/* Center: My Own Bigger Bubble with Gradient Ring, Presence Dot, "+" Badge, and Floating "Add note" Speech Bubble */}
-              {currentUser && (
+            {/* 2. TOP FILTER TABS: All, Unread, Groups */}
+            {inboxTab === 'archived' ? (
+              <div className="flex items-center justify-between px-1">
+                <span className="text-xs font-bold text-[var(--text-secondary)]">
+                  Archived conversations ({archivedInboxRows.length})
+                </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setNoteDraftText(myActiveNoteText || '');
-                    setIsNoteModalOpen(true);
-                  }}
-                  className="wavelink-msg-bubble-node wavelink-msg-bubble-node--center group"
-                  title={myActiveNoteText ? `Edit your note: "${myActiveNoteText}"` : 'Add a 24-hour note'}
+                  onClick={() => setInboxTab('inbox')}
+                  className="text-xs font-extrabold text-[var(--accent-primary)] cursor-pointer"
                 >
-                  {showNotesInInbox && (
-                    <span className="wavelink-msg-note-bubble">
-                      {myActiveNoteText || 'Add note'}
-                    </span>
-                  )}
-                  <div className="wavelink-msg-bubble-ring transition-transform group-hover:scale-105 group-active:scale-95">
-                    <Avatar
-                      uid={currentUser.uid}
-                      src={getBestAuthUserPhotoUrl(currentUser, userProfile)}
-                      alt={userProfile?.displayName || currentUser.displayName || 'You'}
-                      fallbackName={userProfile?.displayName || currentUser.displayName || 'You'}
-                      size={62}
-                      showStatus={true}
-                      targetProfile={userProfile || undefined}
-                      imageClassName="border-2 border-[var(--bg-surface)]"
-                    />
-                    <span
-                      className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full text-white flex items-center justify-center ring-2 ring-[var(--bg-surface)] shadow-md"
-                      style={{
-                        background:
-                          'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
-                      }}
-                    >
-                      <Plus size={12} strokeWidth={3} />
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-extrabold text-[var(--text-primary)] max-w-[68px] truncate">
-                    You
-                  </span>
+                  Back to All
                 </button>
-              )}
-
-              {/* Right cluster contacts (max 4) */}
-              {rightClusterContacts.map((person, idx) => {
-                const firstName = (((person?.displayName || person?.username || person?.email || 'User') + '').split(' ')[0] || 'User');
-                const isBot = person.id === SUPPORT_BOT_ID;
-                const contactNote = showNotesInInbox ? getActiveChatNoteText(person.chatNote) : null;
-                const offsetClass =
-                  idx % 2 === 0
-                    ? 'wavelink-msg-bubble-node--offset-down'
-                    : 'wavelink-msg-bubble-node--offset-up';
-
-                return (
-                  <button
-                    key={`cluster_right_${person.id}`}
-                    type="button"
-                    onClick={() => handleOpenMemberChat(person.id)}
-                    className={`wavelink-msg-bubble-node ${offsetClass} group`}
-                    title={`Chat with ${person.displayName}`}
-                  >
-                    {contactNote && (
-                      <span className="wavelink-msg-note-bubble" title={contactNote}>
-                        {contactNote}
-                      </span>
-                    )}
-                    <div className="wavelink-msg-bubble-ring transition-transform group-hover:scale-105 group-active:scale-95">
-                      <Avatar
-                        uid={person.id}
-                        src={
-                          person.photoURL ||
-                          `https://api.dicebear.com/7.x/shapes/svg?seed=${person.id}`
-                        }
-                        alt={person.displayName}
-                        fallbackName={person.displayName}
-                        size={48}
-                        showStatus={!isBot}
-                        targetProfile={person}
-                        imageClassName="border-2 border-[var(--bg-surface)]"
-                      />
-                      {isBot && (
-                        <span
-                          className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-[#22c55e] ring-2 ring-[var(--bg-surface)]"
-                          title="Online"
-                        />
-                      )}
-                    </div>
-                    <span className="text-[11px] font-bold text-[var(--text-primary)] max-w-[62px] truncate">
-                      {firstName}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* 3. GLASS SEGMENTED PILL WITH 3 TABS: "Inbox <count>", "Unread", and "Requests" */}
-            <div className="space-y-2">
-              <div className="wavelink-msg-segmented-pill" role="tablist" aria-label="Message tabs">
-                {/* Tab 1: Inbox <count> (count of conversations with unread messages, or total if zero unread) */}
+              </div>
+            ) : (
+              <div className="wavelink-msg-segmented-pill" role="tablist" aria-label="Chat filter tabs">
+                {/* Tab 1: All */}
                 <button
                   type="button"
                   role="tab"
                   aria-selected={inboxTab === 'inbox'}
+                  data-active={inboxTab === 'inbox' ? 'true' : 'false'}
                   onClick={() => setInboxTab('inbox')}
                   className="wavelink-msg-segmented-tab"
                 >
-                  <span>Inbox</span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded-full text-[11px] font-black leading-none ${
-                      inboxTab === 'inbox'
-                        ? 'bg-white/25 text-white'
-                        : unreadConversationsCount > 0
-                        ? 'bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
-                        : 'bg-white/10 text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {inboxTabBadgeNumber}
-                  </span>
+                  <span>All</span>
+                  {unarchivedInboxRows.length > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[11px] font-black leading-none ${
+                        inboxTab === 'inbox'
+                          ? 'bg-white/25 text-white'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {unarchivedInboxRows.length}
+                    </span>
+                  )}
                 </button>
 
                 {/* Tab 2: Unread */}
@@ -6757,6 +6714,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={inboxTab === 'unread'}
+                  data-active={inboxTab === 'unread' ? 'true' : 'false'}
                   onClick={() => setInboxTab('unread')}
                   className="wavelink-msg-segmented-tab"
                 >
@@ -6766,7 +6724,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
                         inboxTab === 'unread'
                           ? 'bg-white/25 text-white'
-                          : 'bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]'
+                          : 'bg-[#F97316] text-white'
                       }`}
                     >
                       {unreadConversationsCount}
@@ -6774,279 +6732,88 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   )}
                 </button>
 
-                {/* Tab 3: Requests (with small count badge + dot when new; never adds to Inbox badge) */}
+                {/* Tab 3: Groups */}
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={inboxTab === 'requests'}
-                  onClick={() => setInboxTab('requests')}
-                  className="wavelink-msg-segmented-tab relative"
+                  aria-selected={inboxTab === 'groups'}
+                  data-active={inboxTab === 'groups' ? 'true' : 'false'}
+                  onClick={() => setInboxTab('groups')}
+                  className="wavelink-msg-segmented-tab"
                 >
-                  <span>Requests</span>
-                  {pendingRequestsCount > 0 && (
-                    <span className="inline-flex items-center gap-1">
-                      <span
-                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
-                          inboxTab === 'requests'
-                            ? 'bg-white/25 text-white'
-                            : 'bg-rose-500 text-white'
-                        }`}
-                      >
-                        {pendingRequestsCount}
-                      </span>
+                  <span>Groups</span>
+                  {groupInboxRows.length > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                        inboxTab === 'groups'
+                          ? 'bg-white/25 text-white'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {groupInboxRows.length}
                     </span>
                   )}
                 </button>
               </div>
+            )}
 
-              {/* Filter chip strip for Groups, New Group, Archived, and quick search filter */}
-              <div className="flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setInboxTab((prev) => (prev === 'groups' ? 'inbox' : 'groups'))}
-                    className={`min-h-[32px] px-3 py-1 rounded-full text-[11px] font-extrabold border transition flex items-center gap-1.5 cursor-pointer ${
-                      inboxTab === 'groups'
-                        ? 'bg-[var(--accent-primary)] text-white border-transparent shadow-2xs'
-                        : 'bg-[var(--bg-subtle)]/80 text-[var(--text-secondary)] border-[var(--border-hairline)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Users size={12} />
-                    <span>Groups ({filteredGroups.length})</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
+            {/* 3. EXISTING CONVERSATIONS LIST (Never lists unchatted platform users) */}
+            <div className="space-y-2">
+              {isLoadingConversations ? (
+                <ChatInboxSkeletonList count={5} />
+              ) : visibleInboxRows.length === 0 ? (
+                <EmptyState
+                  icon={<MessageSquare size={24} />}
+                  title={
+                    isSearchingUsers
+                      ? 'No matching conversations'
+                      : inboxTab === 'unread'
+                      ? 'No unread messages'
+                      : inboxTab === 'archived'
+                      ? 'No archived chats'
+                      : inboxTab === 'groups'
+                      ? 'No groups yet'
+                      : 'You have no conversation yet'
+                  }
+                  description={
+                    isSearchingUsers
+                      ? 'Try searching another name, @username, or message keyword.'
+                      : inboxTab === 'unread'
+                      ? 'You are all caught up with your messages.'
+                      : inboxTab === 'archived'
+                      ? 'Archived conversations will appear here.'
+                      : inboxTab === 'groups'
+                      ? 'Create a group to chat with several people together.'
+                      : 'Begin a conversation and stay in touch with the people who matter.'
+                  }
+                  actionLabel={
+                    isSearchingUsers
+                      ? 'Clear search'
+                      : inboxTab === 'groups'
+                      ? 'New group'
+                      : inboxTab === 'unread' || inboxTab === 'archived'
+                      ? 'Back to All'
+                      : 'Create new chat'
+                  }
+                  onAction={() => {
+                    if (isSearchingUsers) {
+                      setSearchQuery('');
+                    } else if (inboxTab === 'groups') {
                       setSelectedMemberIds([]);
                       setNewGroupName('');
                       setNewGroupDesc('');
                       setNewGroupLogo(PRESET_LOGOS[0].url);
                       setIsCreateGroupOpen(true);
-                    }}
-                    className="min-h-[32px] px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-[var(--bg-subtle)]/80 text-[var(--accent-primary)] border border-[var(--border-hairline)] hover:border-[var(--accent-primary)] transition flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus size={12} />
-                    <span>New Group</span>
-                  </button>
-
-                  {archivedInboxRows.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setInboxTab((prev) => (prev === 'archived' ? 'inbox' : 'archived'))
-                      }
-                      className={`min-h-[32px] px-2.5 py-1 rounded-full text-[11px] font-extrabold border transition flex items-center gap-1 cursor-pointer ${
-                        inboxTab === 'archived'
-                          ? 'bg-amber-500 text-white border-transparent'
-                          : 'bg-[var(--bg-subtle)]/80 text-[var(--text-secondary)] border-[var(--border-hairline)]'
-                      }`}
-                    >
-                      <Archive size={11} />
-                      <span>Archived ({archivedInboxRows.length})</span>
-                    </button>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsNewChatSheetOpen(true);
-                    setTimeout(() => newChatInputRef.current?.focus(), 60);
+                    } else if (inboxTab === 'unread' || inboxTab === 'archived') {
+                      setInboxTab('inbox');
+                    } else {
+                      setIsNewChatSheetOpen(true);
+                      setTimeout(() => newChatInputRef.current?.focus(), 60);
+                    }
                   }}
-                  className="min-h-[32px] px-2.5 py-1 rounded-full text-[11px] font-bold bg-[var(--bg-subtle)]/80 text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-hairline)] transition flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  title="Search chats or people (Ctrl+K)"
-                >
-                  <Search size={12} />
-                  <span>Search</span>
-                </button>
-              </div>
-            </div>
-
-            {/* 4. THE LIST: REQUESTS TAB vs INBOX / UNREAD / GROUPS / ARCHIVED ROWS */}
-            {inboxTab === 'requests' ? (
-              <div className="space-y-2.5">
-                <div className="px-1 flex items-center justify-between">
-                  <p className="text-[11px] font-bold text-[var(--text-secondary)]">
-                    Messages from people you don&apos;t follow appear here (max 2 messages until you accept).
-                  </p>
-                </div>
-
-                {requestChatMembers.length === 0 ? (
-                  <div className="p-7 rounded-3xl bg-[var(--bg-surface)]/60 border border-[var(--border-hairline)] text-center space-y-2">
-                    <div className="w-12 h-12 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center mx-auto text-[var(--text-secondary)]">
-                      <MailOpen size={22} />
-                    </div>
-                    <p className="text-sm font-extrabold text-[var(--text-primary)]">
-                      No message requests
-                    </p>
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      When someone outside your contacts sends you a message, you can preview, accept, or delete it here.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {requestChatMembers.map((member) => {
-                      if (!currentUser) return null;
-                      const dmId = computeDmConversationId(currentUser.uid, member.id);
-                      const meta = channelMetaMap[dmId];
-                      const latest = latestMessageByChannel[dmId];
-                      const previewText = latest?.text || meta?.lastMessageText || 'Sent you a message request';
-                      const timeLabel = formatCompactConvoTime(
-                        latest?.createdAt || meta?.lastMessageAt || meta?.updatedAt
-                      );
-
-                      return (
-                        <div
-                          key={`req_${dmId}`}
-                          className="p-3.5 rounded-3xl bg-[var(--bg-surface)]/85 border border-[var(--border-hairline)] space-y-3 shadow-xs"
-                        >
-                          <div
-                            onClick={() => handleOpenMemberChat(member.id)}
-                            role="button"
-                            tabIndex={0}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') handleOpenMemberChat(member.id);
-                            }}
-                            className="flex items-center gap-3.5 cursor-pointer"
-                          >
-                            <div
-                              className="wavelink-msg-bubble-ring shrink-0"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openProfileSheet({ uid: member.id, initialProfile: member });
-                              }}
-                            >
-                              <Avatar
-                                uid={member.id}
-                                src={
-                                  member.photoURL ||
-                                  `https://api.dicebear.com/7.x/shapes/svg?seed=${member.id}`
-                                }
-                                alt={member.displayName}
-                                fallbackName={member.displayName}
-                                size={56}
-                                showStatus={true}
-                                targetProfile={member}
-                                imageClassName="border-2 border-[var(--bg-surface)]"
-                              />
-                            </div>
-
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-extrabold text-sm text-[var(--text-primary)] truncate">
-                                  {member.displayName}
-                                </span>
-                                {timeLabel && (
-                                  <span className="text-[11px] font-bold text-[var(--text-secondary)] shrink-0">
-                                    {timeLabel}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-[11px] font-semibold text-[var(--text-secondary)] truncate">
-                                {member.username || '@waver'}
-                              </p>
-                              <p className="text-xs font-extrabold text-[var(--text-primary)] truncate mt-1">
-                                {previewText}
-                              </p>
-                            </div>
-                          </div>
-
-                          {/* Request Action Buttons: Accept, Delete, Block / Report */}
-                          <div className="grid grid-cols-3 gap-2 pt-1">
-                            <button
-                              type="button"
-                              onClick={() => handleAcceptChatRequest(member)}
-                              className="min-h-[38px] px-3 py-1.5 rounded-xl text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-2xs transition active:scale-95 cursor-pointer"
-                              style={{
-                                background:
-                                  'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
-                              }}
-                            >
-                              <Check size={14} />
-                              <span>Accept</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteChannelId(dmId)}
-                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-rose-500/15 text-[var(--text-primary)] hover:text-rose-500 border border-[var(--border-hairline)] text-xs font-extrabold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
-                            >
-                              <Trash2 size={13} />
-                              <span>Delete</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await toggleBlockUser(member.id);
-                                await reportContent({
-                                  targetType: 'user',
-                                  targetId: member.id,
-                                  reason: 'Unwanted message request / spam'
-                                }).catch(() => {});
-                                await handleDeleteConversationForMe(dmId);
-                              }}
-                              className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/25 text-xs font-extrabold flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer"
-                            >
-                              <Ban size={13} />
-                              <span>Block</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            ) : (
-              /* INBOX / UNREAD / GROUPS / ARCHIVED LIST */
-              <div className="space-y-2">
-                {isLoadingConversations ? (
-                  <ChatInboxSkeletonList count={5} />
-                ) : visibleInboxRows.length === 0 ? (
-                  <EmptyState
-                    icon={<MessageSquare size={24} />}
-                    title={
-                      inboxTab === 'unread'
-                        ? 'All caught up!'
-                        : inboxTab === 'archived'
-                        ? 'No archived chats'
-                        : inboxTab === 'groups'
-                        ? 'No groups yet'
-                        : 'No messages yet — Start a conversation'
-                    }
-                    description={
-                      inboxTab === 'unread'
-                        ? 'You have zero unread messages right now.'
-                        : inboxTab === 'groups'
-                        ? 'Create a group to chat with your circle together.'
-                        : 'Start a conversation with a contact or search for someone on WaveLink.'
-                    }
-                    actionLabel={
-                      inboxTab === 'groups'
-                        ? 'Create a Group'
-                        : inboxTab === 'unread' || inboxTab === 'archived'
-                        ? 'Back to Inbox'
-                        : 'Start a conversation'
-                    }
-                    onAction={() => {
-                      if (inboxTab === 'groups') {
-                        setSelectedMemberIds([]);
-                        setNewGroupName('');
-                        setNewGroupDesc('');
-                        setNewGroupLogo(PRESET_LOGOS[0].url);
-                        setIsCreateGroupOpen(true);
-                      } else if (inboxTab === 'unread' || inboxTab === 'archived') {
-                        setInboxTab('inbox');
-                      } else {
-                        setIsNewChatSheetOpen(true);
-                        setTimeout(() => newChatInputRef.current?.focus(), 60);
-                      }
-                    }}
-                  />
-                ) : (
-                  <div className="space-y-2">
+                />
+              ) : (
+                <div className="space-y-2">
                     {visibleInboxRows.map((row, rowIdx) => {
                       if (!currentUser) return null;
                       const { channelId, unreadCount, isPinned, isMuted } = row;
@@ -7386,12 +7153,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                               <div className="wavelink-msg-bubble-ring">
                                 <Avatar
                                   uid={member.id}
-                                  src={
-                                    member.photoURL ||
-                                    `https://api.dicebear.com/7.x/shapes/svg?seed=${member.id}`
-                                  }
-                                  alt={member.displayName || 'User'}
-                                  fallbackName={member.displayName || 'User'}
+                                  src={member.photoURL || undefined}
+                                  alt={getSafeUserDisplayName(member)}
+                                  fallbackName={getSafeUserDisplayName(member)}
                                   size={56}
                                   showStatus={member.id !== SUPPORT_BOT_ID}
                                   targetProfile={member}
@@ -7533,39 +7297,39 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   </div>
                 )}
               </div>
-            )}
+            </div>
           </div>
 
-          {/* 5. FLOATING GLASS "NEW CHAT" BUTTON (bottom-right, above floating nav) */}
+          {/* 4. FLOATING ROUND "+" BUTTON (bottom-right, above bottom navigation bar) */}
           <button
             type="button"
             onClick={() => {
               setIsNewChatSheetOpen(true);
               setTimeout(() => newChatInputRef.current?.focus(), 60);
             }}
-            className="wavelink-floating-new-chat-btn absolute bottom-5 right-4 z-20 min-h-[48px] px-4.5 py-2.5 rounded-full text-white font-extrabold text-xs flex items-center gap-2 shadow-xl transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer border border-white/25"
+            className="wavelink-floating-new-chat-btn absolute bottom-5 right-4 z-20 w-14 h-14 min-w-[56px] min-h-[56px] rounded-full text-white flex items-center justify-center cursor-pointer"
             style={{
-              background: 'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
+              background: 'var(--accent-primary)'
             }}
-            title="Start a new chat (Ctrl+K)"
+            title="New chat (Ctrl+K)"
+            aria-label="New chat"
           >
-            <MessageSquare size={16} />
-            <span>New chat</span>
+            <Plus size={24} strokeWidth={2.4} />
           </button>
 
           {/* =====================================================================
-              MODAL A: NEW CHAT SEARCH SHEET (My Contacts first + >=2 char prefix search)
+              MODAL A: NEW CHAT SEARCH SHEET (250ms debounced platform user search)
              ===================================================================== */}
           {isNewChatSheetOpen && (
-            <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-0 sm:p-4">
-              <div className="w-full sm:max-w-md max-h-[86dvh] rounded-t-3xl sm:rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-2xl flex flex-col overflow-hidden">
+            <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4">
+              <div className="w-full sm:max-w-md max-h-[86dvh] rounded-t-3xl sm:rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] flex flex-col overflow-hidden">
                 <div className="px-4 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
                   <div>
                     <h3 className="font-extrabold text-base text-[var(--text-primary)]">
                       New chat
                     </h3>
                     <p className="text-[11px] text-[var(--text-secondary)]">
-                      Select a contact or search by name / @handle
+                      Pick a person or search everyone on WaveLink
                     </p>
                   </div>
                   <button
@@ -7581,7 +7345,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   </button>
                 </div>
 
-                {/* Search Input (queries Firestore ONLY after >= 2 characters, limit 10, debounced 400ms) */}
+                {/* Search Input + Quick Actions */}
                 <div className="p-3.5 border-b border-[var(--border-hairline)] space-y-2.5">
                   <div className="relative">
                     <Search
@@ -7593,21 +7357,22 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       type="text"
                       value={newChatSearchQuery}
                       onChange={(e) => setNewChatSearchQuery(e.target.value)}
-                      placeholder="Search by name, @username, or email..."
+                      placeholder="Search name or @username"
                       className="w-full min-h-[44px] pl-10 pr-9 py-2 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent-primary)] focus:outline-none"
                     />
                     {newChatSearchQuery && (
                       <button
                         type="button"
                         onClick={() => setNewChatSearchQuery('')}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                        aria-label="Clear search"
                       >
                         <X size={14} />
                       </button>
                     )}
                   </div>
 
-                  {/* Quick Actions: New Group & Invite Link */}
+                  {/* Quick Actions: New group & Invite friend link */}
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -7619,10 +7384,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         setNewGroupLogo(PRESET_LOGOS[0].url);
                         setIsCreateGroupOpen(true);
                       }}
-                      className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)] border border-[var(--border-hairline)] text-xs font-extrabold text-[var(--text-primary)] flex items-center justify-center gap-1.5 transition cursor-pointer"
+                      className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)] border border-[var(--border-hairline)] text-xs font-extrabold text-[var(--text-primary)] flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Users size={14} className="text-[var(--accent-primary)]" />
-                      <span>New Group</span>
+                      <span>New group</span>
                     </button>
 
                     <button
@@ -7640,16 +7405,16 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                             });
                           } else {
                             await navigator.clipboard.writeText(inviteUrl);
-                            showGlobalToast('Invite link copied! Friends who join are added to your contacts.');
+                            showGlobalToast('Invite link copied!');
                           }
                         } catch {
                           // ignore share cancel
                         }
                       }}
-                      className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)] border border-[var(--border-hairline)] text-xs font-extrabold text-[var(--text-primary)] flex items-center justify-center gap-1.5 transition cursor-pointer"
+                      className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:border-[var(--accent-primary)] border border-[var(--border-hairline)] text-xs font-extrabold text-[var(--text-primary)] flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Share2 size={14} className="text-[var(--accent-secondary)]" />
-                      <span>Invite Friend Link</span>
+                      <span>Invite friend link</span>
                     </button>
                   </div>
                 </div>
@@ -8249,12 +8014,12 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       updateUserProfile({ showChatNotes: next }).catch(() => {});
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
-                      showNotesInInbox
+                      userProfile?.showChatNotes !== false
                         ? 'bg-[var(--accent-primary)] text-white'
                         : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-hairline)]'
                     }`}
                   >
-                    {showNotesInInbox ? 'ON' : 'OFF'}
+                    {userProfile?.showChatNotes !== false ? 'ON' : 'OFF'}
                   </button>
                 </div>
 
@@ -8426,10 +8191,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   <div className="wavelink-mobile-convo-avatar-ring relative">
                     <Avatar
                       uid={directRecipient.id}
-                      src={
-                        directRecipient.photoURL ||
-                        `https://api.dicebear.com/7.x/shapes/svg?seed=${directRecipient.id}`
-                      }
+                      src={directRecipient.photoURL || undefined}
                       alt={directRecipient.displayName || 'User'}
                       fallbackName={directRecipient.displayName || 'User'}
                       size={36}
@@ -8825,10 +8587,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     >
                       <Avatar
                         uid={directRecipient.id}
-                        src={
-                          directRecipient.photoURL ||
-                          `https://api.dicebear.com/7.x/shapes/svg?seed=${directRecipient.id}`
-                        }
+                        src={directRecipient.photoURL || undefined}
                         alt={directRecipient.displayName || 'User'}
                         fallbackName={directRecipient.displayName || 'User'}
                         size={38}
@@ -9466,10 +9225,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                       {!isOwn && (
                         <Avatar
                           uid={msg.senderId}
-                          src={
-                            msg.senderPhotoURL ||
-                            `https://api.dicebear.com/7.x/shapes/svg?seed=${msg.senderId}`
-                          }
+                          src={msg.senderPhotoURL || undefined}
                           alt={msg.senderName}
                           fallbackName={msg.senderName}
                           size={32}
@@ -9595,7 +9351,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           style={
                             !msg.isDeleted && isOwn
                               ? {
-                                  background: 'var(--chat-sent-bg, #2563EB)',
+                                  background: 'var(--chat-sent-bg, var(--accent-primary))',
                                   color: 'var(--chat-sent-text, #FFFFFF)'
                                 }
                               : undefined
@@ -9627,7 +9383,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleSaveEdit(msg.id)}
-                                  className="px-3 py-1 rounded-lg bg-white text-[#2563EB] font-bold shadow-2xs"
+                                  className="px-3 py-1 rounded-lg bg-white text-[var(--accent-primary)] font-bold"
                                 >
                                   Save
                                 </button>
@@ -9956,10 +9712,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     <Avatar
                       key={typer.userId}
                       uid={typer.userId}
-                      src={
-                        typer.photoURL ||
-                        `https://api.dicebear.com/7.x/shapes/svg?seed=${typer.userId}`
-                      }
+                      src={typer.photoURL || undefined}
                       alt={typer.name}
                       fallbackName={typer.name}
                       size={28}
@@ -10676,7 +10429,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         void handleSendMessage();
                       }}
                       style={{
-                        background: 'var(--chat-sent-bg, #2563EB)'
+                        background: 'var(--chat-sent-bg, var(--accent-primary))'
                       }}
                       className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full text-white font-bold flex items-center justify-center shrink-0 cursor-pointer touch-manipulation"
                       title="Send message"
@@ -10726,10 +10479,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 >
                   <Avatar
                     uid={directRecipient.id}
-                    src={
-                      directRecipient.photoURL ||
-                      `https://api.dicebear.com/7.x/shapes/svg?seed=${directRecipient.id}`
-                    }
+                    src={directRecipient.photoURL || undefined}
                     alt={directRecipient.displayName || 'User'}
                     fallbackName={directRecipient.displayName || 'User'}
                     size={80}
@@ -11171,10 +10921,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           <div className="flex items-center gap-2.5">
                             <Avatar
                               uid={member.id}
-                              src={
-                                member.photoURL ||
-                                `https://api.dicebear.com/7.x/shapes/svg?seed=${member.id}`
-                              }
+                              src={member.photoURL || undefined}
                               alt={member.displayName || 'User'}
                               fallbackName={member.displayName || 'User'}
                               size={28}
@@ -11457,10 +11204,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         <div className="flex items-center gap-2.5">
                           <Avatar
                             uid={mId}
-                            src={
-                              photo ||
-                              `https://api.dicebear.com/7.x/shapes/svg?seed=${mId}`
-                            }
+                            src={photo || undefined}
                             alt={name}
                             fallbackName={name}
                             size={32}
@@ -11753,6 +11497,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };

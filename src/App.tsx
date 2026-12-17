@@ -973,11 +973,13 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       (snap) => {
         if (snap.empty) {
           initialSnapshotHandled = true;
+          lastSeenTopPostId = null;
+          setHasNewPosts(false);
           return;
         }
         const newestDoc = snap.docs[0];
         const data = newestDoc.data();
-        if (!data || data.isRemoved) {
+        if (!data || data.isRemoved || data.isArchived) {
           initialSnapshotHandled = true;
           return;
         }
@@ -1019,7 +1021,15 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       },
       () => {}
     );
-    return () => unsub();
+    const handleResetIndicator = () => {
+      lastSeenTopPostId = null;
+      setHasNewPosts(false);
+    };
+    window.addEventListener('wavelink:feed-reset', handleResetIndicator);
+    return () => {
+      unsub();
+      window.removeEventListener('wavelink:feed-reset', handleResetIndicator);
+    };
   }, [currentUser?.uid]);
 
   const markFeedVisitedNow = useCallback(() => {

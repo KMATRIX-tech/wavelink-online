@@ -44,6 +44,7 @@ import { SongSelectorModal } from './SongSelectorModal';
 import { emitAppToast } from './ui';
 import { useBottomSheetLock } from '../utils/sheetLock';
 import { OnlineSong, Post } from '../types';
+import { VideoDisplayMode, isNearVertical9By16 } from '../services/dataSaverService';
 import {
   Sparkles,
   Video,
@@ -206,6 +207,8 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
   const [volume, setVolume] = useState<number>(100);
   const [customCoverDataUrl, setCustomCoverDataUrl] = useState<string>('');
   const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(true);
+  const [videoDisplayMode, setVideoDisplayMode] = useState<VideoDisplayMode>('fit');
+  const hasManualVideoDisplayModeRef = useRef<boolean>(false);
 
   // Step 3 (Post) state
   const [caption, setCaption] = useState<string>('');
@@ -376,6 +379,8 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
     setErrorMsg(null);
     setCachedUploadedMediaUrl('');
     setCachedUploadedThumbUrl('');
+    hasManualVideoDisplayModeRef.current = false;
+    setVideoDisplayMode('fit');
 
     try {
       if (!file) {
@@ -765,6 +770,9 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
   const handleVideoLoadedMetadata = () => {
     const vid = videoPreviewRef.current;
     if (!vid) return;
+    if (!hasManualVideoDisplayModeRef.current && vid.videoWidth > 0 && vid.videoHeight > 0) {
+      setVideoDisplayMode(isNearVertical9By16(vid.videoWidth, vid.videoHeight) ? 'fill' : 'fit');
+    }
     const dur = Math.max(1, Math.min(maxAllowedSeconds, Math.floor(vid.duration || 15)));
     setVideoDuration(dur);
     setTrimStart(0);
@@ -1180,6 +1188,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
           trimStart,
           trimEnd,
           aspectRatio,
+          videoDisplayMode: mediaType === 'video' ? videoDisplayMode : undefined,
           audience,
           allowComments: commentsOn,
           hashtags: extractedHashtags,
@@ -1215,6 +1224,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
           trimStart,
           trimEnd,
           aspectRatio,
+          videoDisplayMode: mediaType === 'video' ? videoDisplayMode : undefined,
           audience,
           allowComments: commentsOn,
           hashtags: extractedHashtags,
@@ -1323,7 +1333,9 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
               }
             }}
             style={{ filter: activeFilterCss }}
-            className="w-full h-full object-contain cursor-pointer"
+            className={`w-full h-full ${
+              videoDisplayMode === 'fill' ? 'object-cover' : 'object-contain'
+            } cursor-pointer`}
           />
           <button
             type="button"
@@ -1338,11 +1350,46 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
                 setIsVideoPlaying(false);
               }
             }}
-            className="absolute bottom-3 left-3 px-2.5 py-1 rounded-full bg-black/70 text-white text-xs font-bold flex items-center gap-1.5"
+            className="absolute bottom-3 left-3 px-2.5 py-1 rounded-full bg-black/75 border border-white/15 text-white text-xs font-bold flex items-center gap-1.5"
           >
             {isVideoPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
             <span>{Math.max(1, Math.round(trimEnd - trimStart))}s</span>
           </button>
+
+          {/* Fit / Fill Preview Toggle */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute bottom-3 right-3 z-20 inline-flex items-center rounded-full bg-black/80 border border-white/20 p-0.5"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                hasManualVideoDisplayModeRef.current = true;
+                setVideoDisplayMode('fit');
+              }}
+              className={`px-3 py-1 rounded-full text-xs font-extrabold cursor-pointer ${
+                videoDisplayMode === 'fit'
+                  ? 'bg-white text-black'
+                  : 'text-white/80 hover:text-white'
+              }`}
+            >
+              Fit
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                hasManualVideoDisplayModeRef.current = true;
+                setVideoDisplayMode('fill');
+              }}
+              className={`px-3 py-1 rounded-full text-xs font-extrabold cursor-pointer ${
+                videoDisplayMode === 'fill'
+                  ? 'bg-white text-black'
+                  : 'text-white/80 hover:text-white'
+              }`}
+            >
+              Fill
+            </button>
+          </div>
         </div>
       ) : previewUrl ? (
         <img

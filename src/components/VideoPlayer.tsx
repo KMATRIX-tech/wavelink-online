@@ -4,7 +4,11 @@ import {
   useDataSaver,
   shouldBlockVideoAutoplay,
   getOptimizedVideoUrl,
-  getOptimizedImagePreviewUrl
+  getOptimizedImagePreviewUrl,
+  VideoDisplayMode,
+  resolveVideoDisplayMode,
+  setSessionVideoDisplayMode,
+  useSessionVideoDisplayMode
 } from '../services/dataSaverService';
 import { useLanguage } from '../context/LanguageContext';
 import {
@@ -32,6 +36,7 @@ export interface VideoPlayerProps {
   videoWidth?: number;
   videoHeight?: number;
   aspectRatio?: '1:1' | '4:5' | '9:16' | number;
+  videoDisplayMode?: VideoDisplayMode;
   className?: string;
   autoPlayOnVisible?: boolean;
   defaultMuted?: boolean;
@@ -272,6 +277,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   videoWidth,
   videoHeight,
   aspectRatio,
+  videoDisplayMode,
   className = '',
   autoPlayOnVisible = true,
   defaultMuted = true,
@@ -286,6 +292,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   fullQualityPoster = false,
   fillCard = false
 }) => {
+  const sessionDisplayMode = useSessionVideoDisplayMode();
   const instanceIdRef = useRef<string>(
     `vp_${postId}_${Math.random().toString(36).substring(2, 8)}`
   );
@@ -914,13 +921,41 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     ? Math.max(0.5625, Math.min(1.91, naturalRatio))
     : 16 / 9;
 
+  const resolvedVideoWidth = naturalSize?.width || videoWidth;
+  const resolvedVideoHeight = naturalSize?.height || videoHeight;
+  const effectiveDisplayMode = resolveVideoDisplayMode({
+    width: resolvedVideoWidth,
+    height: resolvedVideoHeight,
+    postMode: videoDisplayMode,
+    sessionMode: sessionDisplayMode,
+  });
+  const mediaObjectFitClass =
+    effectiveDisplayMode === 'fill' ? 'object-cover' : 'object-contain';
+
+  // Fixed feed container ratios (16:9 for wide videos, 4:5 for tall videos) so layout never jumps
+  const isWideFeedCard = Boolean(videoWidth && videoHeight && videoWidth > videoHeight);
+  const fixedContainerAspectRatio = isFullscreen
+    ? undefined
+    : fillCard
+    ? isWideFeedCard
+      ? '16 / 9'
+      : '4 / 5'
+    : String(clampedRatio);
+
+  const handleToggleFitFill = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const nextMode: VideoDisplayMode = effectiveDisplayMode === 'fill' ? 'fit' : 'fill';
+    setSessionVideoDisplayMode(nextMode);
+    revealControlsWithTimer();
+  };
+
   return (
     <div
       ref={containerRef}
       onClick={handleVideoSurfaceTap}
       style={
         {
-          aspectRatio: isFullscreen ? undefined : fillCard ? '4 / 5' : String(clampedRatio),
+          aspectRatio: fixedContainerAspectRatio,
           maxHeight: isFullscreen ? '100dvh' : fillCard ? 'none' : '72dvh',
           contain: 'layout paint',
           isolation: 'isolate',
@@ -1020,9 +1055,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
             }
           }}
-          className={`relative z-[2] w-full h-full ${
-            fillCard && !isFullscreen ? 'object-cover' : 'object-contain'
-          } block pointer-events-none`}
+          className={`relative z-[2] w-full h-full ${mediaObjectFitClass} block pointer-events-none`}
         />
       )}
 
@@ -1074,9 +1107,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             setHasError(true);
             setIsBuffering(false);
           }}
-          className={`relative z-[2] w-full h-full ${
-            fillCard && !isFullscreen ? 'object-cover' : 'object-contain'
-          } block`}
+          className={`relative z-[2] w-full h-full ${mediaObjectFitClass} block`}
         />
       ) : (
         !posterUrl && (
@@ -1141,6 +1172,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <span>AI info</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={handleToggleFitFill}
+              data-display-mode={effectiveDisplayMode}
+              aria-label={
+                effectiveDisplayMode === 'fill'
+                  ? 'Video mode Fill. Tap to switch to Fit'
+                  : 'Video mode Fit. Tap to switch to Fill'
+              }
+              title={effectiveDisplayMode === 'fill' ? 'Fill (tap for Fit)' : 'Fit (tap for Fill)'}
+              className="min-h-[38px] px-2.5 py-1 rounded-full bg-black/75 border border-white/20 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
+            >
+              <span>{effectiveDisplayMode === 'fill' ? 'Fill' : 'Fit'}</span>
+            </button>
             <button
               type="button"
               onClick={handleToggleSound}
@@ -1260,6 +1305,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </span>
               )
             )}
+
+            <button
+              type="button"
+              onClick={handleToggleFitFill}
+              data-display-mode={effectiveDisplayMode}
+              aria-label={
+                effectiveDisplayMode === 'fill'
+                  ? 'Video mode Fill. Tap to switch to Fit'
+                  : 'Video mode Fit. Tap to switch to Fill'
+              }
+              title={effectiveDisplayMode === 'fill' ? 'Fill (tap for Fit)' : 'Fit (tap for Fill)'}
+              className="min-h-[36px] px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-extrabold text-white shrink-0 cursor-pointer"
+            >
+              {effectiveDisplayMode === 'fill' ? 'Fill' : 'Fit'}
+            </button>
 
             <button
               type="button"

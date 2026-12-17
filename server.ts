@@ -33,10 +33,15 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore as getClientFirestore,
+  collection as clientCollection,
   doc as clientDoc,
   getDoc as clientGetDoc,
+  getDocs as clientGetDocs,
+  limit as clientLimit,
+  query as clientQuery,
   setDoc as clientSetDoc,
   updateDoc as clientUpdateDoc,
+  writeBatch as clientWriteBatch,
   type Firestore as ClientFirestore
 } from 'firebase/firestore';
 import crypto from 'crypto';
@@ -7891,6 +7896,122 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     }
 
     return pushBotSignInPromise;
+  };
+
+  const FEED_RESET_TARGET_COLLECTIONS = ['posts', 'reels', 'sparks'] as const;
+  const FEED_RESET_SUBCOLLECTIONS = ['comments', 'likes', 'reactions', 'views', 'chunks'] as const;
+  const FEED_RESET_BATCH_SIZE = 400;
+
+  const runOneTimeFeedResetOnStartup = async (): Promise<void> => {
+    try {
+      if (
+        firebaseProjectId !== DEFAULT_FIREBASE_PROJECT_ID ||
+        firestoreDatabaseId !== NAMED_FIRESTORE_DATABASE_ID
+      ) {
+        console.warn('[WaveLink Startup Feed Reset] Refusing to run against unexpected project/database:', {
+          firebaseProjectId,
+          firestoreDatabaseId,
+        });
+        return;
+      }
+
+      const botConn = await getPushBotFirestore();
+      if (!botConn.db || !botConn.botUid) {
+        console.warn(
+          '[WaveLink Startup Feed Reset] Skipped until push bot credentials are available:',
+          botConn.errorCode || 'bot_not_configured'
+        );
+        return;
+      }
+
+      const botDb = botConn.db;
+      const botUid = botConn.botUid;
+      const markerRef = clientDoc(botDb, 'system_config', 'feedResetDone');
+      const markerSnap = await clientGetDoc(markerRef);
+      if (markerSnap.exists() && markerSnap.data()?.done === true) {
+        console.log(
+          `[WaveLink Startup Feed Reset] Marker system_config/feedResetDone already set in ${firestoreDatabaseId} — nothing to do.`
+        );
+        return;
+      }
+
+      console.log(
+        `[WaveLink Startup Feed Reset] Starting one-time feed wipe on ${firebaseProjectId} / ${firestoreDatabaseId}...`
+      );
+
+      const deletedCounts: Record<(typeof FEED_RESET_TARGET_COLLECTIONS)[number], number> = {
+        posts: 0,
+        reels: 0,
+        sparks: 0,
+      };
+      let subcollectionsDeleted = 0;
+
+      for (const colName of FEED_RESET_TARGET_COLLECTIONS) {
+        for (let page = 0; page < 500; page += 1) {
+          const snap = await clientGetDocs(
+            clientQuery(clientCollection(botDb, colName), clientLimit(FEED_RESET_BATCH_SIZE))
+          );
+          if (snap.empty) break;
+
+          // Delete subcollections first in batches of 400 so parent ownership checks remain valid if needed
+          for (const parentDoc of snap.docs) {
+            for (const subName of FEED_RESET_SUBCOLLECTIONS) {
+              for (let subPage = 0; subPage < 500; subPage += 1) {
+                const subSnap = await clientGetDocs(
+                  clientQuery(
+                    clientCollection(botDb, colName, parentDoc.id, subName),
+                    clientLimit(FEED_RESET_BATCH_SIZE)
+                  )
+                );
+                if (subSnap.empty) break;
+                const subBatch = clientWriteBatch(botDb);
+                subSnap.docs.forEach((subDoc) => subBatch.delete(subDoc.ref));
+                await subBatch.commit();
+                subcollectionsDeleted += subSnap.docs.length;
+                if (subSnap.docs.length < FEED_RESET_BATCH_SIZE) break;
+              }
+            }
+          }
+
+          const parentBatch = clientWriteBatch(botDb);
+          snap.docs.forEach((docSnap) => parentBatch.delete(docSnap.ref));
+          await parentBatch.commit();
+          deletedCounts[colName] += snap.docs.length;
+
+          if (snap.docs.length < FEED_RESET_BATCH_SIZE) break;
+        }
+      }
+
+      await clientSetDoc(markerRef, {
+        done: true,
+        projectId: firebaseProjectId,
+        databaseId: firestoreDatabaseId,
+        collectionsCleared: [...FEED_RESET_TARGET_COLLECTIONS],
+        deletedCounts,
+        subcollectionsDeleted,
+        completedByBotUid: botUid,
+        completedAt: new Date().toISOString(),
+      });
+
+      console.log('[WaveLink Startup Feed Reset] Completed cleanly and recorded system_config/feedResetDone:', {
+        projectId: firebaseProjectId,
+        databaseId: firestoreDatabaseId,
+        deletedCounts,
+        subcollectionsDeleted,
+      });
+    } catch (err: any) {
+      const code = String(err?.code || '').trim();
+      if (code === 'permission-denied') {
+        console.error(
+          '[WaveLink Startup Feed Reset] Permission denied while deleting feed documents. Ensure the PUSH_BOT_EMAIL account has admin access in Firestore (e.g., /admins/{uid} or /users/{uid}.role = "admin") and restart the server. Marker feedResetDone was NOT saved so it will retry automatically.'
+        );
+      } else {
+        console.error('[WaveLink Startup Feed Reset] Cleanup did not complete; will retry on next startup:', {
+          code: code || undefined,
+          message: err?.message || String(err),
+        });
+      }
+    }
   };
 
   const getServerFirestore = () => {
@@ -16222,6 +16343,274 @@ Return JSON matching the schema:
   });
 
   // ============================================================================
+  // SERVER-SIDE CLOUDINARY ASSET DELETION (Author or Admin only; secrets never in browser)
+  // ============================================================================
+  const extractCloudinaryAssetFromUrl = (
+    rawUrl: string,
+    expectedCloudName: string
+  ): { resourceType: 'image' | 'video' | 'raw'; publicId: string } | null => {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname.toLowerCase() !== 'res.cloudinary.com') return null;
+      const cleanPath = decodeURIComponent(parsed.pathname);
+      const match = cleanPath.match(
+        /^\/([^/]+)\/(image|video|raw)\/upload\/(.+)$/i
+      );
+      if (!match) return null;
+      const urlCloudName = match[1];
+      const resourceType = match[2].toLowerCase() as 'image' | 'video' | 'raw';
+      let remainder = match[3];
+
+      if (expectedCloudName && urlCloudName !== expectedCloudName) {
+        return null;
+      }
+
+      // Split into path segments; strip transformation segments & optional version (v123456)
+      const segments = remainder.split('/').filter(Boolean);
+      const versionIdx = segments.findIndex((seg) => /^v\d{4,}$/.test(seg));
+      let idSegments: string[];
+      if (versionIdx !== -1 && versionIdx < segments.length - 1) {
+        idSegments = segments.slice(versionIdx + 1);
+      } else {
+        // No version segment: skip leading transformation segments (contain comma or known transform prefix_value)
+        const isTransformSeg = (seg: string) =>
+          seg.includes(',') ||
+          /^(?:c|w|h|q|f|br|vc|ac|af|fps|eo|so|fl|du|ar|dpr|e|g|b|l|u|o|r|t|a|z)_[^/]+$/i.test(
+            seg
+          );
+        let firstIdIdx = 0;
+        while (firstIdIdx < segments.length - 1 && isTransformSeg(segments[firstIdIdx])) {
+          firstIdIdx += 1;
+        }
+        idSegments = segments.slice(firstIdIdx);
+      }
+
+      if (idSegments.length === 0) return null;
+      const last = idSegments[idSegments.length - 1];
+      idSegments[idSegments.length - 1] = last.replace(/\.[a-zA-Z0-9]{1,8}$/, '');
+      const publicId = idSegments.join('/').trim();
+      if (!publicId || publicId.length > 300) return null;
+      return { resourceType, publicId };
+    } catch {
+      return null;
+    }
+  };
+
+  app.post('/api/media/cloudinary/delete', rateLimitGlobal, async (req, res) => {
+    const caller = await resolveServerUserPrivileges(req);
+    if (!caller.valid || !caller.uid) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+
+    const postId = sanitizeServerString(req.body?.postId || '', 160);
+    if (!postId || !/^[a-zA-Z0-9_-]{1,160}$/.test(postId)) {
+      return res.status(400).json({ success: false, error: 'Valid postId is required.' });
+    }
+
+    const cloudName = String(process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+    const apiKey = String(process.env.CLOUDINARY_API_KEY || '').trim();
+    const apiSecret = String(process.env.CLOUDINARY_API_SECRET || '').trim();
+    const missingEnvVars: string[] = [];
+    if (!cloudName) missingEnvVars.push('CLOUDINARY_CLOUD_NAME');
+    if (!apiKey) missingEnvVars.push('CLOUDINARY_API_KEY');
+    if (!apiSecret) missingEnvVars.push('CLOUDINARY_API_SECRET');
+
+    const requestedUrls: string[] = Array.isArray(req.body?.mediaUrls)
+      ? req.body.mediaUrls
+          .filter((u: unknown): u is string => typeof u === 'string' && u.trim().length > 0)
+          .slice(0, 20)
+      : [];
+
+    // Authoritative ownership check + URL extraction from Firestore (posts / reels / sparks)
+    const collectionsToCheck = ['posts', 'reels', 'sparks'] as const;
+    const foundDocs: Array<{ col: string; data: Record<string, any> }> = [];
+    const { projectId, firestoreDatabaseId } = getServerFirebaseConfig();
+
+    const adminDb = getServerFirestore();
+    if (adminDb) {
+      const snaps = await Promise.all(
+        collectionsToCheck.map((col) =>
+          adminDb
+            .collection(col)
+            .doc(postId)
+            .get()
+            .catch(() => null)
+        )
+      );
+      snaps.forEach((snap, idx) => {
+        if (snap && snap.exists) {
+          foundDocs.push({ col: collectionsToCheck[idx], data: (snap.data() || {}) as Record<string, any> });
+        }
+      });
+    } else if (projectId && caller.rawIdToken) {
+      const dbPath = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(firestoreDatabaseId || '(default)')}/documents`;
+      const headers = { Authorization: `Bearer ${caller.rawIdToken}` };
+      const resps = await Promise.all(
+        collectionsToCheck.map((col) =>
+          fetch(`${dbPath}/${col}/${encodeURIComponent(postId)}`, { headers }).catch(() => null)
+        )
+      );
+      for (let i = 0; i < resps.length; i += 1) {
+        const resp = resps[i];
+        if (resp && resp.ok) {
+          const json = await resp.json().catch(() => null);
+          const f = json?.fields || {};
+          const imageUrlsArr = Array.isArray(f.imageUrls?.arrayValue?.values)
+            ? f.imageUrls.arrayValue.values
+                .map((v: any) => String(v?.stringValue || ''))
+                .filter(Boolean)
+            : [];
+          foundDocs.push({
+            col: collectionsToCheck[i],
+            data: {
+              authorId: f.authorId?.stringValue || '',
+              uid: f.uid?.stringValue || '',
+              mediaUrl: f.mediaUrl?.stringValue || '',
+              videoUrl: f.videoUrl?.stringValue || '',
+              imageUrl: f.imageUrl?.stringValue || '',
+              thumbUrl: f.thumbUrl?.stringValue || '',
+              thumbnailUrl: f.thumbnailUrl?.stringValue || '',
+              imageUrls: imageUrlsArr,
+            },
+          });
+        }
+      }
+    }
+
+    if (!caller.isAdmin) {
+      if (foundDocs.length === 0) {
+        return res.status(403).json({
+          success: false,
+          error: 'Only the post author or an admin can delete this media.',
+        });
+      }
+      const allOwnedByCaller = foundDocs.every((entry) => {
+        const ownerUid = String(entry.data.authorId || entry.data.uid || '').trim();
+        return Boolean(ownerUid && ownerUid === caller.uid);
+      });
+      if (!allOwnedByCaller) {
+        return res.status(403).json({
+          success: false,
+          error: 'Only the post author or an admin can delete this media.',
+        });
+      }
+    }
+
+    if (missingEnvVars.length > 0) {
+      console.info(
+        `[WaveLink Cloudinary Delete] Skipped media deletion for ${postId}; missing env vars: ${missingEnvVars.join(', ')}`
+      );
+      return res.json({
+        success: true,
+        cloudinarySkipped: true,
+        missingEnvVars,
+        deletedAssets: [],
+        message: `Missing Cloudinary env vars: ${missingEnvVars.join(', ')}`,
+      });
+    }
+
+    const candidateUrls = new Set<string>(requestedUrls);
+    for (const { data } of foundDocs) {
+      for (const fieldKey of ['mediaUrl', 'videoUrl', 'imageUrl', 'thumbUrl', 'thumbnailUrl']) {
+        const val = data[fieldKey];
+        if (typeof val === 'string' && val.trim()) {
+          candidateUrls.add(val.trim());
+        }
+      }
+      if (Array.isArray(data.imageUrls)) {
+        for (const u of data.imageUrls) {
+          if (typeof u === 'string' && u.trim()) {
+            candidateUrls.add(u.trim());
+          }
+        }
+      }
+    }
+
+    const uniqueAssets = new Map<string, { resourceType: 'image' | 'video' | 'raw'; publicId: string }>();
+    for (const urlStr of candidateUrls) {
+      const parsedAsset = extractCloudinaryAssetFromUrl(urlStr, cloudName);
+      if (parsedAsset) {
+        uniqueAssets.set(`${parsedAsset.resourceType}:${parsedAsset.publicId}`, parsedAsset);
+      }
+    }
+
+    if (uniqueAssets.size === 0) {
+      return res.json({
+        success: true,
+        cloudinarySkipped: false,
+        missingEnvVars: [],
+        deletedAssets: [],
+        failedAssets: [],
+      });
+    }
+
+    const deletedAssets: Array<{ resourceType: string; publicId: string; result: string }> = [];
+    const failedAssets: Array<{ resourceType: string; publicId: string; error: string }> = [];
+
+    for (const asset of uniqueAssets.values()) {
+      try {
+        const timestamp = Math.floor(Date.now() / 1000);
+        const signatureBase = `invalidate=true&public_id=${asset.publicId}&timestamp=${timestamp}${apiSecret}`;
+        const signature = crypto.createHash('sha1').update(signatureBase).digest('hex');
+
+        const formBody = new URLSearchParams({
+          public_id: asset.publicId,
+          api_key: apiKey,
+          timestamp: String(timestamp),
+          invalidate: 'true',
+          signature,
+        });
+
+        const destroyUrl = `https://api.cloudinary.com/v1_1/${encodeURIComponent(
+          cloudName
+        )}/${asset.resourceType}/destroy`;
+
+        const destroyResp = await fetch(destroyUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: formBody.toString(),
+        });
+        const destroyJson = (await destroyResp.json().catch(() => ({}))) as {
+          result?: string;
+          error?: { message?: string };
+        };
+
+        if (destroyResp.ok && (destroyJson.result === 'ok' || destroyJson.result === 'not found')) {
+          deletedAssets.push({
+            resourceType: asset.resourceType,
+            publicId: asset.publicId,
+            result: destroyJson.result,
+          });
+        } else {
+          failedAssets.push({
+            resourceType: asset.resourceType,
+            publicId: asset.publicId,
+            error: destroyJson?.error?.message || `HTTP ${destroyResp.status}`,
+          });
+        }
+      } catch (assetErr: any) {
+        failedAssets.push({
+          resourceType: asset.resourceType,
+          publicId: asset.publicId,
+          error: assetErr?.message || 'Destroy request failed',
+        });
+      }
+    }
+
+    return res.json({
+      success: true,
+      cloudinarySkipped: false,
+      missingEnvVars: [],
+      deletedAssets,
+      failedAssets,
+    });
+  });
+
+  // ============================================================================
   // 5. PWA SERVICE WORKER & MANIFEST HEADERS + VITE / STATIC DIST FALLBACK
   // ============================================================================
   const resolvePublicOrDistAsset = (filename: string): string | null => {
@@ -16321,6 +16710,7 @@ Return JSON matching the schema:
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`WaveLink server running on http://0.0.0.0:${PORT}`);
+    void runOneTimeFeedResetOnStartup();
   });
 }
 

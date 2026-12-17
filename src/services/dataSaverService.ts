@@ -78,7 +78,7 @@ export function getAdaptiveVideoQualityProfile(
       maxShortSide: 360,
       maxLongSide: 640,
       bitrateBps: 650_000,
-      cloudinaryTransform: 'q_auto:low,w_640,c_limit,br_650k,f_mp4',
+      cloudinaryTransform: 'q_auto:low,w_640,c_limit,br_650k,f_auto',
       posterWidth: 480,
       isSlowConnection: true,
       networkLabel: saveData
@@ -103,7 +103,7 @@ export function getAdaptiveVideoQualityProfile(
       maxShortSide: 480,
       maxLongSide: 854,
       bitrateBps: 1_100_000,
-      cloudinaryTransform: 'q_auto:eco,w_854,c_limit,br_1100k,f_mp4',
+      cloudinaryTransform: 'q_auto:eco,w_854,c_limit,br_1100k,f_auto',
       posterWidth: 640,
       isSlowConnection: true,
       networkLabel: dataSaverOn
@@ -120,7 +120,7 @@ export function getAdaptiveVideoQualityProfile(
     maxShortSide: 720,
     maxLongSide: 1280,
     bitrateBps: 2_000_000,
-    cloudinaryTransform: 'q_auto:good,w_1280,c_limit,br_2000k,f_mp4',
+    cloudinaryTransform: 'q_auto:good,w_1280,c_limit,br_2000k,f_auto',
     posterWidth: 854,
     isSlowConnection: false,
     networkLabel: 'Adaptive HD (720p)'
@@ -152,6 +152,94 @@ export function isNearVertical9By16(width?: number, height?: number): boolean {
   const ratio = width / height;
   const target = 9 / 16; // 0.5625
   return Math.abs(ratio - target) / target <= 0.1;
+}
+
+export type VideoDisplayMode = 'fit' | 'fill';
+
+export const VIDEO_FIT_SESSION_KEY = 'wavelink_video_fit_mode_v1';
+export const VIDEO_FIT_SESSION_EVENT = 'wavelink:video-fit-mode';
+
+let sessionVideoDisplayModeMemory: VideoDisplayMode | null = null;
+
+/**
+ * Returns the user's manual Fit/Fill choice remembered for the current browser session (if set).
+ */
+export function getSessionVideoDisplayMode(): VideoDisplayMode | null {
+  if (sessionVideoDisplayModeMemory === 'fit' || sessionVideoDisplayModeMemory === 'fill') {
+    return sessionVideoDisplayModeMemory;
+  }
+  if (typeof window === 'undefined') return null;
+  try {
+    const saved = window.sessionStorage.getItem(VIDEO_FIT_SESSION_KEY);
+    if (saved === 'fit' || saved === 'fill') {
+      sessionVideoDisplayModeMemory = saved;
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+/**
+ * Stores the user's Fit/Fill choice for the current session and notifies all mounted video players.
+ */
+export function setSessionVideoDisplayMode(mode: VideoDisplayMode | null): void {
+  sessionVideoDisplayModeMemory = mode;
+  if (typeof window === 'undefined') return;
+  try {
+    if (mode === 'fit' || mode === 'fill') {
+      window.sessionStorage.setItem(VIDEO_FIT_SESSION_KEY, mode);
+    } else {
+      window.sessionStorage.removeItem(VIDEO_FIT_SESSION_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  window.dispatchEvent(new CustomEvent(VIDEO_FIT_SESSION_EVENT, { detail: { mode } }));
+}
+
+/**
+ * Resolves effective video object-fit mode:
+ * 1. User's session Fit/Fill toggle choice (remembered across videos in the session)
+ * 2. Uploader's saved choice on the post (`videoDisplayMode`: 'fit' | 'fill')
+ * 3. Auto mode: vertical ~9:16 fills ('fill' / object-cover), all other shapes fit ('fit' / object-contain).
+ */
+export function resolveVideoDisplayMode(options: {
+  width?: number;
+  height?: number;
+  postMode?: VideoDisplayMode | null;
+  sessionMode?: VideoDisplayMode | null;
+}): VideoDisplayMode {
+  if (options.sessionMode === 'fit' || options.sessionMode === 'fill') {
+    return options.sessionMode;
+  }
+  if (options.postMode === 'fit' || options.postMode === 'fill') {
+    return options.postMode;
+  }
+  return isNearVertical9By16(options.width, options.height) ? 'fill' : 'fit';
+}
+
+export function useSessionVideoDisplayMode(): VideoDisplayMode | null {
+  const [mode, setMode] = useState<VideoDisplayMode | null>(() => getSessionVideoDisplayMode());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleSync = (event: Event) => {
+      const detail = (event as CustomEvent<{ mode?: VideoDisplayMode | null }>)?.detail;
+      if (detail && 'mode' in detail) {
+        setMode(detail.mode ?? null);
+      } else {
+        setMode(getSessionVideoDisplayMode());
+      }
+    };
+    window.addEventListener(VIDEO_FIT_SESSION_EVENT, handleSync);
+    return () => {
+      window.removeEventListener(VIDEO_FIT_SESSION_EVENT, handleSync);
+    };
+  }, []);
+
+  return mode;
 }
 
 /**

@@ -5,7 +5,7 @@ const BUILD_VERSION = '__WAVELINK_BUILD_ID__';
 const CACHE_NAME =
   BUILD_VERSION && !BUILD_VERSION.includes('WAVELINK_BUILD_ID')
     ? `wavelink-pwa-${BUILD_VERSION}`
-    : 'wavelink-pwa-dev-v11';
+    : 'wavelink-pwa-dev-v12';
 const SW_LIFECYCLE_CONFIG = {
   // Keep skipWaiting false on install so waiting deploys trigger the "New version available - Refresh" bar
   // instead of taking over mid-session while old HTML/chunk hashes are loaded in memory.

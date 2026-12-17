@@ -14,7 +14,13 @@ import {
 import { db, isFirestoreQuotaError, notifyQuotaExceeded } from '../firebase';
 import { Post, Spark, UserProfile } from '../types';
 import { fetchPinnedPostsByIds, getEffectivePinnedPostIds } from './pinnedPostsService';
-import { normalizePostDocument, normalizeSparkDocument } from './postService';
+import {
+  FEED_RESET_EVENT,
+  POST_DELETED_EVENT,
+  isPostDeleted,
+  normalizePostDocument,
+  normalizeSparkDocument,
+} from './postService';
 
 export const PROFILE_POSTS_PAGE_SIZE = 12;
 
@@ -131,9 +137,43 @@ export function invalidateProfilePostsCache(uid: string): void {
   entry.sparksLoaded = false;
 }
 
+export function clearAllProfilePostCaches(): void {
+  sectionCache.forEach((entry) => {
+    delete entry.posts;
+    delete entry.postsLastDoc;
+    delete entry.hasMorePosts;
+    entry.postsLoaded = false;
+    delete entry.pinnedPosts;
+    delete entry.pinnedIdsKey;
+    delete entry.savedPosts;
+    delete entry.savedIdsKey;
+    delete entry.taggedPosts;
+    delete entry.taggedHandleKey;
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(FEED_RESET_EVENT, () => {
+    clearAllProfilePostCaches();
+  });
+  window.addEventListener(POST_DELETED_EVENT, (ev: Event) => {
+    const postId = String((ev as CustomEvent<{ postId?: string }>)?.detail?.postId || '');
+    if (!postId) return;
+    sectionCache.forEach((entry) => {
+      if (entry.posts) entry.posts = entry.posts.filter((p) => p.id !== postId);
+      if (entry.pinnedPosts) entry.pinnedPosts = entry.pinnedPosts.filter((p) => p.id !== postId);
+      if (entry.savedPosts) entry.savedPosts = entry.savedPosts.filter((p) => p.id !== postId);
+      if (entry.taggedPosts) entry.taggedPosts = entry.taggedPosts.filter((p) => p.id !== postId);
+      if (entry.sparks) entry.sparks = entry.sparks.filter((s) => s.id !== postId);
+    });
+  });
+}
+
 function filterVisiblePosts(rows: Post[]): Post[] {
   return rows.filter(
     (p) =>
+      !isPostDeleted(p.id) &&
+      p.isArchived !== true &&
       p.isHidden !== true &&
       p.moderationStatus !== 'auto_hidden' &&
       p.moderationStatus !== 'hidden_by_staff'
@@ -295,7 +335,7 @@ export async function loadProfileSparks(uid: string): Promise<Spark[]> {
     const nowMs = Date.now();
     const sparks = snap.docs
       .map((d) => normalizeSparkDocument(d.id, d.data() as Record<string, any>))
-      .filter((sp) => !sp.expiresAt || new Date(sp.expiresAt).getTime() > nowMs)
+      .filter((sp) => !isPostDeleted(sp.id) && (!sp.expiresAt || new Date(sp.expiresAt).getTime() > nowMs))
       .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
 
     patchProfileCacheEntry(uid, { sparks, sparksLoaded: true });

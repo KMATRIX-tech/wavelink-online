@@ -9,11 +9,13 @@ import {
   Flame,
   Heart,
   MessageCircle,
+  MoreHorizontal,
   Pin,
   Plus,
   Share2,
   ShieldCheck,
   Sparkles,
+  Trash2,
   UserCheck,
   UserPlus,
   Users,
@@ -47,6 +49,10 @@ import {
   formatViewCount,
   getPostViewCount
 } from '../services/viewCountService';
+import { useAuth } from '../context/AuthContext';
+import { deletePostPermanently } from '../services/postService';
+import { removeDeletedPostFromPinned } from '../services/pinnedPostsService';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 export interface ProfileBadgeInfo {
   id: 'streak' | 'pro' | 'verified' | 'early_member' | 'top_supporter';
@@ -461,6 +467,7 @@ interface ProfilePostViewerModalProps {
   onTogglePinPost: (postId: string) => Promise<void>;
   onToggleSavePost: (postId: string) => Promise<boolean>;
   onPostUpdated: (updatedPost: Post) => void;
+  onPostDeleted?: (postId: string) => void;
 }
 
 export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
@@ -476,10 +483,15 @@ export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
   language,
   onTogglePinPost,
   onToggleSavePost,
-  onPostUpdated
+  onPostUpdated,
+  onPostDeleted
 }) => {
+  const { currentUser, userProfile, isAdmin, updateUserProfile, showGlobalToast } = useAuth();
   const [activeCommentPost, setActiveCommentPost] = useState<Post | null>(null);
   const [activeSharePost, setActiveSharePost] = useState<Post | null>(null);
+  const [openMenuPostId, setOpenMenuPostId] = useState<string | null>(null);
+  const [pendingDeletePost, setPendingDeletePost] = useState<Post | null>(null);
+  const [isDeletingPost, setIsDeletingPost] = useState<boolean>(false);
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
 
   useEffect(() => {
@@ -638,28 +650,124 @@ export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
                   </div>
                 </div>
 
-                {isOwnProfile && (
-                  <button
-                    type="button"
-                    onClick={() => onTogglePinPost(post.id)}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border transition cursor-pointer ${
-                      isPinned
-                        ? 'bg-amber-500 text-white border-amber-500'
-                        : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]'
-                    }`}
-                  >
-                    <Pin size={13} />
-                    <span>
-                      {isPinned
-                        ? language === 'sw'
-                          ? 'Ondoa Pin'
-                          : 'Unpin'
-                        : language === 'sw'
-                        ? 'Bandika Juu'
-                        : 'Pin to Top'}
-                    </span>
-                  </button>
-                )}
+                <div className="relative flex items-center gap-1.5 shrink-0">
+                  {isOwnProfile && (
+                    <button
+                      type="button"
+                      onClick={() => onTogglePinPost(post.id)}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border transition cursor-pointer ${
+                        isPinned
+                          ? 'bg-amber-500 text-white border-amber-500'
+                          : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]'
+                      }`}
+                    >
+                      <Pin size={13} />
+                      <span>
+                        {isPinned
+                          ? language === 'sw'
+                            ? 'Ondoa Pin'
+                            : 'Unpin'
+                          : language === 'sw'
+                          ? 'Bandika Juu'
+                          : 'Pin to Top'}
+                      </span>
+                    </button>
+                  )}
+
+                  {(() => {
+                    const effectiveUid = currentUser?.uid || currentUserId;
+                    const isAuthor = Boolean(
+                      effectiveUid &&
+                        (post.authorId === effectiveUid ||
+                          (post as Post & { uid?: string }).uid === effectiveUid)
+                    );
+                    const canDeletePost = Boolean(effectiveUid && (isAuthor || isAdmin));
+                    const isMenuOpen = openMenuPostId === post.id;
+
+                    return (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setOpenMenuPostId((prev) => (prev === post.id ? null : post.id))}
+                          aria-label={language === 'sw' ? 'Chaguo zaidi' : 'More post options'}
+                          className="w-9 h-9 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-hairline)] flex items-center justify-center transition cursor-pointer"
+                        >
+                          <MoreHorizontal size={16} />
+                        </button>
+
+                        {isMenuOpen && (
+                          <div className="absolute right-0 top-11 z-20 w-48 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-xl p-1.5 space-y-1">
+                            {isOwnProfile && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuPostId(null);
+                                  void onTogglePinPost(post.id);
+                                }}
+                                className="w-full px-3 py-2 rounded-xl text-left text-xs font-bold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center gap-2 cursor-pointer"
+                              >
+                                <Pin size={14} />
+                                <span>
+                                  {isPinned
+                                    ? language === 'sw'
+                                      ? 'Ondoa Pin'
+                                      : 'Unpin from Profile'
+                                    : language === 'sw'
+                                    ? 'Bandika Juu'
+                                    : 'Pin to Top'}
+                                </span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuPostId(null);
+                                void onToggleSavePost(post.id);
+                              }}
+                              className="w-full px-3 py-2 rounded-xl text-left text-xs font-bold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center gap-2 cursor-pointer"
+                            >
+                              <Bookmark size={14} />
+                              <span>
+                                {isSaved
+                                  ? language === 'sw'
+                                    ? 'Ondoa Kwenye Zilizohifadhiwa'
+                                    : 'Remove from Saved'
+                                  : language === 'sw'
+                                  ? 'Hifadhi Chapisho'
+                                  : 'Save Post'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuPostId(null);
+                                setActiveSharePost(post);
+                              }}
+                              className="w-full px-3 py-2 rounded-xl text-left text-xs font-bold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center gap-2 cursor-pointer"
+                            >
+                              <Share2 size={14} />
+                              <span>{language === 'sw' ? 'Shiriki' : 'Share'}</span>
+                            </button>
+
+                            {canDeletePost && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuPostId(null);
+                                  setPendingDeletePost(post);
+                                }}
+                                className="w-full px-3 py-2 rounded-xl text-left text-xs font-extrabold text-rose-500 hover:bg-rose-500/10 flex items-center gap-2 cursor-pointer"
+                              >
+                                <Trash2 size={14} />
+                                <span>{language === 'sw' ? 'Futa' : 'Delete'}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
               </div>
 
               {/* Post Text */}
@@ -779,6 +887,78 @@ export const ProfilePostViewerModal: React.FC<ProfilePostViewerModalProps> = ({
           post={activeSharePost}
         />
       )}
+
+      <ConfirmDeleteModal
+        isOpen={Boolean(pendingDeletePost)}
+        title={
+          pendingDeletePost?.type === 'video' || pendingDeletePost?.mediaType === 'video'
+            ? language === 'sw'
+              ? 'Futa video kabisa?'
+              : 'Delete video permanently?'
+            : language === 'sw'
+            ? 'Futa chapisho kabisa?'
+            : 'Delete post permanently?'
+        }
+        description={
+          language === 'sw'
+            ? 'Hatua hii haiwezi kubatilishwa. Chapisho, maoni, likes, nakala ya Reels, na faili ya media vitafutwa kabisa.'
+            : 'This action cannot be undone. The post, its comments, likes, any Reels copy, and media file will be permanently deleted.'
+        }
+        confirmLabel={language === 'sw' ? 'Futa kabisa' : 'Delete permanently'}
+        cancelLabel={language === 'sw' ? 'Ghairi' : 'Cancel'}
+        isDeleting={isDeletingPost}
+        onCancel={() => {
+          if (!isDeletingPost) setPendingDeletePost(null);
+        }}
+        onConfirm={async () => {
+          if (!pendingDeletePost) return;
+          const target = pendingDeletePost;
+          const effectiveUid = currentUser?.uid || currentUserId;
+          const isAuthor = Boolean(
+            effectiveUid &&
+              (target.authorId === effectiveUid ||
+                (target as Post & { uid?: string }).uid === effectiveUid)
+          );
+          if (!effectiveUid || (!isAuthor && !isAdmin)) {
+            setPendingDeletePost(null);
+            return;
+          }
+          setIsDeletingPost(true);
+          try {
+            const result = await deletePostPermanently(target);
+            if (currentUser?.uid && target.authorId === currentUser.uid) {
+              const nextPinned = await removeDeletedPostFromPinned(
+                currentUser.uid,
+                target.id,
+                userProfile
+              );
+              if (nextPinned) {
+                updateUserProfile({ pinnedPostIds: nextPinned }).catch(() => {});
+              }
+            }
+            onPostDeleted?.(target.id);
+            setPendingDeletePost(null);
+            showGlobalToast(
+              result.missingEnvVars.length > 0
+                ? `Post deleted. Cloudinary cleanup skipped (missing ${result.missingEnvVars.join(', ')}).`
+                : language === 'sw'
+                ? 'Chapisho limefutwa kabisa.'
+                : 'Post permanently deleted.'
+            );
+            if (posts.length <= 1) {
+              onClose();
+            }
+          } catch {
+            showGlobalToast(
+              language === 'sw'
+                ? 'Imeshindwa kufuta chapisho.'
+                : 'Could not delete this post.'
+            );
+          } finally {
+            setIsDeletingPost(false);
+          }
+        }}
+      />
     </div>
   );
 };

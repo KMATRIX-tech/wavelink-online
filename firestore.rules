@@ -1,8 +1,116 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if request.auth != null;
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          request.auth.token.email_verified == true &&
+          request.auth.token.email == 'keylanmbilinyi5@gmail.com'
+        ) ||
+        request.auth.token.get('admin', false) == true ||
+        request.auth.token.get('role', '') in ['admin', 'super_admin', 'sub_admin', 'subadmin', 'moderator'] ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          exists(/databases/$(database)/documents/roles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.get('role', '') in ['admin', 'super_admin', 'subadmin', 'sub_admin', 'moderator']
+        ) ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in ['admin', 'super_admin', 'sub_admin', 'subadmin', 'moderator'] ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isSubAdmin', false) == true ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isModerator', false) == true ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isOwner', false) == true
+          )
+        )
+      );
+    }
+
+    function isDocOwner(data) {
+      return isSignedIn() && (
+        data.get('authorId', '') == request.auth.uid ||
+        data.get('uid', '') == request.auth.uid ||
+        data.get('userId', '') == request.auth.uid
+      );
+    }
+
+    function isParentOwner(colName, docId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/$(colName)/$(docId)) && (
+          get(/databases/$(database)/documents/$(colName)/$(docId)).data.get('authorId', '') == request.auth.uid ||
+          get(/databases/$(database)/documents/$(colName)/$(docId)).data.get('uid', '') == request.auth.uid ||
+          get(/databases/$(database)/documents/$(colName)/$(docId)).data.get('userId', '') == request.auth.uid
+        );
+    }
+
+    // Keep all existing collections (chats, follows, users, notifications, stories, settings, etc.)
+    // working identically for signed-in users, while gating deletes on posts, sparks, and reels.
+    match /{col}/{docId=**} {
+      allow read, create, update: if isSignedIn();
+      allow delete: if isSignedIn() && !(col in ['posts', 'sparks', 'reels']);
+    }
+
+    match /posts/{postId} {
+      allow read, create, update: if isSignedIn();
+      allow delete: if isSignedIn() && (isDocOwner(resource.data) || isAdmin());
+
+      match /comments/{commentId} {
+        allow read, create, update: if isSignedIn();
+        allow delete: if isSignedIn() && (isDocOwner(resource.data) || isParentOwner('posts', postId) || isAdmin());
+      }
+
+      match /likes/{likeId} {
+        allow read, create, update: if isSignedIn();
+        allow delete: if isSignedIn() && (likeId == request.auth.uid || isDocOwner(resource.data) || isParentOwner('posts', postId) || isAdmin());
+      }
+
+      match /{subcol}/{subDocId=**} {
+        allow read, create, update: if isSignedIn();
+        allow delete: if isSignedIn() && (subDocId == request.auth.uid || isDocOwner(resource.data) || isParentOwner('posts', postId) || isAdmin());
+      }
+    }
+
+    match /sparks/{sparkId} {
+      allow read, create, update: if isSignedIn();
+      allow delete: if isSignedIn() && (isDocOwner(resource.data) || isAdmin());
+
+      match /comments/{commentId} {
+        allow read, create, update: if isSignedIn();
+        allow delete: if isSignedIn() && (isDocOwner(resource.data) || isParentOwner('sparks', sparkId) || isAdmin());
+      }
+
+      match /likes/{likeId} {
+        allow read, create, update: if isSignedIn();
+        allow delete: if isSignedIn() && (likeId == request.auth.uid || isDocOwner(resource.data) || isParentOwner('sparks', sparkId) || isAdmin());
+      }
+
+      match /{subcol}/{subDocId=**} {
+        allow read, create, update: if isSignedIn();
+        allow delete: if isSignedIn() && (subDocId == request.auth.uid || isDocOwner(resource.data) || isParentOwner('sparks', sparkId) || isAdmin());
+      }
+    }
+
+    match /reels/{reelId} {
+      allow read, create, update: if isSignedIn();
+      allow delete: if isSignedIn() && (isDocOwner(resource.data) || isAdmin());
+
+      match /comments/{commentId} {
+        allow read, create, update: if isSignedIn();
+        allow delete: if isSignedIn() && (isDocOwner(resource.data) || isParentOwner('reels', reelId) || isAdmin());
+      }
+
+      match /likes/{likeId} {
+        allow read, create, update: if isSignedIn();
+        allow delete: if isSignedIn() && (likeId == request.auth.uid || isDocOwner(resource.data) || isParentOwner('reels', reelId) || isAdmin());
+      }
+
+      match /{subcol}/{subDocId=**} {
+        allow read, create, update: if isSignedIn();
+        allow delete: if isSignedIn() && (subDocId == request.auth.uid || isDocOwner(resource.data) || isParentOwner('reels', reelId) || isAdmin());
+      }
     }
   }
 }

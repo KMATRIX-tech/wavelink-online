@@ -1998,7 +1998,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
   }
 
   .wavelink-convo-bubble--sent {
-    background: #2563EB;
+    background: var(--accent-primary);
     color: #FFFFFF;
     border: none;
     border-radius: 1.25rem 1.25rem 0.375rem 1.25rem;
@@ -2015,7 +2015,7 @@ html[data-keyboard-open="true"] .wavelink-chat-input-bar {
   }
 
   .wavelink-chat-center-col[data-chat-themed="true"] .wavelink-convo-bubble--sent {
-    background: var(--chat-sent-bg, #2563EB) !important;
+    background: var(--chat-sent-bg, var(--accent-primary)) !important;
     color: var(--chat-sent-text, #FFFFFF) !important;
   }
 
@@ -4184,9 +4184,9 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     right: 0;
     z-index: 25;
     transform: translate3d(0, 0, 0);
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
+    transition: transform 180ms ease;
     will-change: transform;
-    box-shadow: 0 8px 22px -12px rgba(15, 23, 42, 0.14);
+    box-shadow: none;
   }
 
   .wavelink-chat-home-header[data-header-hidden="true"] {
@@ -4196,7 +4196,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
   }
 
   .wavelink-chat-home-scroll {
-    padding-top: calc(var(--chat-home-header-h, 11.25rem) + 0.75rem) !important;
+    padding-top: calc(var(--chat-home-header-h, 4.25rem) + 0.5rem) !important;
     padding-bottom: calc(9.25rem + env(safe-area-inset-bottom, 0px)) !important;
     overscroll-behavior-y: contain;
     -webkit-overflow-scrolling: touch;
@@ -4395,7 +4395,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
   }
 
   .wavelink-mobile-conversation-screen .wavelink-convo-bubble--sent {
-    background: #2563EB !important;
+    background: var(--accent-primary) !important;
     color: #FFFFFF !important;
     border: none !important;
     border-radius: 1.25rem 1.25rem 0.375rem 1.25rem !important;
@@ -4534,7 +4534,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-send--active {
-    background: #2563EB;
+    background: var(--accent-primary);
     color: #FFFFFF;
     box-shadow: none;
   }
@@ -4696,8 +4696,8 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     max-height: 76dvh;
     border-radius: 1.75rem 1.75rem 0 0;
     padding-bottom: max(0.25rem, env(safe-area-inset-bottom, 0px));
-    box-shadow: 0 -16px 40px -12px rgba(2, 6, 23, 0.42);
-    animation: wavelink-sheet-up 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: none;
+    animation: none;
   }
 }
 
@@ -4757,7 +4757,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
   }
 
   .wavelink-convo-bubble--sent {
-    background: #2563EB;
+    background: var(--accent-primary);
     color: #FFFFFF;
     border: none;
     border-radius: 1.25rem 1.25rem 0.375rem 1.25rem;
@@ -4774,7 +4774,7 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
   }
 
   .wavelink-chat-center-col[data-chat-themed="true"] .wavelink-convo-bubble--sent {
-    background: var(--chat-sent-bg, #2563EB) !important;
+    background: var(--chat-sent-bg, var(--accent-primary)) !important;
     color: var(--chat-sent-text, #FFFFFF) !important;
   }
 
@@ -4807,8 +4807,8 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     max-width: 32rem;
     max-height: 82dvh;
     border-radius: 1.75rem;
-    box-shadow: 0 28px 60px -12px rgba(2, 6, 23, 0.42);
-    animation: wavelink-modal-pop 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: none;
+    animation: none;
   }
 }
 
@@ -5281,18 +5281,7 @@ html.dark .wavelink-feed-vivid-bg {
    ============================================================================ */
 
 .wavelink-msg-inbox-col {
-  background:
-    radial-gradient(
-      120% 65% at 50% 0%,
-      color-mix(in srgb, var(--accent-primary) 16%, transparent) 0%,
-      transparent 68%
-    ),
-    radial-gradient(
-      95% 55% at 90% 18%,
-      color-mix(in srgb, var(--accent-secondary) 13%, transparent) 0%,
-      transparent 64%
-    ),
-    var(--bg-surface);
+  background: var(--bg-surface);
   color: var(--text-primary);
 }
 
@@ -5302,26 +5291,19 @@ html.dark .wavelink-feed-vivid-bg {
 }
 
 .wavelink-msg-glass-circle-btn {
-  width: 2.65rem;
-  height: 2.65rem;
-  min-width: 2.65rem;
-  min-height: 2.65rem;
+  width: 2.5rem;
+  height: 2.5rem;
+  min-width: 2.5rem;
+  min-height: 2.5rem;
   border-radius: 9999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--bg-subtle) 82%, rgba(255, 255, 255, 0.07));
-  border: 1px solid color-mix(in srgb, var(--border-hairline) 90%, rgba(255, 255, 255, 0.14));
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
   color: var(--text-primary);
-  box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 160ms ease,
-    border-color 160ms ease;
-}
-
-.wavelink-msg-glass-circle-btn:active {
-  transform: scale(0.93);
+  box-shadow: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 /* Organic floating bubble cluster under the top bar (staggered vertical offsets for cluster feel) */
@@ -5517,7 +5499,7 @@ html.dark .wavelink-feed-vivid-bg {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-primary);
+  background: #F97316;
   color: #ffffff;
   box-shadow: none;
 }
@@ -5580,7 +5562,7 @@ html.dark .wavelink-feed-vivid-bg {
   }
 
   .wavelink-chat-home-scroll {
-    padding-top: calc(var(--chat-home-header-h, 15.5rem) + 0.75rem) !important;
+    padding-top: calc(var(--chat-home-header-h, 4.25rem) + 0.5rem) !important;
     padding-bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px)) !important;
   }
 }

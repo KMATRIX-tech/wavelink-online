@@ -14,58 +14,51 @@ export interface CachedProfileSnapshot {
   profile: Partial<UserProfile>;
 }
 
-export function saveFeedSnapshot(posts: Post[]): void {
-  if (typeof window === 'undefined' || !Array.isArray(posts) || posts.length === 0) return;
+export function clearFeedSnapshot(): void {
+  if (typeof window === 'undefined') return;
   try {
-    const slimPosts = posts.slice(0, MAX_CACHED_POSTS).map((p) => ({
-      id: p.id,
-      authorId: p.authorId,
-      authorName: p.authorName,
-      authorEmail: p.authorEmail,
-      authorUsername: p.authorUsername,
-      authorPhoto: p.authorPhoto,
-      authorPhotoURL: p.authorPhotoURL,
-      kind: p.kind,
-      type: p.type,
-      content: p.content,
-      caption: p.caption,
-      mediaUrl: p.mediaUrl,
-      imageUrl: p.imageUrl,
-      thumbUrl: p.thumbUrl,
-      videoUrl: p.videoUrl,
-      thumbnailUrl: p.thumbnailUrl,
-      mediaType: p.mediaType,
-      videoWidth: p.videoWidth,
-      videoHeight: p.videoHeight,
-      likes: Array.isArray(p.likes) ? p.likes.slice(0, 10) : [],
-      likesCount: p.likesCount || 0,
-      commentsCount: p.commentsCount || 0,
-      sharesCount: p.sharesCount || 0,
-      hashtags: Array.isArray(p.hashtags) ? p.hashtags.slice(0, 8) : [],
-      createdAt: p.createdAt,
-    })) as Post[];
-
-    const payload: CachedFeedSnapshot = {
-      savedAt: Date.now(),
-      posts: slimPosts,
-    };
-    localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(payload));
+    localStorage.removeItem(FEED_CACHE_KEY);
   } catch {
-    // Ignore quota / storage errors silently
+    // Ignore storage errors silently
   }
 }
 
-export function loadFeedSnapshot(): CachedFeedSnapshot | null {
-  if (typeof window === 'undefined') return null;
+export function purgeLegacyFeedCaches(): number {
+  if (typeof window === 'undefined') return 0;
+  let removed = 0;
   try {
-    const raw = localStorage.getItem(FEED_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CachedFeedSnapshot;
-    if (!parsed || !Array.isArray(parsed.posts) || parsed.posts.length === 0) return null;
-    return parsed;
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (
+        key === FEED_CACHE_KEY ||
+        key === 'wavelink_recent_created_posts_v1' ||
+        key.startsWith('wavelink_offline_feed_') ||
+        key.startsWith('wavelink_feed_cache') ||
+        key.startsWith('wavelink_explore_cache')
+      ) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => {
+      localStorage.removeItem(key);
+      removed += 1;
+    });
   } catch {
-    return null;
+    // Ignore storage errors silently
   }
+  return removed;
+}
+
+export function saveFeedSnapshot(_posts: Post[]): void {
+  // Never persist feed lists in localStorage so wiped or deleted posts cannot reappear on reload.
+  clearFeedSnapshot();
+}
+
+export function loadFeedSnapshot(): CachedFeedSnapshot | null {
+  clearFeedSnapshot();
+  return null;
 }
 
 export function saveProfileSnapshot(uid: string, profile: UserProfile): void {

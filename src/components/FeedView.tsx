@@ -52,8 +52,16 @@ import {
   normalizePostDocument,
   mergeRecentlyCreatedPosts,
   isRecentlyCreatedPost,
-  removeRecentlyCreatedPost
+  removeRecentlyCreatedPost,
+  deletePostPermanently,
+  getDeletedPostIds,
+  isPostDeleted,
+  recordDeletedPostId,
+  FEED_RESET_EVENT,
+  POST_DELETED_EVENT,
+  type FeedResetReason
 } from '../services/postService';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import {
   syncChallengePostLike,
 } from '../services/challengesService';
@@ -79,7 +87,7 @@ import { validateAndModerateText } from '../services/moderationService';
 import { ReportContentModal } from './ReportContentModal';
 import { FeedSkeletonList, EmptyState, ErrorState, emitAppToast } from './ui';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
-import { saveFeedSnapshot, loadFeedSnapshot } from '../utils/offlineCache';
+import { clearFeedSnapshot } from '../utils/offlineCache';
 import { TodayView } from './TodayView';
 import {
   useBackCloseLayer,
@@ -257,15 +265,25 @@ if (typeof window !== 'undefined' && !isModuleFeedPostListenerAttached) {
     const raw = (ev as CustomEvent<Record<string, any>>)?.detail;
     if (!raw || !raw.id) return;
     const created = normalizePostDocument(String(raw.id), raw);
+    if (created.isArchived) return;
     if (feedSessionCache.posts[0]?.id === created.id) return;
     const next = [created, ...feedSessionCache.posts.filter((p) => p.id !== created.id)];
     feedSessionCache.posts = next;
     feedSessionCache.postsFetchedAt = Date.now();
-    saveFeedSnapshot(next);
+  };
+  const resetModuleFeedSession = () => {
+    feedSessionCache.posts = [];
+    feedSessionCache.postsFetchedAt = 0;
+    feedSessionCache.lastVisibleDoc = null;
+    feedSessionCache.hasMorePosts = false;
+    feedSessionCache.trendingCreatorPost = null;
+    feedSessionCache.trendingFetchedAt = 0;
+    clearFeedSnapshot();
   };
   window.addEventListener('wavelink:video-post-created', syncFeedSessionOnPostEvent);
   window.addEventListener('wavelink:post-created', syncFeedSessionOnPostEvent);
   window.addEventListener('wavelink:realtime-top-post', syncFeedSessionOnPostEvent);
+  window.addEventListener(FEED_RESET_EVENT, resetModuleFeedSession);
 }
 
 interface FeedViewProps {
@@ -684,7 +702,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const loadMoreTriggerRef = useRef<HTMLDivElement | null>(null);
-  const deletedPostIdsRef = useRef<Set<string>>(new Set());
+  const deletedPostIdsRef = useRef<Set<string>>(getDeletedPostIds());
+  const [pendingDeletePost, setPendingDeletePost] = useState<Post | null>(null);
+  const [isDeletingPost, setIsDeletingPost] = useState<boolean>(false);
   const hasPaginatedRef = useRef<boolean>(false);
   const postsRef = useRef<Post[]>([]);
   postsRef.current = posts;
@@ -835,11 +855,16 @@ export const FeedView: React.FC<FeedViewProps> = ({
       const snap = await getDocs(trendingQuery);
       if (!snap.empty) {
         const d = snap.docs[0];
-        const postObj = { id: d.id, ...d.data() } as Post;
-        feedSessionCache.uid = currentUser?.uid || null;
-        feedSessionCache.trendingCreatorPost = postObj;
-        feedSessionCache.trendingFetchedAt = Date.now();
-        setTrendingCreatorPost(postObj);
+        const postObj = normalizePostDocument(d.id, d.data() as Record<string, any>);
+        if (postObj.isArchived) {
+          feedSessionCache.trendingCreatorPost = null;
+          setTrendingCreatorPost(null);
+        } else {
+          feedSessionCache.uid = currentUser?.uid || null;
+          feedSessionCache.trendingCreatorPost = postObj;
+          feedSessionCache.trendingFetchedAt = Date.now();
+          setTrendingCreatorPost(postObj);
+        }
       }
     } catch (error) {
       if (isFirestoreQuotaError(error)) notifyQuotaExceeded(error);
@@ -895,11 +920,14 @@ export const FeedView: React.FC<FeedViewProps> = ({
       const docs: Post[] = [];
       snapshot.forEach((docSnap) => {
         if (!deletedPostIdsRef.current.has(docSnap.id)) {
-          docs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
+          const normalized = normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>);
+          if (!normalized.isArchived) {
+            docs.push(normalized);
+          }
         }
       });
       const syncedDocs = mergeRecentlyCreatedPosts(docs).filter(
-        (p) => !deletedPostIdsRef.current.has(p.id)
+        (p) => !deletedPostIdsRef.current.has(p.id) && p.isArchived !== true
       );
       const lastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
       const hasMore = snapshot.docs.length === 12;
@@ -911,7 +939,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
       feedSessionCache.hasMorePosts = hasMore;
 
       setPosts(syncedDocs);
-      saveFeedSnapshot(syncedDocs);
       setLastVisibleDoc(lastDoc);
       setHasMorePosts(hasMore);
     } catch (error: any) {
@@ -920,20 +947,14 @@ export const FeedView: React.FC<FeedViewProps> = ({
       if (quota) {
         notifyQuotaExceeded(error);
       }
-      // Fallback to cached snapshot when offline or quota hit so screen is never blank
-      const cached = loadFeedSnapshot();
-      if (cached && cached.posts.length > 0) {
-        setPosts((prev) => (prev.length > 0 ? prev : cached.posts));
-      } else {
-        setFeedLoadError({
-          isQuota: quota,
-          message: quota
-            ? 'WaveLink hit its temporary database limit. Wait a moment and tap Retry.'
-            : typeof navigator !== 'undefined' && !navigator.onLine
-            ? 'You are offline and no cached posts are saved yet. Reconnect and tap Retry.'
-            : error?.message || 'Could not load posts right now.',
-        });
-      }
+      setFeedLoadError({
+        isQuota: quota,
+        message: quota
+          ? 'WaveLink hit its temporary database limit. Wait a moment and tap Retry.'
+          : typeof navigator !== 'undefined' && !navigator.onLine
+          ? 'You are offline right now. Reconnect and tap Retry.'
+          : error?.message || 'Could not load posts right now.',
+      });
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -956,7 +977,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
         const newDocs: Post[] = [];
         snapshot.forEach((docSnap) => {
           if (!deletedPostIdsRef.current.has(docSnap.id)) {
-            newDocs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
+            const normalized = normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>);
+            if (!normalized.isArchived) {
+              newDocs.push(normalized);
+            }
           }
         });
         const nextLastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
@@ -978,7 +1002,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
         feedSessionCache.hasMorePosts = nextHasMore;
 
         setPosts(merged);
-        saveFeedSnapshot(merged);
         setLastVisibleDoc(nextLastDoc);
         setHasMorePosts(nextHasMore);
       } else {
@@ -1012,13 +1035,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
       hasPaginatedRef.current = false;
     }
 
-    let hydrated = false;
     if (
       feedSessionCache.posts.length > 0 &&
       Date.now() - feedSessionCache.postsFetchedAt < FEED_SESSION_CACHE_TTL_MS
     ) {
       const syncedCached = mergeRecentlyCreatedPosts(feedSessionCache.posts).filter(
-        (p) => !deletedPostIdsRef.current.has(p.id)
+        (p) => !deletedPostIdsRef.current.has(p.id) && !isPostDeleted(p.id) && p.isArchived !== true
       );
       feedSessionCache.posts = syncedCached;
       hasPaginatedRef.current = syncedCached.length > 12;
@@ -1026,20 +1048,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       setLastVisibleDoc(feedSessionCache.lastVisibleDoc);
       setHasMorePosts(feedSessionCache.hasMorePosts);
       setIsLoading(false);
-      hydrated = true;
     } else {
-      const cached = loadFeedSnapshot();
-      if (cached && cached.posts.length > 0) {
-        const syncedOffline = mergeRecentlyCreatedPosts(cached.posts).filter(
-          (p) => !deletedPostIdsRef.current.has(p.id)
-        );
-        setPosts((prev) => (prev.length > 0 ? prev : syncedOffline));
-        setIsLoading(false);
-        hydrated = true;
-      }
-    }
-
-    if (!hydrated) {
       setIsLoading(true);
     }
 
@@ -1051,7 +1060,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
         const liveTopDocs: Post[] = [];
         snapshot.forEach((docSnap) => {
           if (!deletedPostIdsRef.current.has(docSnap.id)) {
-            liveTopDocs.push(normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>));
+            const normalized = normalizePostDocument(docSnap.id, docSnap.data() as Record<string, any>);
+            if (!normalized.isArchived) {
+              liveTopDocs.push(normalized);
+            }
           }
         });
         const liveLastDoc = snapshot.docs[snapshot.docs.length - 1] || null;
@@ -1087,7 +1099,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
         });
 
         const merged = mergeRecentlyCreatedPosts([...liveTopDocs, ...olderPaginated]).filter(
-          (p) => !deletedPostIdsRef.current.has(p.id)
+          (p) => !deletedPostIdsRef.current.has(p.id) && p.isArchived !== true
         );
 
         const shouldAdvanceCursor = !hasPaginatedRef.current && olderPaginated.length === 0;
@@ -1106,7 +1118,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
         feedSessionCache.lastVisibleDoc = nextLastDoc;
         feedSessionCache.hasMorePosts = nextHasMore;
 
-        saveFeedSnapshot(merged);
         setPosts(merged);
         setLastVisibleDoc(nextLastDoc);
         setHasMorePosts(nextHasMore);
@@ -1118,27 +1129,21 @@ export const FeedView: React.FC<FeedViewProps> = ({
         try {
           handleFirestoreError(error, OperationType.LIST, 'posts');
         } catch {
-          // Handled via quota/offline fallback below
+          // Handled via quota/offline error state below
         }
         const quota = isFirestoreQuotaError(error);
         if (quota) {
           notifyQuotaExceeded(error);
         }
-        const cached = loadFeedSnapshot();
-        if (cached && cached.posts.length > 0) {
-          setPosts((prev) => (prev.length > 0 ? prev : mergeRecentlyCreatedPosts(cached.posts)));
-          setIsLoading(false);
-        } else {
-          setFeedLoadError({
-            isQuota: quota,
-            message: quota
-              ? 'WaveLink hit its temporary database limit. Wait a moment and tap Retry.'
-              : typeof navigator !== 'undefined' && !navigator.onLine
-              ? 'You are offline and no cached posts are saved yet. Reconnect and tap Retry.'
-              : (error as Error)?.message || 'Could not load posts right now.',
-          });
-          setIsLoading(false);
-        }
+        setFeedLoadError({
+          isQuota: quota,
+          message: quota
+            ? 'WaveLink hit its temporary database limit. Wait a moment and tap Retry.'
+            : typeof navigator !== 'undefined' && !navigator.onLine
+            ? 'You are offline right now. Reconnect and tap Retry.'
+            : (error as Error)?.message || 'Could not load posts right now.',
+        });
+        setIsLoading(false);
       }
     );
 
@@ -1168,6 +1173,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       const raw = (ev as CustomEvent<Record<string, any>>)?.detail;
       if (raw && raw.id && !deletedPostIdsRef.current.has(String(raw.id))) {
         const created = normalizePostDocument(String(raw.id), raw);
+        if (created.isArchived) return;
         const basePrev =
           postsRef.current.length > 0
             ? postsRef.current
@@ -1177,8 +1183,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
         const next = [created, ...basePrev.filter((p) => p.id !== created.id)];
         feedSessionCache.posts = next;
         feedSessionCache.postsFetchedAt = Date.now();
-        saveFeedSnapshot(next);
         setPosts(next);
+        setFeedLoadError(null);
+        setIsLoading(false);
         if (
           (ev.type === 'wavelink:post-created' || ev.type === 'wavelink:video-post-created') &&
           created.authorId === currentUser?.uid
@@ -1187,15 +1194,53 @@ export const FeedView: React.FC<FeedViewProps> = ({
         }
       }
     };
+    const handleFeedReset = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ reason?: FeedResetReason }>)?.detail;
+      feedSessionCache.posts = [];
+      feedSessionCache.postsFetchedAt = 0;
+      feedSessionCache.lastVisibleDoc = null;
+      feedSessionCache.hasMorePosts = false;
+      feedSessionCache.trendingCreatorPost = null;
+      feedSessionCache.trendingFetchedAt = 0;
+      hasPaginatedRef.current = false;
+      setPosts([]);
+      setTrendingCreatorPost(null);
+      setFocusedPost(null);
+      setLastVisibleDoc(null);
+      setHasMorePosts(false);
+      setFeedLoadError(null);
+      setIsLoading(false);
+      setIsRefreshing(false);
+      if (detail?.reason === 'restore') {
+        void loadInitialPosts(true);
+        void loadTrendingCreatorPost(true);
+      }
+    };
+    const handlePostDeleted = (ev: Event) => {
+      const postId = String((ev as CustomEvent<{ postId?: string }>)?.detail?.postId || '');
+      if (!postId) return;
+      deletedPostIdsRef.current.add(postId);
+      const remaining = postsRef.current.filter((p) => p.id !== postId);
+      feedSessionCache.posts = remaining;
+      setPosts(remaining);
+      setFocusedPost((prev) => (prev?.id === postId ? null : prev));
+      setTrendingCreatorPost((prev) => (prev?.id === postId ? null : prev));
+      setActiveGridActionPostId((prev) => (prev === postId ? null : prev));
+      setActiveCommentsPost((prev) => (prev?.id === postId ? null : prev));
+    };
     window.addEventListener('wavelink:video-post-created', handleInstantPostCreated);
     window.addEventListener('wavelink:post-created', handleInstantPostCreated);
     window.addEventListener('wavelink:realtime-top-post', handleInstantPostCreated);
+    window.addEventListener(FEED_RESET_EVENT, handleFeedReset);
+    window.addEventListener(POST_DELETED_EVENT, handlePostDeleted);
 
     return () => {
       unsubscribeLiveFeed();
       window.removeEventListener('wavelink:video-post-created', handleInstantPostCreated);
       window.removeEventListener('wavelink:post-created', handleInstantPostCreated);
       window.removeEventListener('wavelink:realtime-top-post', handleInstantPostCreated);
+      window.removeEventListener(FEED_RESET_EVENT, handleFeedReset);
+      window.removeEventListener(POST_DELETED_EVENT, handlePostDeleted);
     };
   }, [currentUser?.uid]);
 
@@ -1601,19 +1646,18 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
   };
 
-  // Delete post (author or admin only; also removes ID from pinnedPostIds if pinned)
-  const handleDeletePost = async (postId: string) => {
-    const targetPost =
-      posts.find((p) => p.id === postId) ||
-      (trendingCreatorPost?.id === postId ? trendingCreatorPost : null) ||
-      (focusedPost?.id === postId ? focusedPost : null);
+  // Delete post permanently (author or admin only; removes comments, likes, reels copy, caches & Cloudinary media)
+  const handleConfirmDeletePost = async () => {
+    const targetPost = pendingDeletePost;
+    if (!targetPost) return;
+    const postId = targetPost.id;
     const isAuthor = Boolean(
       currentUser?.uid &&
-        targetPost &&
         (targetPost.authorId === currentUser.uid ||
           (targetPost as Post & { uid?: string }).uid === currentUser.uid)
     );
     if (!currentUser || (!isAuthor && !isAdmin)) {
+      setPendingDeletePost(null);
       showToast(
         language === 'sw'
           ? 'Mwandishi au msimamizi pekee anaweza kufuta chapisho hili.'
@@ -1622,35 +1666,47 @@ export const FeedView: React.FC<FeedViewProps> = ({
       );
       return;
     }
+
+    setIsDeletingPost(true);
     try {
-      await deleteDoc(doc(db, 'posts', postId));
+      recordDeletedPostId(postId);
       deletedPostIdsRef.current.add(postId);
-      removeRecentlyCreatedPost(postId);
+      const result = await deletePostPermanently(targetPost);
       const remaining = postsRef.current.filter((p) => p.id !== postId);
       feedSessionCache.posts = remaining;
-      saveFeedSnapshot(remaining);
       setPosts(remaining);
       setFocusedPost((prev) => (prev?.id === postId ? null : prev));
       setTrendingCreatorPost((prev) => (prev?.id === postId ? null : prev));
+      setPendingDeletePost(null);
 
-      if (currentUser?.uid && (!targetPost || targetPost.authorId === currentUser.uid)) {
+      if (currentUser?.uid && targetPost.authorId === currentUser.uid) {
         const nextPinned = await removeDeletedPostFromPinned(currentUser.uid, postId, userProfile);
         if (nextPinned) {
           updateUserProfile({ pinnedPostIds: nextPinned }).catch(() => {});
         }
       }
-      if (isAdmin && targetPost && targetPost.authorId !== currentUser?.uid) {
+      if (isAdmin && targetPost.authorId !== currentUser?.uid) {
         await recordAdminAuditLog({
           action: 'delete_post',
           targetId: targetPost.authorId,
           targetLabel: targetPost.authorEmail,
           details: `Admin deleted post ${postId}`
-        });
+        }).catch(() => {});
       }
-      setPostNotice({ type: 'success', text: 'Wave removed.' });
-      setTimeout(() => setPostNotice(null), 3000);
+      setPostNotice({
+        type: 'success',
+        text:
+          result.missingEnvVars.length > 0
+            ? `Post deleted. Cloudinary cleanup skipped (missing ${result.missingEnvVars.join(', ')}).`
+            : language === 'sw'
+            ? 'Chapisho limefutwa kabisa.'
+            : 'Post permanently deleted.'
+      });
+      setTimeout(() => setPostNotice(null), 4000);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `posts/${postId}`);
+    } finally {
+      setIsDeletingPost(false);
     }
   };
 
@@ -2017,6 +2073,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const mutedIds = userProfile?.mutedUserIds || [];
 
   const isPostVisibleToViewer = (p: Post): boolean => {
+    if (p.isArchived) return false;
     if (hiddenPostIds.includes(p.id)) return false;
     if (userProfile?.hideAiGenerated && p.aiGenerated) return false;
     if (blockedIds.includes(p.authorId)) return false;
@@ -2053,7 +2110,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   };
 
   const sortedPosts = [...posts]
-    .filter((p) => !deletedPostIdsRef.current.has(p.id) && isPostVisibleToViewer(p))
+    .filter((p) => !deletedPostIdsRef.current.has(p.id) && !isPostDeleted(p.id) && isPostVisibleToViewer(p))
     .filter((p) => {
       if (feedMode === 'following') {
         return followedIds.includes(p.authorId) || p.authorId === currentUser?.uid;
@@ -2871,15 +2928,15 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   feedSearchQuery.trim()
                     ? `No posts matching "${feedSearchQuery.trim()}"`
                     : language === 'sw'
-                    ? 'Mlisho wako umetulia — Tafuta watu wa kuwafuata'
-                    : 'Your feed is quiet — Find people to follow'
+                    ? 'Hakuna machapisho bado. Kuwa wa kwanza kuchapisha.'
+                    : 'No posts yet. Be the first to post.'
                 }
                 description={
                   feedSearchQuery.trim()
                     ? 'Try a different keyword or clear your search filter.'
                     : language === 'sw'
-                    ? 'Fuata waundaji au uwe wa kwanza kuchapisha wimbi jipya kwenye jamii.'
-                    : 'Follow creators to fill your stream or be the first to share a moment with the community.'
+                    ? 'Shiriki chapisho au tafuta watu wa kuwafuata.'
+                    : 'Share a moment with the community or find people to follow.'
                 }
                 actionLabel={
                   feedSearchQuery.trim()
@@ -3192,16 +3249,26 @@ export const FeedView: React.FC<FeedViewProps> = ({
                       );
                     }
 
+                    const isWideFeedVideo =
+                      isVideoPost &&
+                      Boolean(
+                        post.videoWidth &&
+                          post.videoHeight &&
+                          post.videoWidth > post.videoHeight
+                      );
+
                     return (
                       <div key={post.id} data-wave-feed-item="true" data-post-id={post.id} className="space-y-2">
                         <article
-                          className={`relative w-full aspect-[4/5] rounded-[28px] overflow-hidden bg-[#13161F] border ${
+                          className={`relative w-full ${
+                            isWideFeedVideo ? 'aspect-video' : 'aspect-[4/5]'
+                          } rounded-[28px] overflow-hidden bg-[#0B101B] border ${
                             highlightedPostId === post.id
                               ? 'border-[#F97316] ring-2 ring-[#F97316]'
                               : 'border-white/10'
                           }`}
                         >
-                          {/* Full-bleed Photo or Video Media in Fixed 4:5 Aspect Ratio */}
+                          {/* Full-bleed Photo or Video Media in Fixed 4:5 (tall) or 16:9 (wide) Aspect Ratio */}
                           {isVideoPost && (
                             <SensitiveMediaGate
                               mediaSafety={post.mediaSafety}
@@ -3218,6 +3285,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                 videoWidth={post.videoWidth}
                                 videoHeight={post.videoHeight}
                                 aspectRatio={post.aspectRatio}
+                                videoDisplayMode={post.videoDisplayMode}
                                 showGlassOverlays={false}
                                 fullQualityPoster={true}
                                 fillCard={true}
@@ -3736,12 +3804,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
                           type="button"
                           onClick={() => {
                             setActiveGridActionPostId(null);
-                            void handleDeletePost(actionPost.id);
+                            setPendingDeletePost(actionPost);
                           }}
                           className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl hover:bg-rose-500/10 flex items-center gap-3 text-sm font-bold text-rose-500 cursor-pointer"
                         >
                           <Trash2 size={16} />
-                          <span>{language === "sw" ? "Futa Chapisho" : "Delete Post"}</span>
+                          <span>{language === "sw" ? "Futa Chapisho" : "Delete"}</span>
                         </button>
                       )}
 
@@ -3984,6 +4052,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   videoWidth={focusedPost.videoWidth}
                   videoHeight={focusedPost.videoHeight}
                   aspectRatio={focusedPost.aspectRatio}
+                  videoDisplayMode={focusedPost.videoDisplayMode}
                 />
               )}
 
@@ -4112,6 +4181,17 @@ export const FeedView: React.FC<FeedViewProps> = ({
                         <Share2 size={14} />
                         <span>Share</span>
                       </button>
+                      {Boolean(currentUser && (isAuthor || isAdmin)) && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeletePost(liveFocused)}
+                          className="flex items-center gap-1.5 py-1.5 px-3 rounded-xl hover:bg-rose-500/10 text-rose-500 font-bold transition active:scale-95 cursor-pointer"
+                          title={language === 'sw' ? 'Futa Chapisho' : 'Delete Post'}
+                        >
+                          <Trash2 size={14} />
+                          <span>{language === 'sw' ? 'Futa' : 'Delete'}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -4352,6 +4432,32 @@ export const FeedView: React.FC<FeedViewProps> = ({
       <ImageLightboxModal
         lightbox={lightboxState}
         onClose={() => setLightboxState(null)}
+      />
+
+      {/* In-app Permanent Delete Confirmation Dialog */}
+      <ConfirmDeleteModal
+        isOpen={Boolean(pendingDeletePost)}
+        title={
+          pendingDeletePost?.type === 'video' || pendingDeletePost?.mediaType === 'video'
+            ? language === 'sw'
+              ? 'Futa video kabisa?'
+              : 'Delete video permanently?'
+            : language === 'sw'
+            ? 'Futa chapisho kabisa?'
+            : 'Delete post permanently?'
+        }
+        description={
+          language === 'sw'
+            ? 'Hatua hii haiwezi kubatilishwa. Chapisho, maoni, likes, nakala ya Reels, na faili ya media vitafutwa kabisa.'
+            : 'This action cannot be undone. The post, its comments, likes, any Reels copy, and media file will be permanently removed.'
+        }
+        confirmLabel={language === 'sw' ? 'Futa kabisa' : 'Delete permanently'}
+        cancelLabel={language === 'sw' ? 'Ghairi' : 'Cancel'}
+        isDeleting={isDeletingPost}
+        onCancel={() => {
+          if (!isDeletingPost) setPendingDeletePost(null);
+        }}
+        onConfirm={handleConfirmDeletePost}
       />
     </div>
   );

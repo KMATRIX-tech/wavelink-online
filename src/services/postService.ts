@@ -1,4 +1,21 @@
-import { doc, setDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  setDoc,
+  deleteDoc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  startAfter,
+  writeBatch,
+  serverTimestamp,
+  type DocumentData,
+  type DocumentReference,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
+} from 'firebase/firestore';
 import {
   auth,
   db,
@@ -8,7 +25,9 @@ import {
   formatVideoUploadError,
   normalizeFirestoreTimestamp,
   getCachedUserProfile,
+  getAuthHeaders,
 } from '../firebase';
+import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 import type { Post, Spark } from '../types';
 import { buildClientFallbackVideoTags, sanitizeVideoCaptionText } from './videoAiTagger';
 import { validateAndModerateText } from './moderationService';
@@ -25,7 +44,7 @@ import {
   isValidStorableMediaRef,
   MEDIA_BASE_URL,
 } from '../utils/mediaUrl';
-import { loadFeedSnapshot, saveFeedSnapshot } from '../utils/offlineCache';
+import { clearFeedSnapshot } from '../utils/offlineCache';
 
 export {
   ALLOWED_POST_CREATE_KEYS,
@@ -221,6 +240,10 @@ export function normalizePostDocument(id: string, raw: Record<string, any>): Pos
     thumbnailUrl: resolvedThumbUrl || resolveMediaDisplayUrl(raw.thumbnailUrl),
     duration: resolvedDuration,
     videoDurationSeconds: resolvedDuration,
+    videoDisplayMode:
+      raw.videoDisplayMode === 'fit' || raw.videoDisplayMode === 'fill'
+        ? raw.videoDisplayMode
+        : undefined,
     audience:
       raw.audience === 'followers' || raw.audience === 'close_friends' ? raw.audience : 'public',
     commentsOn: resolvedCommentsOn,
@@ -228,6 +251,8 @@ export function normalizePostDocument(id: string, raw: Record<string, any>): Pos
     likes: Array.isArray(raw.likes) ? raw.likes : [],
     likesCount: typeof raw.likesCount === 'number' ? raw.likesCount : 0,
     commentsCount: typeof raw.commentsCount === 'number' ? raw.commentsCount : 0,
+    isArchived: Boolean(raw.isArchived),
+    archivedAt: raw.archivedAt ? normalizeFirestoreTimestamp(raw.archivedAt) : null,
     createdAt: createdAtIso,
   };
 }
@@ -290,39 +315,17 @@ const MAX_RECENTLY_CREATED_POSTS = 25;
 const RECENTLY_CREATED_POSTS_KEY = 'wavelink_recent_created_posts_v1';
 const RECENTLY_CREATED_TTL_MS = 15 * 60 * 1000;
 
-function readPersistedRecentPosts(): Post[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(RECENTLY_CREATED_POSTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const cutoff = Date.now() - RECENTLY_CREATED_TTL_MS;
-    return parsed
-      .filter((item) => {
-        if (!item || !item.id) return false;
-        const ts =
-          typeof item._recordedAt === 'number'
-            ? item._recordedAt
-            : new Date(item.createdAt || 0).getTime();
-        return Number.isFinite(ts) && ts >= cutoff;
-      })
-      .slice(0, MAX_RECENTLY_CREATED_POSTS);
-  } catch {
-    return [];
-  }
-}
-
-function writePersistedRecentPosts(posts: Post[]): void {
+function clearPersistedRecentPosts(): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(RECENTLY_CREATED_POSTS_KEY, JSON.stringify(posts));
+    localStorage.removeItem(RECENTLY_CREATED_POSTS_KEY);
   } catch {
     // ignore storage errors
   }
 }
 
-let recentlyCreatedPosts: Post[] = readPersistedRecentPosts();
+clearPersistedRecentPosts();
+let recentlyCreatedPosts: Post[] = [];
 
 function pruneExpiredRecentPosts(): Post[] {
   const cutoff = Date.now() - RECENTLY_CREATED_TTL_MS;
@@ -355,30 +358,13 @@ export function recordRecentlyCreatedPost(post: Post | null | undefined): void {
     normalized,
     ...recentlyCreatedPosts.filter((p) => p.id !== normalized.id),
   ].slice(0, MAX_RECENTLY_CREATED_POSTS);
-  writePersistedRecentPosts(recentlyCreatedPosts);
-
-  try {
-    const cached = loadFeedSnapshot();
-    const existing = cached?.posts || [];
-    saveFeedSnapshot([normalized, ...existing.filter((p) => p.id !== normalized.id)]);
-  } catch {
-    // ignore cache update errors
-  }
+  clearPersistedRecentPosts();
 }
 
 export function removeRecentlyCreatedPost(postId: string | null | undefined): void {
   if (!postId) return;
   recentlyCreatedPosts = recentlyCreatedPosts.filter((p) => p.id !== postId);
-  writePersistedRecentPosts(recentlyCreatedPosts);
-
-  try {
-    const cached = loadFeedSnapshot();
-    if (cached && Array.isArray(cached.posts)) {
-      saveFeedSnapshot(cached.posts.filter((p) => p.id !== postId));
-    }
-  } catch {
-    // ignore cache update errors
-  }
+  clearPersistedRecentPosts();
 }
 
 export function getRecentlyCreatedPosts(): Post[] {
@@ -386,12 +372,609 @@ export function getRecentlyCreatedPosts(): Post[] {
 }
 
 export function mergeRecentlyCreatedPosts(existing: Post[]): Post[] {
-  const recent = pruneExpiredRecentPosts();
-  if (recent.length === 0) return existing;
-  const seenIds = new Set(existing.map((p) => p.id));
+  const recent = pruneExpiredRecentPosts().filter((p) => p.isArchived !== true && !isPostDeleted(p.id));
+  const filteredExisting = existing.filter((p) => !isPostDeleted(p.id));
+  if (recent.length === 0) return filteredExisting;
+  const seenIds = new Set(filteredExisting.map((p) => p.id));
   const missing = recent.filter((p) => !seenIds.has(p.id));
-  if (missing.length === 0) return existing;
-  return [...missing, ...existing];
+  if (missing.length === 0) return filteredExisting;
+  return [...missing, ...filteredExisting];
+}
+
+export const FEED_RESET_EVENT = 'wavelink:feed-reset';
+export const POST_DELETED_EVENT = 'wavelink:post-deleted';
+export type FeedResetReason = 'archive' | 'delete' | 'restore' | 'reset';
+
+const DELETED_POST_IDS_STORAGE_KEY = 'wavelink_deleted_post_ids_v1';
+const MAX_TRACKED_DELETED_IDS = 200;
+const DELETED_ID_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface StoredDeletedEntry {
+  id: string;
+  at: number;
+}
+
+function readStoredDeletedEntries(): StoredDeletedEntry[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DELETED_POST_IDS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - DELETED_ID_TTL_MS;
+    return parsed
+      .filter(
+        (item): item is StoredDeletedEntry =>
+          Boolean(item && typeof item.id === 'string' && item.id && typeof item.at === 'number' && item.at >= cutoff)
+      )
+      .slice(-MAX_TRACKED_DELETED_IDS);
+  } catch {
+    return [];
+  }
+}
+
+const deletedPostIdsMemorySet = new Set<string>(readStoredDeletedEntries().map((e) => e.id));
+
+export function getDeletedPostIds(): Set<string> {
+  return new Set(deletedPostIdsMemorySet);
+}
+
+export function isPostDeleted(postId: string | null | undefined): boolean {
+  if (!postId) return false;
+  return deletedPostIdsMemorySet.has(postId);
+}
+
+export function recordDeletedPostId(postId: string | null | undefined): void {
+  if (!postId) return;
+  deletedPostIdsMemorySet.add(postId);
+  if (typeof window !== 'undefined') {
+    try {
+      const existing = readStoredDeletedEntries().filter((e) => e.id !== postId);
+      existing.push({ id: postId, at: Date.now() });
+      localStorage.setItem(
+        DELETED_POST_IDS_STORAGE_KEY,
+        JSON.stringify(existing.slice(-MAX_TRACKED_DELETED_IDS))
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
+export function removePostFromLocalCaches(postId: string): void {
+  if (!postId) return;
+  recordDeletedPostId(postId);
+  removeRecentlyCreatedPost(postId);
+
+  if (typeof window !== 'undefined') {
+    try {
+      const keysToUpdate: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        if (
+          key.startsWith('wavelink_feed_cache') ||
+          key.startsWith('wavelink_explore_cache')
+        ) {
+          keysToUpdate.push(key);
+        }
+      }
+      keysToUpdate.forEach((k) => {
+        try {
+          const raw = localStorage.getItem(k);
+          if (!raw) return;
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            localStorage.setItem(k, JSON.stringify(parsed.filter((item: any) => item?.id !== postId)));
+          } else if (parsed && Array.isArray(parsed.posts)) {
+            parsed.posts = parsed.posts.filter((item: any) => item?.id !== postId);
+            localStorage.setItem(k, JSON.stringify(parsed));
+          }
+        } catch {
+          localStorage.removeItem(k);
+        }
+      });
+    } catch {
+      // ignore storage errors
+    }
+
+    window.dispatchEvent(
+      new CustomEvent(POST_DELETED_EVENT, {
+        detail: { postId, at: Date.now() },
+      })
+    );
+  }
+}
+
+export async function deleteCloudinaryMediaForPost(
+  postId: string,
+  mediaUrls: string[] = []
+): Promise<{ cloudinarySkipped: boolean; missingEnvVars: string[] }> {
+  try {
+    const headers = await getAuthHeaders();
+    const cleanUrls = Array.from(
+      new Set(mediaUrls.map((u) => String(u || '').trim()).filter(Boolean))
+    );
+    const resp = await apiFetch('/api/media/cloudinary/delete', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        postId,
+        mediaUrls: cleanUrls,
+      }),
+    });
+    const json = (await safeReadApiJson(resp)) as {
+      cloudinarySkipped?: boolean;
+      missingEnvVars?: string[];
+    } | null;
+    return {
+      cloudinarySkipped: Boolean(json?.cloudinarySkipped),
+      missingEnvVars: Array.isArray(json?.missingEnvVars) ? json.missingEnvVars : [],
+    };
+  } catch {
+    return { cloudinarySkipped: true, missingEnvVars: [] };
+  }
+}
+
+const DELETE_SUBCOLLECTIONS = ['comments', 'likes', 'reactions', 'views', 'chunks'] as const;
+
+async function deleteSubcollectionsForDoc(
+  collectionName: 'posts' | 'reels' | 'sparks',
+  docId: string
+): Promise<void> {
+  for (const subName of DELETE_SUBCOLLECTIONS) {
+    let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    while (true) {
+      try {
+        const subQ: Query<DocumentData> = cursor
+          ? query(
+              collection(db, collectionName, docId, subName),
+              startAfter(cursor),
+              limit(400)
+            )
+          : query(collection(db, collectionName, docId, subName), limit(400));
+        const snap = await getDocs(subQ);
+        if (snap.empty) break;
+        const batch = writeBatch(db);
+        snap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+        if (snap.docs.length < 400) break;
+        cursor = snap.docs[snap.docs.length - 1];
+      } catch {
+        break;
+      }
+    }
+  }
+}
+
+export interface PermanentDeleteTarget {
+  id: string;
+  kind?: string;
+  authorId?: string;
+  mediaUrl?: string;
+  videoUrl?: string;
+  imageUrl?: string;
+  thumbUrl?: string;
+  thumbnailUrl?: string;
+  imageUrls?: string[];
+}
+
+export async function deletePostPermanently(
+  target: PermanentDeleteTarget,
+  options?: { isSpark?: boolean }
+): Promise<{
+  deleted: boolean;
+  cloudinarySkipped: boolean;
+  missingEnvVars: string[];
+}> {
+  const postId = String(target?.id || '').trim();
+  if (!postId) {
+    return { deleted: false, cloudinarySkipped: true, missingEnvVars: [] };
+  }
+
+  // 1. Collect candidate media URLs and clean server Cloudinary media BEFORE deleting Firestore doc
+  //    so the server can verify ownership directly against the Firestore record.
+  const candidateUrls: string[] = [
+    target.mediaUrl || '',
+    target.videoUrl || '',
+    target.imageUrl || '',
+    target.thumbUrl || '',
+    target.thumbnailUrl || '',
+    ...(Array.isArray(target.imageUrls) ? target.imageUrls : []),
+  ].filter((u) => typeof u === 'string' && u.trim().length > 0);
+
+  const cloudinaryRes = await deleteCloudinaryMediaForPost(postId, candidateUrls);
+
+  // 2. Check which collections hold this item (`posts`, `reels`, and `sparks` if spark)
+  const isSpark = Boolean(options?.isSpark || target.kind === 'spark');
+  const candidateCollections: Array<'posts' | 'reels' | 'sparks'> = isSpark
+    ? ['sparks', 'posts', 'reels']
+    : ['posts', 'reels'];
+
+  const docSnapshots = await Promise.all(
+    candidateCollections.map((col) =>
+      getDoc(doc(db, col, postId))
+        .then((snap) => ({ col, exists: snap.exists() }))
+        .catch(() => ({ col, exists: col === (isSpark ? 'sparks' : 'posts') }))
+    )
+  );
+
+  // 3. Cascade delete subcollections BEFORE deleting parent documents (so Firestore rule parent ownership check works)
+  //    Then delete the parent documents across both `posts` and `reels` (and `sparks` if applicable).
+  let primaryError: unknown = null;
+  let anyParentDeleted = false;
+
+  for (const entry of docSnapshots) {
+    if (!entry.exists) continue;
+    await deleteSubcollectionsForDoc(entry.col, postId);
+    try {
+      await deleteDoc(doc(db, entry.col, postId));
+      anyParentDeleted = true;
+    } catch (err) {
+      if (entry.col === (isSpark ? 'sparks' : 'posts')) {
+        primaryError = err;
+      }
+    }
+  }
+
+  if (primaryError && !anyParentDeleted) {
+    throw primaryError;
+  }
+
+  // 4. Scrub every local cache and broadcast deletion across Feed, Explore/Reels, Search & Profile views
+  removePostFromLocalCaches(postId);
+
+  return {
+    deleted: true,
+    cloudinarySkipped: cloudinaryRes.cloudinarySkipped,
+    missingEnvVars: cloudinaryRes.missingEnvVars,
+  };
+}
+
+export function clearAllFeedAndExploreCaches(reason: FeedResetReason = 'reset'): void {
+  recentlyCreatedPosts = [];
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(RECENTLY_CREATED_POSTS_KEY);
+      const keysToClear: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        if (
+          key.startsWith('wavelink_feed_cache') ||
+          key.startsWith('wavelink_explore_cache')
+        ) {
+          keysToClear.push(key);
+        }
+      }
+      keysToClear.forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  clearFeedSnapshot();
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(FEED_RESET_EVENT, {
+        detail: { reason, at: Date.now() },
+      })
+    );
+  }
+}
+
+const ADMIN_RESET_BATCH_SIZE = 400;
+
+export interface FeedResetProgress {
+  phase: 'scanning' | 'processing' | 'done';
+  processed: number;
+  total: number;
+  deletedItems?: number;
+  message: string;
+}
+
+function serializeFirestoreValue(val: unknown): unknown {
+  if (val === null || val === undefined) return val;
+  if (typeof (val as { toDate?: () => Date })?.toDate === 'function') {
+    try {
+      return (val as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return String(val);
+    }
+  }
+  if (Array.isArray(val)) {
+    return val.map(serializeFirestoreValue);
+  }
+  if (typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      out[k] = serializeFirestoreValue(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+export async function fetchAllPostDocSnapshots(
+  onScanProgress?: (scanned: number) => void
+): Promise<QueryDocumentSnapshot<DocumentData>[]> {
+  const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  while (true) {
+    const q: Query<DocumentData> = cursor
+      ? query(collection(db, 'posts'), startAfter(cursor), limit(ADMIN_RESET_BATCH_SIZE))
+      : query(collection(db, 'posts'), limit(ADMIN_RESET_BATCH_SIZE));
+    const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+    if (snap.empty) break;
+    allDocs.push(...snap.docs);
+    onScanProgress?.(allDocs.length);
+    if (snap.docs.length < ADMIN_RESET_BATCH_SIZE) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+  return allDocs;
+}
+
+export async function exportAllPostsBackupJson(
+  onProgress?: (progress: FeedResetProgress) => void
+): Promise<{ count: number; json: string; fileName: string }> {
+  onProgress?.({
+    phase: 'scanning',
+    processed: 0,
+    total: 0,
+    message: 'Loading posts for JSON backup...',
+  });
+  const docs = await fetchAllPostDocSnapshots((scanned) => {
+    onProgress?.({
+      phase: 'scanning',
+      processed: scanned,
+      total: scanned,
+      message: `Loaded ${scanned} posts...`,
+    });
+  });
+
+  const serializedPosts = docs.map((d) => ({
+    id: d.id,
+    ...(serializeFirestoreValue(d.data()) as Record<string, unknown>),
+  }));
+
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    totalPosts: serializedPosts.length,
+    posts: serializedPosts,
+  };
+
+  onProgress?.({
+    phase: 'done',
+    processed: serializedPosts.length,
+    total: serializedPosts.length,
+    message: `Prepared backup of ${serializedPosts.length} posts.`,
+  });
+
+  return {
+    count: serializedPosts.length,
+    json: JSON.stringify(payload, null, 2),
+    fileName: `wavelink-posts-backup-${new Date().toISOString().slice(0, 10)}.json`,
+  };
+}
+
+export async function archiveAllPostsInBatches(
+  onProgress?: (progress: FeedResetProgress) => void
+): Promise<{ archivedCount: number; totalScanned: number }> {
+  onProgress?.({
+    phase: 'scanning',
+    processed: 0,
+    total: 0,
+    message: 'Scanning all posts and reels...',
+  });
+  const docs = await fetchAllPostDocSnapshots((scanned) => {
+    onProgress?.({
+      phase: 'scanning',
+      processed: scanned,
+      total: scanned,
+      message: `Found ${scanned} posts and reels...`,
+    });
+  });
+
+  const toArchive = docs.filter((d) => d.data()?.isArchived !== true);
+  const total = toArchive.length;
+  const nowIso = new Date().toISOString();
+  let processed = 0;
+
+  for (let i = 0; i < toArchive.length; i += ADMIN_RESET_BATCH_SIZE) {
+    const chunk = toArchive.slice(i, i + ADMIN_RESET_BATCH_SIZE);
+    const batch = writeBatch(db);
+    chunk.forEach((d) => {
+      batch.update(d.ref, {
+        isArchived: true,
+        archivedAt: nowIso,
+      });
+    });
+    await batch.commit();
+    processed += chunk.length;
+    onProgress?.({
+      phase: 'processing',
+      processed,
+      total,
+      message: `Archived ${processed} of ${total} posts and reels...`,
+    });
+  }
+
+  clearAllFeedAndExploreCaches('archive');
+  onProgress?.({
+    phase: 'done',
+    processed,
+    total,
+    message:
+      total === 0
+        ? 'All posts are already archived.'
+        : `Archived ${processed} posts and reels. Feed and Explore are now empty.`,
+  });
+  return { archivedCount: processed, totalScanned: docs.length };
+}
+
+export async function restoreArchivedPostsInBatches(
+  onProgress?: (progress: FeedResetProgress) => void
+): Promise<{ restoredCount: number; totalScanned: number }> {
+  onProgress?.({
+    phase: 'scanning',
+    processed: 0,
+    total: 0,
+    message: 'Finding archived posts and reels...',
+  });
+  const docs = await fetchAllPostDocSnapshots((scanned) => {
+    onProgress?.({
+      phase: 'scanning',
+      processed: scanned,
+      total: scanned,
+      message: `Scanned ${scanned} posts...`,
+    });
+  });
+
+  const toRestore = docs.filter((d) => Boolean(d.data()?.isArchived));
+  const total = toRestore.length;
+  let processed = 0;
+
+  for (let i = 0; i < toRestore.length; i += ADMIN_RESET_BATCH_SIZE) {
+    const chunk = toRestore.slice(i, i + ADMIN_RESET_BATCH_SIZE);
+    const batch = writeBatch(db);
+    chunk.forEach((d) => {
+      batch.update(d.ref, {
+        isArchived: false,
+        archivedAt: null,
+      });
+    });
+    await batch.commit();
+    processed += chunk.length;
+    onProgress?.({
+      phase: 'processing',
+      processed,
+      total,
+      message: `Restored ${processed} of ${total} archived posts...`,
+    });
+  }
+
+  clearAllFeedAndExploreCaches('restore');
+  onProgress?.({
+    phase: 'done',
+    processed,
+    total,
+    message:
+      total === 0
+        ? 'No archived posts found to restore.'
+        : `Restored ${processed} archived posts and reels.`,
+  });
+  return { restoredCount: processed, totalScanned: docs.length };
+}
+
+export async function permanentlyDeleteAllPostsInBatches(
+  onProgress?: (progress: FeedResetProgress) => void
+): Promise<{ deletedPosts: number; deletedTotalDocs: number }> {
+  onProgress?.({
+    phase: 'scanning',
+    processed: 0,
+    total: 0,
+    deletedItems: 0,
+    message: 'Loading all posts and reels to delete...',
+  });
+  const postDocs = await fetchAllPostDocSnapshots((scanned) => {
+    onProgress?.({
+      phase: 'scanning',
+      processed: scanned,
+      total: scanned,
+      deletedItems: 0,
+      message: `Found ${scanned} posts and reels...`,
+    });
+  });
+
+  const totalPosts = postDocs.length;
+  if (totalPosts === 0) {
+    clearAllFeedAndExploreCaches('delete');
+    onProgress?.({
+      phase: 'done',
+      processed: 0,
+      total: 0,
+      deletedItems: 0,
+      message: 'No posts or reels found. Feed caches cleared.',
+    });
+    return { deletedPosts: 0, deletedTotalDocs: 0 };
+  }
+
+  const pendingRefs: DocumentReference<DocumentData>[] = [];
+  let deletedPosts = 0;
+  let deletedTotalDocs = 0;
+  let queuedPostsInCurrentBuffer = 0;
+
+  const flushBatchChunk = async (isFinal = false) => {
+    while (pendingRefs.length >= ADMIN_RESET_BATCH_SIZE || (isFinal && pendingRefs.length > 0)) {
+      const chunk = pendingRefs.splice(0, ADMIN_RESET_BATCH_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((ref) => batch.delete(ref));
+      await batch.commit();
+      deletedTotalDocs += chunk.length;
+      if (isFinal && pendingRefs.length === 0) {
+        deletedPosts = totalPosts;
+      }
+      onProgress?.({
+        phase: 'processing',
+        processed: deletedPosts,
+        total: totalPosts,
+        deletedItems: deletedTotalDocs,
+        message: `Deleted ${deletedPosts} of ${totalPosts} posts (${deletedTotalDocs} total documents incl. comments & likes)...`,
+      });
+    }
+  };
+
+  for (let i = 0; i < postDocs.length; i += 1) {
+    const postDoc = postDocs[i];
+    const subcollections = ['comments', 'likes'] as const;
+    for (const subName of subcollections) {
+      let subCursor: QueryDocumentSnapshot<DocumentData> | null = null;
+      while (true) {
+        const subQ: Query<DocumentData> = subCursor
+          ? query(
+              collection(db, 'posts', postDoc.id, subName),
+              startAfter(subCursor),
+              limit(ADMIN_RESET_BATCH_SIZE)
+            )
+          : query(collection(db, 'posts', postDoc.id, subName), limit(ADMIN_RESET_BATCH_SIZE));
+        const subSnap: QuerySnapshot<DocumentData> | null = await getDocs(subQ).catch(() => null);
+        if (!subSnap || subSnap.empty) break;
+        subSnap.docs.forEach((subDoc: QueryDocumentSnapshot<DocumentData>) => {
+          pendingRefs.push(subDoc.ref);
+        });
+        if (pendingRefs.length >= ADMIN_RESET_BATCH_SIZE) {
+          await flushBatchChunk(false);
+        }
+        if (subSnap.docs.length < ADMIN_RESET_BATCH_SIZE) break;
+        subCursor = subSnap.docs[subSnap.docs.length - 1];
+      }
+    }
+
+    pendingRefs.push(postDoc.ref);
+    queuedPostsInCurrentBuffer += 1;
+
+    if (pendingRefs.length >= ADMIN_RESET_BATCH_SIZE) {
+      deletedPosts += queuedPostsInCurrentBuffer;
+      queuedPostsInCurrentBuffer = 0;
+      await flushBatchChunk(false);
+    }
+  }
+
+  if (pendingRefs.length > 0) {
+    await flushBatchChunk(true);
+  } else {
+    deletedPosts = totalPosts;
+  }
+
+  clearAllFeedAndExploreCaches('delete');
+  onProgress?.({
+    phase: 'done',
+    processed: totalPosts,
+    total: totalPosts,
+    deletedItems: deletedTotalDocs,
+    message: `Permanently deleted ${totalPosts} posts & reels (${deletedTotalDocs} total documents). Feed caches cleared.`,
+  });
+  return { deletedPosts: totalPosts, deletedTotalDocs };
 }
 
 /**
@@ -608,6 +1191,9 @@ export async function savePostDocument(
   }
   if (typeof postPayload.videoHeight === 'number' && postPayload.videoHeight > 0) {
     basePostRecord.videoHeight = Math.min(10000, Math.round(postPayload.videoHeight));
+  }
+  if (postPayload.videoDisplayMode === 'fit' || postPayload.videoDisplayMode === 'fill') {
+    basePostRecord.videoDisplayMode = postPayload.videoDisplayMode;
   }
   if (postPayload.storagePath) {
     basePostRecord.storagePath = String(postPayload.storagePath).slice(0, 512);

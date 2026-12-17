@@ -71,6 +71,7 @@ export interface VideoPostUploadJobInput {
   trimStart?: number;
   trimEnd?: number;
   aspectRatio?: '1:1' | '4:5' | '9:16';
+  videoDisplayMode?: 'fit' | 'fill';
   audience?: 'public' | 'followers' | 'close_friends';
   locationTag?: string;
   allowComments?: boolean;
@@ -1981,7 +1982,7 @@ class VideoUploadQueueManager {
       const isCloudinaryAsset = safeStorableVideoUrl.includes('res.cloudinary.com');
       const derivedFallbackThumb = isCloudinaryAsset
         ? safeStorableVideoUrl
-            .replace('/video/upload/', '/video/upload/so_1.0,w_640,c_limit,q_auto:good/')
+            .replace('/video/upload/', '/video/upload/so_1.0,w_640,c_limit,q_auto:good,f_auto/')
             .replace(/\.[a-zA-Z0-9]+(\?.*)?$/, '.jpg')
         : '';
       const rawCandidateThumb = uploadResult.thumbnailUrl
@@ -2126,6 +2127,7 @@ class VideoUploadQueueManager {
       videoDurationSeconds: finalDuration,
       videoWidth: finalWidth,
       videoHeight: finalHeight,
+      videoDisplayMode: input.videoDisplayMode,
       videoTrimStart: input.trimStart ?? 0,
       videoTrimEnd: input.trimEnd ?? finalDuration,
       hasVideoChunks: false,

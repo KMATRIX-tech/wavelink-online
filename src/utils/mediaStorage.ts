@@ -1318,10 +1318,11 @@ export async function uploadSparkImageToStorage(params: {
 const cleanedExpiredSparkIds = new Set<string>();
 
 /**
- * Deletes an expired or user-removed Spark document from Firestore.
+ * Deletes an expired or user-removed Spark document from Firestore, its subcollections,
+ * and cleans up Cloudinary media via the server route.
  */
 export async function deleteSparkAndStorageFile(
-  spark: { id: string; storagePath?: string; mediaUrl?: string },
+  spark: { id: string; storagePath?: string; mediaUrl?: string; thumbnailUrl?: string; thumbUrl?: string },
   deleteFirestoreDoc: boolean = true
 ): Promise<void> {
   if (!spark?.id) return;
@@ -1330,7 +1331,31 @@ export async function deleteSparkAndStorageFile(
 
   if (deleteFirestoreDoc) {
     try {
+      const headers = await getAuthHeaders().catch(() => ({} as Record<string, string>));
+      const mediaUrls = [spark.mediaUrl || '', spark.thumbnailUrl || '', spark.thumbUrl || ''].filter(Boolean);
+      await fetch('/api/media/cloudinary/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ postId: spark.id, mediaUrls }),
+      }).catch(() => {});
+
+      for (const subName of ['comments', 'likes', 'chunks']) {
+        try {
+          const subSnap = await getDocs(collection(db, 'sparks', spark.id, subName));
+          for (const subDoc of subSnap.docs) {
+            await deleteDoc(subDoc.ref).catch(() => {});
+          }
+        } catch {
+          // Ignore missing/unreadable subcollections
+        }
+      }
+
       await deleteDoc(doc(db, 'sparks', spark.id));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('wavelink:post-deleted', { detail: { postId: spark.id, isSpark: true } })
+        );
+      }
     } catch {
       // Ignore if already deleted
     }
@@ -2159,7 +2184,7 @@ export async function uploadVideoThumbnailToStorage(
     // Derive a small, sharp JPEG thumbnail URL directly from the Cloudinary video asset
     const withTransform = cloudinaryVideoUrl.replace(
       '/video/upload/',
-      '/video/upload/so_1.0,w_640,c_limit,q_auto:good/'
+      '/video/upload/so_1.0,w_640,c_limit,q_auto:good,f_auto/'
     );
     const derivedThumb = withTransform.replace(/\.(mp4|webm|mov|ogv|m4v|3gp)$/i, '.jpg');
     if (derivedThumb !== withTransform && derivedThumb.startsWith('http')) {

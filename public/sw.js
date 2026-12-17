@@ -1,5 +1,6 @@
 // WaveLink Native Web Push Service Worker
 
+const SW_CACHE_VERSION = 'wavelink-sw-v12-20261217';
 const DEFAULT_PROJECT_ID = 'formal-photon-n48x0';
 const DEFAULT_DATABASE_ID = 'ai-studio-remixremixwaveli-0bcdbee7-e3d1-46ba-ab1a-3448613d34ac';
 const SW_SESSION_DB_NAME = 'wavelink_sw_session_db';

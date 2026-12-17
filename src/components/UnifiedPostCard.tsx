@@ -17,7 +17,9 @@ import {
 import {
   getAdaptiveVideoQualityProfile,
   getOptimizedVideoUrl,
-  useDataSaver
+  resolveVideoDisplayMode,
+  useDataSaver,
+  useSessionVideoDisplayMode
 } from '../services/dataSaverService';
 
 export interface UnifiedPostCardProps {
@@ -559,17 +561,27 @@ export const UnifiedPostCard: React.FC<UnifiedPostCardProps> = React.memo(
     }
 
     // 2. VIDEO OR PHOTO VARIANT:
-    // Shows media in its original aspect ratio (never zoomed/cropped), with blurred darkened thumbnail image backdrop behind contained media.
+    // Shows media cleanly without stretching, with solid dark background behind contained media.
+    const sessionVideoMode = useSessionVideoDisplayMode();
     const ratioClass = resolveCardAspectRatioClass(post, isFeatured, aspectOverride);
     const posterUrl = isVideo ? deriveVideoPosterUrl(post) : photoList[0];
     const durationText = formatShortDurationBadge(post.duration || post.videoDurationSeconds);
 
-    // Use object-cover ONLY when ratio is within ~10% of 9:16 in 9:16 cards; otherwise object-contain so landscape & square media are never cropped
+    // Use object-cover ONLY when ratio is within ~10% of 9:16 in 9:16 cards (or resolved Fit/Fill for videos)
     const mediaRatio =
       mediaDims.width > 0 && mediaDims.height > 0 ? mediaDims.width / mediaDims.height : 0;
     const isNear9By16 = mediaRatio > 0 && Math.abs(mediaRatio - 9 / 16) / (9 / 16) <= 0.1;
-    const useCoverInCard =
-      ratioClass.includes('9-16') && isNear9By16;
+    const videoEffectiveMode = isVideo
+      ? resolveVideoDisplayMode({
+          width: mediaDims.width,
+          height: mediaDims.height,
+          postMode: post.videoDisplayMode,
+          sessionMode: sessionVideoMode,
+        })
+      : null;
+    const useCoverInCard = isVideo
+      ? videoEffectiveMode === 'fill'
+      : ratioClass.includes('9-16') && isNear9By16;
     const fitClass = useCoverInCard ? 'object-cover' : 'object-contain';
 
     return (

@@ -35,6 +35,7 @@ export const ALLOWED_POST_CREATE_KEYS = new Set<string>([
   'videoDurationSeconds',
   'videoWidth',
   'videoHeight',
+  'videoDisplayMode',
   'videoTrimStart',
   'videoTrimEnd',
   'hasVideoChunks',

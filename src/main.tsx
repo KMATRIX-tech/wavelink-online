@@ -6,10 +6,12 @@ import {
   isChunkLoadError,
   tryTriggerOneTimeChunkReload
 } from './utils/lazyWithRetry.ts';
+import { purgeLegacyFeedCaches } from './utils/offlineCache.ts';
 import './index.css';
 
-// Clean up temporary cache-bust query parameter on load if added by chunk/update recovery
+// Clean up temporary cache-bust query parameter on load and purge any stale local feed lists
 if (typeof window !== 'undefined') {
+  purgeLegacyFeedCaches();
   try {
     const currentUrl = new URL(window.location.href);
     if (

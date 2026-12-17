@@ -61,9 +61,14 @@ import {
 import { cleanCaption } from '../utils/cleanCaption';
 import { useBackCloseLayer } from '../utils/scrollAndBack';
 import {
+  VideoDisplayMode,
   getOptimizedVideoUrl,
   isMobileDataOrSlowConnection,
-  useDataSaver
+  isNearVertical9By16,
+  resolveVideoDisplayMode,
+  setSessionVideoDisplayMode,
+  useDataSaver,
+  useSessionVideoDisplayMode
 } from '../services/dataSaverService';
 import { formatCompactNumber } from '../utils/safetyFilters';
 import {
@@ -78,8 +83,14 @@ import {
 import {
   normalizePostDocument,
   getRecentlyCreatedPosts,
-  mergeRecentlyCreatedPosts
+  mergeRecentlyCreatedPosts,
+  deletePostPermanently,
+  isPostDeleted,
+  FEED_RESET_EVENT,
+  POST_DELETED_EVENT,
+  type FeedResetReason
 } from '../services/postService';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { resolveMediaDisplayUrl, deriveVideoPosterUrl } from '../utils/mediaUrl';
 import { enqueueVideoUploadJob, useVideoUploadQueue } from '../services/videoUploadQueue';
 import {
@@ -126,7 +137,9 @@ import {
   ChevronUp,
   ChevronDown,
   Loader2,
-  MessageSquare
+  MessageSquare,
+  MoreHorizontal,
+  Trash2
 } from 'lucide-react';
 
 interface VideosHubViewProps {
@@ -168,6 +181,17 @@ const exploreSessionCache: ExploreSessionCacheState = {
   fetchedKeywords: new Set<string>(),
   scrollY: 0
 };
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(FEED_RESET_EVENT, () => {
+    exploreSessionCache.posts = [];
+    exploreSessionCache.lastVisibleDoc = null;
+    exploreSessionCache.hasMore = false;
+    exploreSessionCache.fetchedCategories.clear();
+    exploreSessionCache.fetchedKeywords.clear();
+    exploreSessionCache.scrollY = 0;
+  });
+}
 
 function fisherYatesShuffle<T>(items: T[]): T[] {
   const arr = [...items];
@@ -359,6 +383,7 @@ interface ReelSlideItemProps {
   onToggleSave: (postId: string) => void;
   onShare: (post: Post) => void;
   onOpenTip: (post: Post) => void;
+  onOpenMoreOptions: (post: Post) => void;
   registerActiveTogglePlay?: (fn: (() => void) | null) => void;
 }
 
@@ -388,9 +413,11 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   onOpenComments,
   onToggleSave,
   onShare,
+  onOpenMoreOptions,
   registerActiveTogglePlay
 }) => {
   const { enabled: isDataSaverOn, qualityTier, isMobileData } = useDataSaver();
+  const sessionDisplayMode = useSessionVideoDisplayMode();
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(null);
   const [preloadMetadataSrc, setPreloadMetadataSrc] = useState<string | null>(null);
 
@@ -816,8 +843,20 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   const showTapToPlayDataSaver =
     isActive && shouldBlockAutoplay && !userInitiatedPlay && isPaused && !hasVideoError;
 
-  // Fill the entire vertical screen with object-cover
-  const mediaObjectFitClass = 'object-cover';
+  const effectiveDisplayMode = resolveVideoDisplayMode({
+    width: vidDimensions.width,
+    height: vidDimensions.height,
+    postMode: post.videoDisplayMode,
+    sessionMode: sessionDisplayMode,
+  });
+  const mediaObjectFitClass =
+    effectiveDisplayMode === 'fill' ? 'object-cover' : 'object-contain';
+
+  const handleToggleFitFill = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const nextMode: VideoDisplayMode = effectiveDisplayMode === 'fill' ? 'fit' : 'fill';
+    setSessionVideoDisplayMode(nextMode);
+  };
 
   return (
     <div
@@ -957,9 +996,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                   setProgressPct(Math.min(100, (vid.currentTime / vid.duration) * 100));
                 }
               }}
-              className={`relative z-[3] w-full h-full ${
-                isLandscapeFullscreen ? 'object-contain' : mediaObjectFitClass
-              } pointer-events-none`}
+              className={`relative z-[3] w-full h-full ${mediaObjectFitClass} pointer-events-none`}
             />
           )}
 
@@ -1063,6 +1100,21 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="absolute top-[calc(3.5rem+env(safe-area-inset-top,0px))] right-3 md:top-3.5 md:right-3.5 z-20 flex items-center gap-1.5 pointer-events-auto"
           >
+            <button
+              type="button"
+              onClick={handleToggleFitFill}
+              data-display-mode={effectiveDisplayMode}
+              aria-label={
+                effectiveDisplayMode === 'fill'
+                  ? 'Video mode Fill. Tap to switch to Fit'
+                  : 'Video mode Fit. Tap to switch to Fill'
+              }
+              title={effectiveDisplayMode === 'fill' ? 'Fill (tap for Fit)' : 'Fit (tap for Fill)'}
+              className="min-h-[36px] px-2.5 py-1 rounded-full bg-black/55 border border-white/25 text-white text-[11px] font-extrabold flex items-center justify-center transition active:scale-95 cursor-pointer"
+            >
+              <span>{effectiveDisplayMode === 'fill' ? 'Fill' : 'Fit'}</span>
+            </button>
+
             <button
               type="button"
               onClick={handleToggleLandscapeFullscreen}
@@ -1258,6 +1310,16 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                   : formatCompactNumber(post.sharesCount || 0)}
               </span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenMoreOptions(post)}
+              aria-label="More options"
+              title="More options"
+              className="flex flex-col items-center gap-0.5 cursor-pointer min-w-[44px] min-h-[44px] justify-center transition active:scale-90 [filter:drop-shadow(0_1px_2px_rgba(0,0,0,0.65))]"
+            >
+              <MoreHorizontal size={24} className="text-white" />
+            </button>
           </div>
 
           {/* Thin Progress Line positioned cleanly above mobile bottom bar */}
@@ -1272,7 +1334,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
           </div>
         </div>
 
-        {/* Desktop Right-Side See-Through Vertical Column: Like, Comment, Save, Share */}
+        {/* Desktop Right-Side See-Through Vertical Column: Like, Comment, Save, Share, More */}
         <div
           onClick={(e) => e.stopPropagation()}
           className="hidden md:flex md:ml-4 md:self-end md:mb-6 z-20 flex-col items-center gap-3.5 pointer-events-auto"
@@ -1335,6 +1397,16 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                 ? 'Shared'
                 : formatCompactNumber(post.sharesCount || 0)}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenMoreOptions(post)}
+            aria-label="More options"
+            title="More options"
+            className="flex flex-col items-center gap-1 cursor-pointer min-w-[44px] min-h-[44px] justify-center transition active:scale-90"
+          >
+            <MoreHorizontal size={24} className="text-white" />
           </button>
         </div>
       </div>
@@ -1451,6 +1523,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   // Selected Photo / Text Post Detail Modal state
   const [selectedDetailPost, setSelectedDetailPost] = useState<Post | null>(null);
   const [quickActionPost, setQuickActionPost] = useState<Post | null>(null);
+  const [pendingDeletePost, setPendingDeletePost] = useState<Post | null>(null);
+  const [isDeletingPost, setIsDeletingPost] = useState<boolean>(false);
 
   // Admin AI Tagging Backfill Tool state
   const [showBackfillPanel, setShowBackfillPanel] = useState<boolean>(false);
@@ -1485,6 +1559,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   const [videoDuration, setVideoDuration] = useState<number>(30);
   const [videoTrimStart, setVideoTrimStart] = useState<number>(0);
   const [videoTrimEnd, setVideoTrimEnd] = useState<number>(30);
+  const [uploadVideoDisplayMode, setUploadVideoDisplayMode] = useState<VideoDisplayMode>('fit');
+  const hasManualUploadFitRef = useRef<boolean>(false);
   const [isUploadingVideo, setIsUploadingVideo] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadStatusText] = useState('Preparing video...');
@@ -1546,7 +1622,9 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
   // Load initial Explore page (limit 10) ONLY if session cache is empty
   const loadInitialExplorePosts = useCallback(async (forceRefresh = false) => {
     if (!forceRefresh && exploreSessionCache.posts.length > 0) {
-      const synced = mergeRecentlyCreatedPosts(exploreSessionCache.posts);
+      const synced = mergeRecentlyCreatedPosts(exploreSessionCache.posts).filter(
+        (p) => !p.isArchived && !isPostDeleted(p.id)
+      );
       exploreSessionCache.posts = synced;
       setExplorePosts(synced);
       setLastVisibleDoc(exploreSessionCache.lastVisibleDoc);
@@ -1569,9 +1647,15 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       const snapshot = await getDocs(q);
       const list: Post[] = [];
       snapshot.forEach((d) => {
-        list.push(normalizePostDocument(d.id, d.data() as Record<string, any>));
+        if (isPostDeleted(d.id)) return;
+        const normalized = normalizePostDocument(d.id, d.data() as Record<string, any>);
+        if (!normalized.isArchived) {
+          list.push(normalized);
+        }
       });
-      const syncedList = mergeRecentlyCreatedPosts(list);
+      const syncedList = mergeRecentlyCreatedPosts(list).filter(
+        (p) => !p.isArchived && !isPostDeleted(p.id)
+      );
       exploreSessionCache.posts = syncedList;
       const lastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
       const hasMore = snapshot.docs.length >= EXPLORE_PAGE_SIZE;
@@ -1608,7 +1692,11 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       const snapshot = await getDocs(q);
       const list: Post[] = [];
       snapshot.forEach((d) => {
-        list.push(normalizePostDocument(d.id, d.data() as Record<string, any>));
+        if (isPostDeleted(d.id)) return;
+        const normalized = normalizePostDocument(d.id, d.data() as Record<string, any>);
+        if (!normalized.isArchived) {
+          list.push(normalized);
+        }
       });
       if (list.length > 0) {
         mergePostsIntoSessionCache(list);
@@ -1652,7 +1740,13 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         );
         const snap = await getDocs(q);
         const found: Post[] = [];
-        snap.forEach((d) => found.push(normalizePostDocument(d.id, d.data() as Record<string, any>)));
+        snap.forEach((d) => {
+          if (isPostDeleted(d.id)) return;
+          const normalized = normalizePostDocument(d.id, d.data() as Record<string, any>);
+          if (!normalized.isArchived) {
+            found.push(normalized);
+          }
+        });
         if (found.length > 0) {
           mergePostsIntoSessionCache(found);
         }
@@ -1685,7 +1779,13 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         );
         const snap = await getDocs(q);
         const found: Post[] = [];
-        snap.forEach((d) => found.push(normalizePostDocument(d.id, d.data() as Record<string, any>)));
+        snap.forEach((d) => {
+          if (isPostDeleted(d.id)) return;
+          const normalized = normalizePostDocument(d.id, d.data() as Record<string, any>);
+          if (!normalized.isArchived) {
+            found.push(normalized);
+          }
+        });
         if (found.length > 0) {
           mergePostsIntoSessionCache(found);
         }
@@ -1754,12 +1854,12 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
 
   const realtimeTopPostIdsRef = useRef<Set<string>>(new Set());
 
-  // Listen for newly uploaded video posts and external "open in reels" requests
+  // Listen for newly uploaded video posts, external "open in reels" requests, and admin feed reset
   useEffect(() => {
     const handleVideoPostCreated = (event: Event) => {
       const customEvent = event as CustomEvent<Post>;
       const created = customEvent.detail;
-      if (!created || !created.id) return;
+      if (!created || !created.id || created.isArchived) return;
       realtimeTopPostIdsRef.current.add(created.id);
       mergePostsIntoSessionCache([created]);
     };
@@ -1768,8 +1868,10 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       const customEvent = event as CustomEvent<OpenReelsQueueEventDetail>;
       const detail = customEvent.detail;
       if (!detail || !detail.startPost) return;
-      const queue =
-        detail.queue && detail.queue.length > 0 ? detail.queue : [detail.startPost];
+      const queue = (
+        detail.queue && detail.queue.length > 0 ? detail.queue : [detail.startPost]
+      ).filter((p) => !p.isArchived);
+      if (queue.length === 0) return;
       const idx = Math.max(
         0,
         queue.findIndex((p) => p.id === detail.startPost.id)
@@ -1785,17 +1887,62 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       setViewMode('reels');
     };
 
+    const handleFeedReset = (event: Event) => {
+      const detail = (event as CustomEvent<{ reason?: FeedResetReason }>)?.detail;
+      exploreSessionCache.posts = [];
+      exploreSessionCache.lastVisibleDoc = null;
+      exploreSessionCache.hasMore = false;
+      exploreSessionCache.fetchedCategories.clear();
+      exploreSessionCache.fetchedKeywords.clear();
+      exploreSessionCache.scrollY = 0;
+      realtimeTopPostIdsRef.current.clear();
+      externalQueueOverrideRef.current = false;
+      setExplorePosts([]);
+      setReelsQueue([]);
+      setActiveIndex(0);
+      setSelectedDetailPost(null);
+      setLastVisibleDoc(null);
+      setHasMorePosts(false);
+      setQuotaErrorBanner(null);
+      if (detail?.reason === 'restore') {
+        void loadInitialExplorePosts(true);
+      }
+    };
+
+    const handlePostDeleted = (event: Event) => {
+      const deletedId = String((event as CustomEvent<{ postId?: string }>)?.detail?.postId || '');
+      if (!deletedId) return;
+      realtimeTopPostIdsRef.current.delete(deletedId);
+      setExplorePosts((prev) => {
+        const next = prev.filter((p) => p.id !== deletedId);
+        exploreSessionCache.posts = next;
+        return next;
+      });
+      setReelsQueue((prev) => {
+        const next = prev.filter((p) => p.id !== deletedId);
+        setActiveIndex((idx) => Math.max(0, Math.min(idx, Math.max(0, next.length - 1))));
+        return next;
+      });
+      setSelectedDetailPost((prev) => (prev?.id === deletedId ? null : prev));
+      setQuickActionPost((prev) => (prev?.id === deletedId ? null : prev));
+      setActiveCommentsPost((prev) => (prev?.id === deletedId ? null : prev));
+    };
+
     window.addEventListener('wavelink:video-post-created', handleVideoPostCreated);
     window.addEventListener('wavelink:post-created', handleVideoPostCreated);
     window.addEventListener('wavelink:realtime-top-post', handleVideoPostCreated);
     window.addEventListener('wavelink:open-reels-queue', handleOpenReelsQueue);
+    window.addEventListener(FEED_RESET_EVENT, handleFeedReset);
+    window.addEventListener(POST_DELETED_EVENT, handlePostDeleted);
     return () => {
       window.removeEventListener('wavelink:video-post-created', handleVideoPostCreated);
       window.removeEventListener('wavelink:post-created', handleVideoPostCreated);
       window.removeEventListener('wavelink:realtime-top-post', handleVideoPostCreated);
       window.removeEventListener('wavelink:open-reels-queue', handleOpenReelsQueue);
+      window.removeEventListener(FEED_RESET_EVENT, handleFeedReset);
+      window.removeEventListener(POST_DELETED_EVENT, handlePostDeleted);
     };
-  }, [mergePostsIntoSessionCache]);
+  }, [mergePostsIntoSessionCache, loadInitialExplorePosts]);
 
   const userInterests = useMemo(
     () => getSavedUserInterests(currentUser?.uid, userProfile?.interests),
@@ -1818,6 +1965,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       .filter((t) => t.length >= 2);
 
     const eligible = explorePosts.filter((post) => {
+      if (post.isArchived || isPostDeleted(post.id)) return false;
       if (hiddenPostIds.includes(post.id)) return false;
       if (post.isHidden && post.authorId !== currentUser?.uid && !isAdmin) return false;
       if (blockedIds.includes(post.authorId)) return false;
@@ -2916,6 +3064,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       }
 
       const rawDur = Math.max(1, Math.round(inspection.durationSeconds || 30));
+      hasManualUploadFitRef.current = false;
+      setUploadVideoDisplayMode('fit');
       setSelectedVideoFile(safeFile);
       setVideoPreviewUrl(nextPreviewUrl);
       setVideoDuration(rawDur);
@@ -3047,6 +3197,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
         content: cleanedCaption,
         trimStart: videoTrimStart,
         trimEnd: videoTrimEnd,
+        videoDisplayMode: uploadVideoDisplayMode,
         isProUser: isProTier,
         onError: (errMsg) => {
           console.error('[VideosHubView] Background Reel upload job failed:', errMsg);
@@ -3065,6 +3216,8 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
       setSelectedVideoFile(null);
       setVideoPreviewUrl(null);
       setVideoCaption('');
+      hasManualUploadFitRef.current = false;
+      setUploadVideoDisplayMode('fit');
       setShowUploadBox(false);
       setSizeLimitWarning(null);
       setUploadNotice('Uploading & AI-tagging video — keep browsing!');
@@ -4147,6 +4300,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                         }}
                         onShare={handleShare}
                         onOpenTip={(targetPost) => setTippingPost(targetPost)}
+                        onOpenMoreOptions={(targetPost) => setQuickActionPost(targetPost)}
                         registerActiveTogglePlay={(fn) => {
                           activeTogglePlayRef.current = fn;
                         }}
@@ -4194,13 +4348,24 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                   </span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedDetailPost(null)}
-                className="p-2 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <X size={16} />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setQuickActionPost(selectedDetailPost)}
+                  aria-label="More options"
+                  title="More options"
+                  className="p-2 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <MoreHorizontal size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDetailPost(null)}
+                  className="p-2 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
             </div>
 
             <div className="overflow-y-auto p-4 space-y-4">
@@ -4357,6 +4522,25 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
               <EyeOff size={16} />
               <span>Hide from Explore</span>
             </button>
+            {Boolean(
+              currentUser &&
+                (quickActionPost.authorId === currentUser.uid ||
+                  (quickActionPost as Post & { uid?: string }).uid === currentUser.uid ||
+                  isAdmin)
+            ) && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = quickActionPost;
+                  setQuickActionPost(null);
+                  setPendingDeletePost(target);
+                }}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl hover:bg-rose-500/10 flex items-center gap-3 text-sm font-bold text-rose-500 cursor-pointer"
+              >
+                <Trash2 size={16} />
+                <span>Delete</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={async () => {
@@ -4378,6 +4562,56 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmDeleteModal
+        isOpen={Boolean(pendingDeletePost)}
+        title={pendingDeletePost?.kind === 'reel' || pendingDeletePost?.type === 'video' ? 'Delete reel permanently?' : 'Delete post permanently?'}
+        description="This will permanently delete this video/post, its comments, likes, and media. This cannot be undone."
+        confirmLabel="Delete"
+        cancelLabel="Cancel"
+        isDeleting={isDeletingPost}
+        onCancel={() => {
+          if (!isDeletingPost) setPendingDeletePost(null);
+        }}
+        onConfirm={async () => {
+          if (!pendingDeletePost || !currentUser) return;
+          const target = pendingDeletePost;
+          const isAuthor = Boolean(
+            target.authorId === currentUser.uid ||
+              (target as Post & { uid?: string }).uid === currentUser.uid
+          );
+          if (!isAuthor && !isAdmin) {
+            setPendingDeletePost(null);
+            emitAppToast('Only the author or an admin can delete this item.', 'error');
+            return;
+          }
+          setIsDeletingPost(true);
+          try {
+            const res = await deletePostPermanently(target);
+            setPendingDeletePost(null);
+            setSelectedDetailPost((prev) => (prev?.id === target.id ? null : prev));
+            setExplorePosts((prev) => {
+              const next = prev.filter((p) => p.id !== target.id);
+              exploreSessionCache.posts = next;
+              return next;
+            });
+            setReelsQueue((prev) => {
+              const next = prev.filter((p) => p.id !== target.id);
+              setActiveIndex((idx) => Math.max(0, Math.min(idx, Math.max(0, next.length - 1))));
+              return next;
+            });
+            emitAppToast(
+              res.missingEnvVars.length > 0
+                ? `Deleted. Cloudinary skipped (missing ${res.missingEnvVars.join(', ')}).`
+                : 'Deleted permanently.'
+            );
+          } catch (err) {
+            emitAppToast('Could not delete this item. Please try again.', 'error');
+          } finally {
+            setIsDeletingPost(false);
+          }
+        }}
+      />
 
       {/* Pick Your Interests Modal (First Visit & Interests Button) */}
       <InterestPickerModal
@@ -4462,16 +4696,28 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
             )}
 
             {videoPreviewUrl && (
-              <div className="rounded-2xl overflow-hidden bg-slate-950 border border-slate-200">
-                <video
-                  src={videoPreviewUrl}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  className="w-full max-h-64 object-contain"
-                />
-                <div className="p-3 bg-slate-900 border-t border-white/10 text-white space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold">
+              <div className="rounded-2xl overflow-hidden bg-black border border-slate-200 dark:border-white/15">
+                <div className="w-full h-64 bg-black flex items-center justify-center overflow-hidden">
+                  <video
+                    src={videoPreviewUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      const vid = e.currentTarget;
+                      if (!hasManualUploadFitRef.current && vid.videoWidth > 0 && vid.videoHeight > 0) {
+                        setUploadVideoDisplayMode(
+                          isNearVertical9By16(vid.videoWidth, vid.videoHeight) ? 'fill' : 'fit'
+                        );
+                      }
+                    }}
+                    className={`w-full h-full ${
+                      uploadVideoDisplayMode === 'fill' ? 'object-cover' : 'object-contain'
+                    }`}
+                  />
+                </div>
+                <div className="p-3 bg-slate-900 border-t border-white/10 text-white space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs font-bold">
                     <span>
                       Clip length:{' '}
                       <span className="text-blue-400 font-mono">
@@ -4479,6 +4725,36 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                       </span>{' '}
                       / {maxVideoSeconds}s max
                     </span>
+                    <div className="inline-flex items-center rounded-full bg-black/70 border border-white/15 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hasManualUploadFitRef.current = true;
+                          setUploadVideoDisplayMode('fit');
+                        }}
+                        className={`px-3 py-1 rounded-full text-[11px] font-extrabold cursor-pointer ${
+                          uploadVideoDisplayMode === 'fit'
+                            ? 'bg-white text-black'
+                            : 'text-white/80 hover:text-white'
+                        }`}
+                      >
+                        Fit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hasManualUploadFitRef.current = true;
+                          setUploadVideoDisplayMode('fill');
+                        }}
+                        className={`px-3 py-1 rounded-full text-[11px] font-extrabold cursor-pointer ${
+                          uploadVideoDisplayMode === 'fill'
+                            ? 'bg-white text-black'
+                            : 'text-white/80 hover:text-white'
+                        }`}
+                      >
+                        Fill
+                      </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3 text-[11px]">
                     <div>

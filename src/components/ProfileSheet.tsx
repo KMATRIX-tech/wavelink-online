@@ -34,6 +34,7 @@ import {
 } from './ProfileCompactHeader';
 import { ProfileSectionSkeleton } from './ProfileSectionScreens';
 import { getProfileCacheEntry } from '../services/profileSectionCache';
+import { isPostDeleted, POST_DELETED_EVENT } from '../services/postService';
 
 const LazyProfilePostsSection = lazyWithRetry(
   () => import('./ProfileSectionScreens').then((m) => ({ default: m.ProfilePostsSection })),
@@ -144,6 +145,18 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
     }
   }, [sheetSection]);
 
+  // Remove deleted posts immediately across open ProfileSheet drawers
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleDeleted = (ev: Event) => {
+      const postId = (ev as CustomEvent<{ postId?: string }>)?.detail?.postId;
+      if (!postId) return;
+      setLoadedPosts((prev) => prev.filter((p) => p.id !== postId));
+    };
+    window.addEventListener(POST_DELETED_EVENT, handleDeleted);
+    return () => window.removeEventListener(POST_DELETED_EVENT, handleDeleted);
+  }, []);
+
   // Hardware Back / Browser Back / Swipe Back steps 1 level up from section -> ProfileSheet Home
   useBackCloseLayer('profile-sheet-section', isOpen && sheetSection !== null, () => {
     setSheetSection(null);
@@ -217,7 +230,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({
         if (!cancelled) {
           setResolvedUid(uid);
           const cachedPosts = getProfileCacheEntry(uid)?.posts;
-          setLoadedPosts(cachedPosts || []);
+          setLoadedPosts((cachedPosts || []).filter((p) => !isPostDeleted(p.id)));
         }
 
         if (currentUser?.uid && uid === currentUser.uid && userProfile) {

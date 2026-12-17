@@ -527,6 +527,7 @@ export interface Post {
   videoDurationSeconds?: number;
   videoWidth?: number;
   videoHeight?: number;
+  videoDisplayMode?: 'fit' | 'fill';
   hasVideoChunks?: boolean;
   videoFileName?: string;
   videoTrimStart?: number;
@@ -579,6 +580,8 @@ export interface Post {
   affiliateRating?: number;
   // Safety Automation & 4-Layer Moderation
   isHidden?: boolean;
+  isArchived?: boolean;
+  archivedAt?: string | null;
   moderationStatus?: 'active' | 'auto_hidden' | 'hidden_by_staff' | 'restored';
   moderationReason?: string;
   moderationChecked?: boolean;

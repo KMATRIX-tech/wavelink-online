@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { CrystalBadge } from './CrystalBadge';
 import { QuickSearchPreviewDrawer, QuickPreviewItem } from './QuickSearchPreviewDrawer';
+import { FEED_RESET_EVENT } from '../services/postService';
 import { Avatar } from './Avatar';
 import { triggerHaptic } from '../utils/haptics';
 import { UnifiedPostCard } from './UnifiedPostCard';
@@ -108,6 +109,7 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
         const tagSet = new Set<string>(DEFAULT_TRENDING_TAGS);
         postsRes.value.forEach((d) => {
           const post = { id: d.id, ...d.data() } as Post;
+          if (post.isArchived) return;
           list.push(post);
           const matches = post.content?.match(/#[a-zA-Z0-9_]+/g);
           if (matches) {
@@ -123,6 +125,16 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
       setIsSearchingData(false);
     }
   }, [currentUser?.uid]);
+
+  useEffect(() => {
+    const handleFeedReset = () => {
+      setAllPosts([]);
+      setAllHashtags(DEFAULT_TRENDING_TAGS);
+      hasFetchedSearchData.current = false;
+    };
+    window.addEventListener(FEED_RESET_EVENT, handleFeedReset);
+    return () => window.removeEventListener(FEED_RESET_EVENT, handleFeedReset);
+  }, []);
 
   useEffect(() => {
     if (isOpen || searchTerm.trim().length > 0) {

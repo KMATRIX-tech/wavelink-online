@@ -136,6 +136,7 @@ import {
   loadProfileFollowers,
   updateCachedProfilePost
 } from '../services/profileSectionCache';
+import { isPostDeleted, POST_DELETED_EVENT } from '../services/postService';
 
 // Lazy-load Profile section screens ONLY when opened
 const LazyProfilePostsSection = lazyWithRetry(
@@ -616,10 +617,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSelectedViewerPostId(null);
     setFollowersModalTab(null);
     const cached = getProfileCacheEntry(effectiveTargetUid);
-    setUserPosts(cached?.posts || []);
-    setSavedPostsList(cached?.savedPosts || []);
+    setUserPosts((cached?.posts || []).filter((p) => !isPostDeleted(p.id)));
+    setSavedPostsList((cached?.savedPosts || []).filter((p) => !isPostDeleted(p.id)));
     setFollowerUserIds(cached?.followers || []);
   }, [effectiveTargetUid]);
+
+  // Immediately drop deleted posts from local Profile state
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleDeleted = (ev: Event) => {
+      const postId = (ev as CustomEvent<{ postId?: string }>)?.detail?.postId;
+      if (!postId) return;
+      setUserPosts((prev) => prev.filter((p) => p.id !== postId));
+      setSavedPostsList((prev) => prev.filter((p) => p.id !== postId));
+      setSelectedViewerPostId((prev) => (prev === postId ? null : prev));
+    };
+    window.addEventListener(POST_DELETED_EVENT, handleDeleted);
+    return () => window.removeEventListener(POST_DELETED_EVENT, handleDeleted);
+  }, []);
 
   // Keep Desktop default section on Posts when resizing from mobile Home to desktop
   useEffect(() => {
@@ -4534,6 +4549,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           updateCachedProfilePost(effectiveTargetUid, updated);
           setUserPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
           setSavedPostsList((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        }}
+        onPostDeleted={(postId) => {
+          setUserPosts((prev) => prev.filter((p) => p.id !== postId));
+          setSavedPostsList((prev) => prev.filter((p) => p.id !== postId));
+          setSelectedViewerPostId((prev) => (prev === postId ? null : prev));
         }}
       />
 

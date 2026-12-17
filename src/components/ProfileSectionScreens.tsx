@@ -23,7 +23,7 @@ import {
   loadProfileTaggedPosts,
   prependCachedProfilePost
 } from '../services/profileSectionCache';
-import { normalizePostDocument } from '../services/postService';
+import { normalizePostDocument, POST_DELETED_EVENT } from '../services/postService';
 import { isFirestoreQuotaError } from '../firebase';
 import { UnifiedPostCard } from './UnifiedPostCard';
 import { PinnedPostsRow } from './PinnedPostsRow';
@@ -233,10 +233,24 @@ export const ProfilePostsSection: React.FC<ProfilePostsSectionProps> = ({
     window.addEventListener('wavelink:post-created', handleNewProfilePost);
     window.addEventListener('wavelink:video-post-created', handleNewProfilePost);
     window.addEventListener('wavelink:realtime-top-post', handleNewProfilePost);
+    const handleDeletedProfilePost = (ev: Event) => {
+      const postId = (ev as CustomEvent<{ postId?: string }>)?.detail?.postId;
+      if (!postId) return;
+      setPosts((prev) => {
+        const next = prev.filter((p) => p.id !== postId);
+        onPostsLoaded?.(next);
+        return next;
+      });
+      setPinnedPosts((prev) => prev.filter((p) => p.id !== postId));
+      setSparks((prev) => prev.filter((s) => s.id !== postId));
+      setTaggedPosts((prev) => prev.filter((p) => p.id !== postId));
+    };
+    window.addEventListener(POST_DELETED_EVENT, handleDeletedProfilePost);
     return () => {
       window.removeEventListener('wavelink:post-created', handleNewProfilePost);
       window.removeEventListener('wavelink:video-post-created', handleNewProfilePost);
       window.removeEventListener('wavelink:realtime-top-post', handleNewProfilePost);
+      window.removeEventListener(POST_DELETED_EVENT, handleDeletedProfilePost);
     };
   }, [targetUid, isPrivateRestricted, onPostsLoaded]);
 
@@ -566,6 +580,21 @@ export const ProfileSavedSection: React.FC<ProfileSavedSectionProps> = ({
       cancelled = true;
     };
   }, [uid, savedKey, retryNonce]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleDeleted = (ev: Event) => {
+      const postId = (ev as CustomEvent<{ postId?: string }>)?.detail?.postId;
+      if (!postId) return;
+      setSavedPosts((prev) => {
+        const next = prev.filter((p) => p.id !== postId);
+        onSavedLoaded?.(next);
+        return next;
+      });
+    };
+    window.addEventListener(POST_DELETED_EVENT, handleDeleted);
+    return () => window.removeEventListener(POST_DELETED_EVENT, handleDeleted);
+  }, [onSavedLoaded]);
 
   if (loading) {
     return <ProfileSectionSkeleton grid />;

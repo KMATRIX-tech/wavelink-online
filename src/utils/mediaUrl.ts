@@ -202,7 +202,7 @@ export function deriveVideoPosterUrl(
   if (!resolved) return '';
   if (resolved.includes('res.cloudinary.com') && resolved.includes('/video/upload/')) {
     return resolved
-      .replace('/video/upload/', '/video/upload/so_0,f_jpg,q_auto:good,w_1080/')
+      .replace('/video/upload/', '/video/upload/so_0,c_limit,q_auto,f_auto,w_1080/')
       .replace(/\.(mp4|mov|webm|m3u8)(\?.*)?$/i, '.jpg');
   }
   return '';
