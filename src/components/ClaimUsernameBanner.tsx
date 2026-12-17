@@ -244,7 +244,7 @@ export const ClaimUsernameBanner: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving || availabilityStatus !== 'available'}
+                  disabled={isSaving || !handleInput.trim()}
                   className="px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold transition flex items-center gap-2 shadow-md disabled:opacity-45 cursor-pointer"
                 >
                   {isSaving ? (
