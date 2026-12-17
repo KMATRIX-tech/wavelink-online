@@ -7898,121 +7898,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     return pushBotSignInPromise;
   };
 
-  const FEED_RESET_TARGET_COLLECTIONS = ['posts', 'reels', 'sparks'] as const;
-  const FEED_RESET_SUBCOLLECTIONS = ['comments', 'likes', 'reactions', 'views', 'chunks'] as const;
-  const FEED_RESET_BATCH_SIZE = 400;
 
-  const runOneTimeFeedResetOnStartup = async (): Promise<void> => {
-    try {
-      if (
-        firebaseProjectId !== DEFAULT_FIREBASE_PROJECT_ID ||
-        firestoreDatabaseId !== NAMED_FIRESTORE_DATABASE_ID
-      ) {
-        console.warn('[WaveLink Startup Feed Reset] Refusing to run against unexpected project/database:', {
-          firebaseProjectId,
-          firestoreDatabaseId,
-        });
-        return;
-      }
-
-      const botConn = await getPushBotFirestore();
-      if (!botConn.db || !botConn.botUid) {
-        console.warn(
-          '[WaveLink Startup Feed Reset] Skipped until push bot credentials are available:',
-          botConn.errorCode || 'bot_not_configured'
-        );
-        return;
-      }
-
-      const botDb = botConn.db;
-      const botUid = botConn.botUid;
-      const markerRef = clientDoc(botDb, 'system_config', 'feedResetDone');
-      const markerSnap = await clientGetDoc(markerRef);
-      if (markerSnap.exists() && markerSnap.data()?.done === true) {
-        console.log(
-          `[WaveLink Startup Feed Reset] Marker system_config/feedResetDone already set in ${firestoreDatabaseId} — nothing to do.`
-        );
-        return;
-      }
-
-      console.log(
-        `[WaveLink Startup Feed Reset] Starting one-time feed wipe on ${firebaseProjectId} / ${firestoreDatabaseId}...`
-      );
-
-      const deletedCounts: Record<(typeof FEED_RESET_TARGET_COLLECTIONS)[number], number> = {
-        posts: 0,
-        reels: 0,
-        sparks: 0,
-      };
-      let subcollectionsDeleted = 0;
-
-      for (const colName of FEED_RESET_TARGET_COLLECTIONS) {
-        for (let page = 0; page < 500; page += 1) {
-          const snap = await clientGetDocs(
-            clientQuery(clientCollection(botDb, colName), clientLimit(FEED_RESET_BATCH_SIZE))
-          );
-          if (snap.empty) break;
-
-          // Delete subcollections first in batches of 400 so parent ownership checks remain valid if needed
-          for (const parentDoc of snap.docs) {
-            for (const subName of FEED_RESET_SUBCOLLECTIONS) {
-              for (let subPage = 0; subPage < 500; subPage += 1) {
-                const subSnap = await clientGetDocs(
-                  clientQuery(
-                    clientCollection(botDb, colName, parentDoc.id, subName),
-                    clientLimit(FEED_RESET_BATCH_SIZE)
-                  )
-                );
-                if (subSnap.empty) break;
-                const subBatch = clientWriteBatch(botDb);
-                subSnap.docs.forEach((subDoc) => subBatch.delete(subDoc.ref));
-                await subBatch.commit();
-                subcollectionsDeleted += subSnap.docs.length;
-                if (subSnap.docs.length < FEED_RESET_BATCH_SIZE) break;
-              }
-            }
-          }
-
-          const parentBatch = clientWriteBatch(botDb);
-          snap.docs.forEach((docSnap) => parentBatch.delete(docSnap.ref));
-          await parentBatch.commit();
-          deletedCounts[colName] += snap.docs.length;
-
-          if (snap.docs.length < FEED_RESET_BATCH_SIZE) break;
-        }
-      }
-
-      await clientSetDoc(markerRef, {
-        done: true,
-        projectId: firebaseProjectId,
-        databaseId: firestoreDatabaseId,
-        collectionsCleared: [...FEED_RESET_TARGET_COLLECTIONS],
-        deletedCounts,
-        subcollectionsDeleted,
-        completedByBotUid: botUid,
-        completedAt: new Date().toISOString(),
-      });
-
-      console.log('[WaveLink Startup Feed Reset] Completed cleanly and recorded system_config/feedResetDone:', {
-        projectId: firebaseProjectId,
-        databaseId: firestoreDatabaseId,
-        deletedCounts,
-        subcollectionsDeleted,
-      });
-    } catch (err: any) {
-      const code = String(err?.code || '').trim();
-      if (code === 'permission-denied') {
-        console.error(
-          '[WaveLink Startup Feed Reset] Permission denied while deleting feed documents. Ensure the PUSH_BOT_EMAIL account has admin access in Firestore (e.g., /admins/{uid} or /users/{uid}.role = "admin") and restart the server. Marker feedResetDone was NOT saved so it will retry automatically.'
-        );
-      } else {
-        console.error('[WaveLink Startup Feed Reset] Cleanup did not complete; will retry on next startup:', {
-          code: code || undefined,
-          message: err?.message || String(err),
-        });
-      }
-    }
-  };
 
   const getServerFirestore = () => {
     try {
@@ -16710,7 +16596,6 @@ Return JSON matching the schema:
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`WaveLink server running on http://0.0.0.0:${PORT}`);
-    void runOneTimeFeedResetOnStartup();
   });
 }
 

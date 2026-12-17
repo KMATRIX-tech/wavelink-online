@@ -7300,22 +7300,24 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             </div>
           </div>
 
-          {/* 4. FLOATING ROUND "+" BUTTON (bottom-right, above bottom navigation bar) */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsNewChatSheetOpen(true);
-              setTimeout(() => newChatInputRef.current?.focus(), 60);
-            }}
-            className="wavelink-floating-new-chat-btn absolute bottom-5 right-4 z-20 w-14 h-14 min-w-[56px] min-h-[56px] rounded-full text-white flex items-center justify-center cursor-pointer"
-            style={{
-              background: 'var(--accent-primary)'
-            }}
-            title="New chat (Ctrl+K)"
-            aria-label="New chat"
-          >
-            <Plus size={24} strokeWidth={2.4} />
-          </button>
+          {/* 4. FLOATING ROUND "+" BUTTON (bottom-right, above bottom navigation bar) - shown ONLY on inbox list screen */}
+          {!activeChannel && !activeGroup && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsNewChatSheetOpen(true);
+                setTimeout(() => newChatInputRef.current?.focus(), 60);
+              }}
+              className="wavelink-floating-new-chat-btn absolute bottom-5 right-4 z-20 w-14 h-14 min-w-[56px] min-h-[56px] rounded-full text-white flex items-center justify-center cursor-pointer"
+              style={{
+                background: 'var(--accent-primary)'
+              }}
+              title="New chat (Ctrl+K)"
+              aria-label="New chat"
+            >
+              <Plus size={24} strokeWidth={2.4} />
+            </button>
+          )}
 
           {/* =====================================================================
               MODAL A: NEW CHAT SEARCH SHEET (250ms debounced platform user search)
