@@ -7301,7 +7301,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           </div>
 
           {/* 4. FLOATING ROUND "+" BUTTON (bottom-right, above bottom navigation bar) - shown ONLY on inbox list screen */}
-          {!activeChannel && !activeGroup && (
+          {!activeChannel && !activeGroup && isMobileListScreenVisible && (
             <button
               type="button"
               onClick={() => {
@@ -8051,7 +8051,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           data-chat-themed={activeChannel && computedChatTheme.hasCustomTheme ? 'true' : undefined}
           data-chat-animated={activeChannel && computedChatTheme.isAnimatedPattern ? 'true' : undefined}
           data-chat-photo={activeChannel && computedChatTheme.hasCustomPhoto ? 'true' : undefined}
-          className={`wavelink-mobile-conversation-screen wavelink-chat-center-col flex-1 flex-col min-w-0 h-full bg-[var(--bg-canvas)] ${
+          className={`wavelink-mobile-conversation-screen wavelink-chat-center-col flex-1 flex flex-col min-w-0 h-[calc(100dvh-3.5rem)] max-h-[calc(100dvh-3.5rem)] overflow-hidden bg-[var(--bg-canvas)] ${
             isMobileListScreenVisible ? 'hidden lg:flex' : 'flex'
           }`}
         >
@@ -8118,8 +8118,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           {/* Dedicated fixed theme background layer on mobile (< 768px): sits behind everything (z-index: -1, pointer-events: none) */}
           <div className="wavelink-mobile-chat-theme-bg md:hidden" aria-hidden="true" />
 
-          {/* Mobile (< 768px) Chat Header — always visible in flex column right below TopHeader */}
-          <div className="flex md:hidden wavelink-mobile-convo-header items-center justify-between gap-1.5">
+          {/* Sibling (a): CHAT HEADER PINNED AT TOP (outside scrolling/bottom-aligned container) */}
+          <div className="w-full shrink-0 sticky top-0 z-20 bg-[var(--bg-surface)] text-[var(--text-primary)]">
+            {/* Mobile (< 768px) Chat Header — always visible in flex column right below TopHeader */}
+            <div className="flex md:hidden wavelink-mobile-convo-header items-center justify-between gap-1.5 bg-[var(--bg-surface)] text-[var(--text-primary)] border-b border-[var(--border-hairline)] px-2.5 py-2">
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <button
                 type="button"
@@ -8964,8 +8966,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               </div>
             </div>
           )}
+          </div>
 
-          {/* Messages Stream — Theme-aware spacious canvas */}
+          {/* Sibling (b): MESSAGES STREAM (flex: 1, min-height: 0, overflow-y: auto) */}
           <div
             ref={messagesListRef}
             onScroll={handleMessagesScroll}
@@ -8983,7 +8986,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 setIsMobileComposerOpen(false);
               }
             }}
-            className="wavelink-chat-messages-list wavelink-mobile-convo-messages flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4 bg-[var(--bg-canvas)]"
+            className="wavelink-chat-messages-list wavelink-mobile-convo-messages flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-4 bg-[var(--bg-canvas)]"
           >
             <QuotaExceededBanner compact={true} className="mb-2" />
 
@@ -9741,8 +9744,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             <div ref={messagesEndRef} className="h-2" />
           </div>
 
-          {/* Replying Banner */}
-          {replyingTo && (
+          {/* Sibling (c): INPUT BAR PINNED AT BOTTOM (outside scrolling container) */}
+          <div className="w-full shrink-0 sticky bottom-0 z-20 bg-[var(--bg-surface)] text-[var(--text-primary)]">
+            {/* Replying Banner */}
+            {replyingTo && (
             <div className="px-4 py-2 bg-[var(--bg-subtle)] border-t border-[var(--border-hairline)] flex items-center justify-between text-xs shrink-0">
               <div className="flex items-center gap-2 truncate">
                 <Reply size={14} className="text-[var(--accent-primary)] shrink-0" />
@@ -10457,6 +10462,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 </div>
               </div>
             )}
+          </div>
           </div>
             </>
           )}

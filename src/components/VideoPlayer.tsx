@@ -268,6 +268,26 @@ function formatCompactTime(seconds: number): string {
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 
+function describeMediaError(video: HTMLVideoElement | null, src?: string | null): string {
+  const err = video?.error;
+  if (!err) {
+    return src ? 'Playback error (no details)' : 'Missing video URL';
+  }
+  const detail = err.message ? `: ${err.message.slice(0, 80)}` : '';
+  switch (err.code) {
+    case 1:
+      return `Aborted${detail}`;
+    case 2:
+      return `Network error${detail}`;
+    case 3:
+      return `Decode error${detail}`;
+    case 4:
+      return `Format or host blocked (404/403/codec)${detail}`;
+    default:
+      return `Error code ${err.code}${detail}`;
+  }
+}
+
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   postId,
   videoUrl,
@@ -325,7 +345,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         videoUrl.startsWith('http://') ||
         videoUrl.startsWith('blob:'))
     ) {
-      return getOptimizedVideoUrl(videoUrl, isDataSaverOn);
+      return videoUrl.trim();
     }
     return null;
   });
@@ -334,6 +354,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [hasEnded, setHasEnded] = useState<boolean>(false);
   const [hasError, setHasError] = useState<boolean>(false);
+  const [errorReason, setErrorReason] = useState<string>('');
+  const triedOriginalFallbackRef = useRef<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [videoDuration, setVideoDuration] = useState<number>(initialDuration || 0);
 
@@ -662,28 +684,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         videoUrl.startsWith('http://') ||
         videoUrl.startsWith('blob:'))
     ) {
-      setResolvedSrc(getOptimizedVideoUrl(videoUrl, isDataSaverOn));
+      triedOriginalFallbackRef.current = false;
+      setResolvedSrc(videoUrl.trim());
       setHasError(false);
+      setErrorReason('');
       return;
     }
 
     let isMounted = true;
     setIsBuffering(true);
     setHasError(false);
+    setErrorReason('');
+    triedOriginalFallbackRef.current = false;
 
     resolveVideoUrl(postId, videoUrl, hasVideoChunks)
       .then((src) => {
         if (!isMounted) return;
         if (src) {
-          setResolvedSrc(getOptimizedVideoUrl(src, isDataSaverOn));
+          setResolvedSrc(src);
         } else {
           setHasError(true);
+          setErrorReason('Video file URL not found');
         }
         setIsBuffering(false);
       })
-      .catch(() => {
+      .catch((err) => {
         if (isMounted) {
           setHasError(true);
+          setErrorReason(err?.message ? String(err.message).slice(0, 80) : 'Failed to load video URL');
           setIsBuffering(false);
         }
       });
@@ -1103,12 +1131,52 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
             }
           }}
-          onError={() => {
+          onError={(e) => {
+            const original = videoUrl?.trim() || '';
+            if (
+              !triedOriginalFallbackRef.current &&
+              original &&
+              (original.startsWith('https://') || original.startsWith('http://')) &&
+              resolvedSrc &&
+              resolvedSrc !== original
+            ) {
+              triedOriginalFallbackRef.current = true;
+              setResolvedSrc(original);
+              setIsBuffering(true);
+              return;
+            }
+            setErrorReason(describeMediaError(e.currentTarget, resolvedSrc));
             setHasError(true);
             setIsBuffering(false);
           }}
           className={`relative z-[2] w-full h-full ${mediaObjectFitClass} block`}
         />
+      ) : hasError ? (
+        <div className="absolute inset-0 z-[14] flex flex-col items-center justify-center gap-2 px-5 text-center bg-black/70">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              triedOriginalFallbackRef.current = false;
+              setHasError(false);
+              setErrorReason('');
+              setIsBuffering(true);
+              const original = videoUrl?.trim() || resolvedSrc;
+              if (original) {
+                setResolvedSrc(original);
+              }
+            }}
+            className="min-h-[44px] px-4 py-2 rounded-full border border-white/35 bg-black/60 text-white text-xs font-extrabold flex items-center gap-2 cursor-pointer"
+          >
+            <RotateCcw size={14} className="text-amber-300 shrink-0" />
+            <span>Couldn&apos;t play · Tap to retry</span>
+          </button>
+          {errorReason && (
+            <span className="text-[11px] font-medium text-white/80 max-w-xs break-words">
+              {errorReason}
+            </span>
+          )}
+        </div>
       ) : (
         !posterUrl && (
           <div className="relative z-[2] flex flex-col items-center justify-center gap-2 text-white/80 pointer-events-none">

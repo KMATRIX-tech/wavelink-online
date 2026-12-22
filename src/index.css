@@ -643,7 +643,7 @@ div.wavelink-post-body:hover p.wavelink-post-body {
     height: var(--vv-height, 100dvh);
     max-height: var(--vv-height, 100dvh);
     padding-top: env(safe-area-inset-top, 0px);
-    background-color: var(--bg-surface, #FFFFFF);
+    background-color: var(--bg-surface);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -651,6 +651,10 @@ div.wavelink-post-body:hover p.wavelink-post-body {
 }
 
 html[data-mobile-chat-convo="open"] .wavelink-mobile-bottom-nav {
+  display: none !important;
+}
+
+html[data-mobile-chat-convo="open"] .wavelink-floating-new-chat-btn {
   display: none !important;
 }
 
@@ -4276,8 +4280,8 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     max-width: 100% !important;
     flex: 1 1 0% !important;
     min-height: 0 !important;
-    height: 100dvh !important;
-    max-height: 100dvh !important;
+    height: calc(var(--vv-height, 100dvh) - 3.5rem) !important;
+    max-height: calc(var(--vv-height, 100dvh) - 3.5rem) !important;
     padding: 0 !important;
     margin: 0 !important;
     display: flex !important;
@@ -4314,6 +4318,25 @@ html[data-battery-saver="true"] .wavelink-presence-pulse {
     position: relative !important;
     z-index: 35 !important;
     backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  html.dark .wavelink-mobile-conversation-screen .wavelink-mobile-convo-header,
+  html.dark .wavelink-desktop-convo-header {
+    background: var(--bg-surface) !important;
+    color: var(--text-primary) !important;
+    border-bottom: 1px solid var(--border-hairline) !important;
+  }
+
+  html:not(.dark) .wavelink-mobile-conversation-screen .wavelink-mobile-convo-header,
+  html:not(.dark) .wavelink-desktop-convo-header {
+    background: var(--bg-surface) !important;
+    color: var(--text-primary) !important;
+    border-bottom: 1px solid var(--border-hairline) !important;
+  }
+
+  html[data-mobile-chat-convo="open"] .wavelink-floating-new-chat-btn {
+    display: none !important;
   }
 
   .wavelink-mobile-conversation-screen .wavelink-mobile-convo-call-group {

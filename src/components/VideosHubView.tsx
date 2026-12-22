@@ -424,6 +424,8 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   const [isBuffering, setIsBuffering] = useState<boolean>(false);
   const [isVideoReady, setIsVideoReady] = useState<boolean>(false);
   const [hasVideoError, setHasVideoError] = useState<boolean>(false);
+  const [videoErrorReason, setVideoErrorReason] = useState<string>('');
+  const triedOriginalFallbackRef = useRef<boolean>(false);
   const [videoRetryNonce, setVideoRetryNonce] = useState<number>(0);
   const [isPaused, setIsPaused] = useState<boolean>(shouldBlockAutoplay);
   const [hasEnded, setHasEnded] = useState<boolean>(false);
@@ -450,6 +452,8 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
       setVidDimensions({ width: post.videoWidth, height: post.videoHeight });
     }
     setHasVideoError(false);
+    setVideoErrorReason('');
+    triedOriginalFallbackRef.current = false;
     setIsVideoReady(false);
     autoSkippedOnErrorRef.current = false;
   }, [post.id, post.videoWidth, post.videoHeight]);
@@ -478,14 +482,14 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     }
 
     const applyResolvedUrl = (url: string) => {
-      const optimized = getOptimizedVideoUrl(url, isDataSaverOn) || url;
+      const targetUrl = url || getOptimizedVideoUrl(url, isDataSaverOn) || '';
       if (shouldMountVideo && isActive) {
         setPreloadMetadataSrc(null);
-        setResolvedSrc(optimized);
+        setResolvedSrc(targetUrl);
       } else if (shouldPreloadMetadata) {
         unloadVideoElement();
         setResolvedSrc(null);
-        setPreloadMetadataSrc(optimized);
+        setPreloadMetadataSrc(targetUrl);
       }
     };
 
@@ -513,11 +517,17 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
           const normalized = resolveMediaDisplayUrl(url);
           applyResolvedUrl(normalized);
         } else if (shouldMountVideo && isActive) {
+          setVideoErrorReason('Video file URL not found');
           setHasVideoError(true);
         }
       })
-      .catch(() => {
-        if (mounted && shouldMountVideo && isActive) setHasVideoError(true);
+      .catch((err) => {
+        if (mounted && shouldMountVideo && isActive) {
+          setVideoErrorReason(
+            err?.message ? String(err.message).slice(0, 80) : 'Failed to load video URL'
+          );
+          setHasVideoError(true);
+        }
       });
     return () => {
       mounted = false;
@@ -564,16 +574,9 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     };
   }, [isLandscapeFullscreen]);
 
-  // Auto-skip cleanly to next video once if active video fails to load
+  // Keep failed video visible with its error reason so user can see why it failed and retry
   useEffect(() => {
-    if (!isActive || !hasVideoError || !hasNext || autoSkippedOnErrorRef.current) return;
-    const timer = window.setTimeout(() => {
-      if (isActive && hasVideoError && !autoSkippedOnErrorRef.current) {
-        autoSkippedOnErrorRef.current = true;
-        onVideoFailedSkip(post.id);
-      }
-    }, 950);
-    return () => window.clearTimeout(timer);
+    void onVideoFailedSkip;
   }, [isActive, hasVideoError, hasNext, post.id, onVideoFailedSkip]);
 
   const pauseReel = useCallback(() => {
@@ -707,7 +710,9 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   const handleRetryFailedVideo = (e: React.MouseEvent) => {
     e.stopPropagation();
     autoSkippedOnErrorRef.current = true; // Do not auto-skip if user explicitly tapped Retry
+    triedOriginalFallbackRef.current = false;
     setHasVideoError(false);
+    setVideoErrorReason('');
     setIsVideoReady(false);
     setIsBuffering(true);
     setVideoRetryNonce((n) => n + 1);
@@ -984,7 +989,33 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
                 setHasEnded(true);
                 setIsPaused(true);
               }}
-              onError={() => {
+              onError={(e) => {
+                const original = resolveMediaDisplayUrl(post.videoUrl || post.mediaUrl || '');
+                if (
+                  !triedOriginalFallbackRef.current &&
+                  original &&
+                  resolvedSrc &&
+                  resolvedSrc !== original
+                ) {
+                  triedOriginalFallbackRef.current = true;
+                  setResolvedSrc(original);
+                  setIsBuffering(true);
+                  return;
+                }
+                const mediaErr = e.currentTarget.error;
+                const detail = mediaErr?.message ? `: ${mediaErr.message.slice(0, 80)}` : '';
+                const reason = !mediaErr
+                  ? 'Playback error (no details)'
+                  : mediaErr.code === 1
+                  ? `Aborted${detail}`
+                  : mediaErr.code === 2
+                  ? `Network error${detail}`
+                  : mediaErr.code === 3
+                  ? `Decode error${detail}`
+                  : mediaErr.code === 4
+                  ? `Format or host blocked (404/403/codec)${detail}`
+                  : `Error code ${mediaErr.code}${detail}`;
+                setVideoErrorReason(reason);
                 setIsBuffering(false);
                 setIsPaused(true);
                 setHasVideoError(true);
@@ -1006,17 +1037,22 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             className="absolute inset-x-0 bottom-0 h-56 z-[9] bg-gradient-to-t from-black/65 via-black/25 to-transparent pointer-events-none"
           />
 
-          {/* Failed Video Overlay: "Couldn't load, tap to retry" */}
+          {/* Failed Video Overlay: "Couldn't play, tap to retry" + error reason */}
           {hasVideoError && (
-            <div className="absolute inset-0 z-25 flex flex-col items-center justify-center gap-3 px-6 text-center bg-black/45">
+            <div className="absolute inset-0 z-25 flex flex-col items-center justify-center gap-2.5 px-6 text-center bg-black/55">
               <button
                 type="button"
                 onClick={handleRetryFailedVideo}
-                className="min-h-[44px] px-4 py-2 rounded-full border border-white/40 bg-transparent text-white text-xs font-extrabold flex items-center gap-2 transition active:scale-95 cursor-pointer"
+                className="min-h-[44px] px-4 py-2 rounded-full border border-white/40 bg-black/60 text-white text-xs font-extrabold flex items-center gap-2 transition active:scale-95 cursor-pointer"
               >
                 <RotateCcw size={15} className="text-amber-300" />
-                <span>Couldn&apos;t load, tap to retry</span>
+                <span>Couldn&apos;t play, tap to retry</span>
               </button>
+              {videoErrorReason && (
+                <span className="text-[11px] font-medium text-white/85 max-w-xs break-words">
+                  {videoErrorReason}
+                </span>
+              )}
             </div>
           )}
 

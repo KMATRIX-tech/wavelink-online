@@ -412,39 +412,16 @@ export function getCloudinaryPlaybackTransform(
  */
 export function getOptimizedVideoUrl(
   rawUrl?: string | null,
-  dataSaverOn: boolean = isDataSaverEnabled(),
+  _dataSaverOn: boolean = isDataSaverEnabled(),
   _postId?: string
 ): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
-
-  const uploadMarker = '/video/upload/';
-  if (!trimmed.includes('res.cloudinary.com') || !trimmed.includes(uploadMarker)) {
-    return trimmed;
-  }
-
-  // Leave video poster frame URLs untouched
-  if (/\.(jpe?g|png|webp|gif)(\?.*)?$/i.test(trimmed)) {
-    return trimmed;
-  }
-
-  const idx = trimmed.indexOf(uploadMarker);
-  const prefix = trimmed.slice(0, idx + uploadMarker.length);
-  const rest = trimmed.slice(idx + uploadMarker.length);
-  if (!rest) return trimmed;
-
-  const segments = rest.split('/');
-  if (segments.some((seg) => isCloudinaryVideoTransformSegment(seg) && /(?:^|,)so_/.test(seg))) {
-    return trimmed;
-  }
-
-  while (segments.length > 1 && isCloudinaryVideoTransformSegment(segments[0])) {
-    segments.shift();
-  }
-
-  const transform = getCloudinaryPlaybackTransform(dataSaverOn);
-  return `${prefix}${transform}/${segments.join('/')}`;
+  // Always play the original stored URL first. On-the-fly Cloudinary video transforms
+  // (q_auto,f_auto,w_1920,h_1920,c_limit) return accept-ranges: none with no Content-Length,
+  // which breaks MP4 playback/seeking on mobile browsers and fails when limits are hit.
+  return trimmed;
 }
 
 /**
