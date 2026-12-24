@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { resolveVideoUrl } from '../utils/mediaStorage';
+import { resolveVideoUrl, isEphemeralCloudflareMediaUrl } from '../utils/mediaStorage';
 import {
   useDataSaver,
   shouldBlockVideoAutoplay,
@@ -21,7 +21,9 @@ import {
   Sparkles,
   MoreHorizontal,
   Maximize2,
-  Minimize2
+  Minimize2,
+  Trash2,
+  VideoOff
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import { useAuth } from '../context/AuthContext';
@@ -51,6 +53,8 @@ export interface VideoPlayerProps {
   showStatus?: boolean;
   fullQualityPoster?: boolean;
   fillCard?: boolean;
+  canDelete?: boolean;
+  onDelete?: () => void;
 }
 
 const SOUND_PREF_STORAGE_KEY = 'wavelink_feed_video_sound_pref';
@@ -310,8 +314,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   showGlassOverlays = false,
   showStatus = true,
   fullQualityPoster = false,
-  fillCard = false
+  fillCard = false,
+  canDelete = false,
+  onDelete
 }) => {
+  const isUnavailableLegacyVideo = isEphemeralCloudflareMediaUrl(videoUrl);
   const sessionDisplayMode = useSessionVideoDisplayMode();
   const instanceIdRef = useRef<string>(
     `vp_${postId}_${Math.random().toString(36).substring(2, 8)}`
@@ -676,7 +683,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Resolve video URL only when this video is active/near viewport
   useEffect(() => {
-    if (!allowedToLoad) return;
+    if (!allowedToLoad || isUnavailableLegacyVideo) return;
 
     if (
       videoUrl &&
@@ -719,7 +726,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [allowedToLoad, postId, videoUrl, hasVideoChunks, isDataSaverOn, qualityTier]);
+  }, [allowedToLoad, isUnavailableLegacyVideo, postId, videoUrl, hasVideoChunks, isDataSaverOn, qualityTier]);
 
   // Start or pause playback whenever coordinator marks this video as the active play target
   useEffect(() => {
@@ -976,6 +983,48 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setSessionVideoDisplayMode(nextMode);
     revealControlsWithTimer();
   };
+
+  if (isUnavailableLegacyVideo) {
+    return (
+      <div
+        ref={containerRef}
+        style={
+          {
+            aspectRatio: fixedContainerAspectRatio,
+            maxHeight: fillCard ? 'none' : '72dvh',
+            minWidth: 0,
+            maxWidth: '100%'
+          } as React.CSSProperties
+        }
+        className={`relative w-full min-w-0 max-w-full ${
+          fillCard ? 'h-full rounded-[28px]' : 'rounded-2xl'
+        } overflow-hidden bg-[#111827] border border-white/10 flex flex-col items-center justify-center gap-3 px-6 py-10 text-center text-white select-none ${className}`}
+      >
+        <div className="w-12 h-12 rounded-full bg-white/10 flex items-center justify-center text-white/75">
+          <VideoOff size={22} />
+        </div>
+        <div className="space-y-1">
+          <p className="text-sm font-extrabold text-white">Video unavailable</p>
+          <p className="text-xs text-white/65 max-w-[240px]">
+            This video was stored on temporary server storage and can no longer be played.
+          </p>
+        </div>
+        {canDelete && onDelete && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete();
+            }}
+            className="min-h-[44px] px-4 py-2 rounded-full bg-red-600/90 hover:bg-red-600 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Trash2 size={14} />
+            <span>Delete</span>
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

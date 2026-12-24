@@ -78,6 +78,7 @@ import {
   detectFeedMediaType,
   getMaxVideoDurationSeconds,
   resolveVideoUrl,
+  isEphemeralCloudflareMediaUrl,
   MAX_VIDEO_RAW_MB
 } from '../utils/mediaStorage';
 import {
@@ -139,7 +140,8 @@ import {
   Loader2,
   MessageSquare,
   MoreHorizontal,
-  Trash2
+  Trash2,
+  VideoOff
 } from 'lucide-react';
 
 interface VideosHubViewProps {
@@ -384,6 +386,8 @@ interface ReelSlideItemProps {
   onShare: (post: Post) => void;
   onOpenTip: (post: Post) => void;
   onOpenMoreOptions: (post: Post) => void;
+  canDelete?: boolean;
+  onRequestDelete?: (post: Post) => void;
   registerActiveTogglePlay?: (fn: (() => void) | null) => void;
 }
 
@@ -414,8 +418,11 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   onToggleSave,
   onShare,
   onOpenMoreOptions,
+  canDelete = false,
+  onRequestDelete,
   registerActiveTogglePlay
 }) => {
+  const isUnavailableLegacyVideo = isEphemeralCloudflareMediaUrl(post.videoUrl || post.mediaUrl);
   const { enabled: isDataSaverOn, qualityTier, isMobileData } = useDataSaver();
   const sessionDisplayMode = useSessionVideoDisplayMode();
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(null);
@@ -471,7 +478,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
       }
     };
 
-    if ((!shouldMountVideo || !isActive) && !shouldPreloadMetadata) {
+    if (isUnavailableLegacyVideo || ((!shouldMountVideo || !isActive) && !shouldPreloadMetadata)) {
       unloadVideoElement();
       setResolvedSrc(null);
       setPreloadMetadataSrc(null);
@@ -546,7 +553,8 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     videoRetryNonce,
     isDataSaverOn,
     qualityTier,
-    isMobileData
+    isMobileData,
+    isUnavailableLegacyVideo
   ]);
 
   useEffect(() => {
@@ -906,6 +914,36 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               : 'md:border md:border-white/15'
           }`}
         >
+          {isUnavailableLegacyVideo ? (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute inset-0 z-25 flex flex-col items-center justify-center gap-3 px-6 text-center bg-[#111827] text-white"
+            >
+              <div className="w-14 h-14 rounded-full bg-white/10 flex items-center justify-center text-white/75">
+                <VideoOff size={24} />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-extrabold text-white">Video unavailable</p>
+                <p className="text-xs text-white/65 max-w-[240px]">
+                  This video was stored on temporary server storage and can no longer be played.
+                </p>
+              </div>
+              {canDelete && onRequestDelete && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRequestDelete(post);
+                  }}
+                  className="min-h-[44px] px-4 py-2 rounded-full bg-red-600/90 hover:bg-red-600 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 size={14} />
+                  <span>Delete</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
           {/* Poster thumbnail shown until first real frame renders OR when Data Saver blocks autoplay OR while inactive */}
           {posterUrl && (!shouldMountVideo || !isVideoReady || !resolvedSrc || showTapToPlayDataSaver) && (
             <img
@@ -1029,6 +1067,8 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
               }}
               className={`relative z-[3] w-full h-full ${mediaObjectFitClass} pointer-events-none`}
             />
+          )}
+            </>
           )}
 
           {/* Light bottom dark fade ONLY so text over the bottom stays readable without solid panels or heavy effects */}
@@ -4337,6 +4377,13 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                         onShare={handleShare}
                         onOpenTip={(targetPost) => setTippingPost(targetPost)}
                         onOpenMoreOptions={(targetPost) => setQuickActionPost(targetPost)}
+                        canDelete={Boolean(
+                          currentUser &&
+                            (isOwnPost ||
+                              (post as Post & { uid?: string }).uid === currentUser.uid ||
+                              isAdmin)
+                        )}
+                        onRequestDelete={(targetPost) => setPendingDeletePost(targetPost)}
                         registerActiveTogglePlay={(fn) => {
                           activeTogglePlayRef.current = fn;
                         }}

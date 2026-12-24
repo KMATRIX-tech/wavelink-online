@@ -571,8 +571,16 @@ export const CLOUDFLARE_PUBLIC_URL: string =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_CLOUDFLARE_PUBLIC_URL) ||
   '';
 
-export const CLOUDINARY_CLOUD_NAME = 'monarcking72';
-export const CLOUDINARY_UPLOAD_PRESET = 'monarcking72';
+export const CLOUDINARY_CLOUD_NAME =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_CLOUDINARY_CLOUD_NAME) ||
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.CLOUDINARY_CLOUD_NAME) ||
+  'monarcking72';
+
+export const CLOUDINARY_UPLOAD_PRESET =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_CLOUDINARY_UPLOAD_PRESET) ||
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.CLOUDINARY_UPLOAD_PRESET) ||
+  'monarcking72';
+
 export const CLOUDINARY_VIDEO_UPLOAD_URL = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/video/upload`;
 export const CLOUDINARY_IMAGE_UPLOAD_URL = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`;
 

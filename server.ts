@@ -7347,8 +7347,65 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     return null;
   };
 
+  const getServerCloudinaryCredentials = () => {
+    const cloudName = String(
+      process.env.VITE_CLOUDINARY_CLOUD_NAME ||
+      process.env.CLOUDINARY_CLOUD_NAME ||
+      ''
+    ).trim();
+    const apiKey = String(process.env.CLOUDINARY_API_KEY || '').trim();
+    const apiSecret = String(process.env.CLOUDINARY_API_SECRET || '').trim();
+    const missingEnvVars: string[] = [];
+    if (!cloudName) missingEnvVars.push('CLOUDINARY_CLOUD_NAME (or VITE_CLOUDINARY_CLOUD_NAME)');
+    if (!apiKey) missingEnvVars.push('CLOUDINARY_API_KEY');
+    if (!apiSecret) missingEnvVars.push('CLOUDINARY_API_SECRET');
+    return { cloudName, apiKey, apiSecret, missingEnvVars };
+  };
+
+  const signCloudinaryUploadParams = (
+    params: Record<string, string | number>,
+    apiSecret: string
+  ): string => {
+    const sorted = Object.keys(params)
+      .filter((k) => params[k] !== undefined && params[k] !== null && String(params[k]) !== '')
+      .sort()
+      .map((k) => `${k}=${params[k]}`)
+      .join('&');
+    return crypto.createHash('sha1').update(`${sorted}${apiSecret}`).digest('hex');
+  };
+
+  const sanitizeCloudinaryFolder = (rawFolder: unknown): string => {
+    const cleaned = String(rawFolder || 'wavelink/uploads')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/[^a-zA-Z0-9/_-]/g, '')
+      .replace(/\.\./g, '')
+      .replace(/\/{2,}/g, '/')
+      .replace(/^\/+|\/+$/g, '')
+      .slice(0, 80);
+    return cleaned || 'wavelink/uploads';
+  };
+
   const handleCloudflareUploadRequest = async (req: express.Request, res: express.Response) => {
     try {
+      const caller = await resolveServerUserPrivileges(req);
+      if (!caller.valid || !caller.uid) {
+        return res.status(401).json({
+          success: false,
+          error: { message: 'Authentication required.' },
+        });
+      }
+
+      const { cloudName, apiKey, apiSecret, missingEnvVars } = getServerCloudinaryCredentials();
+      if (missingEnvVars.length > 0) {
+        return res.status(503).json({
+          success: false,
+          code: 'UPLOAD_NOT_CONFIGURED',
+          error: { message: 'Upload service not set up' },
+          missingEnvVars,
+        });
+      }
+
       const contentTypeHeader = String(req.headers['content-type'] || '').toLowerCase();
       const isJsonBody = contentTypeHeader.includes('application/json');
 
@@ -7363,10 +7420,16 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       let resourceTypeHeader = String(req.headers['x-resource-type'] || '').trim().toLowerCase();
       let width = Number(req.headers['x-image-width'] || 0) || undefined;
       let height = Number(req.headers['x-image-height'] || 0) || undefined;
-      let uploadId = String(req.headers['x-upload-id'] || '').replace(/[^a-zA-Z0-9_-]/g, '');
 
       if (isJsonBody && req.body && typeof req.body === 'object') {
         const body = req.body as Record<string, any>;
+        const totalChunks = typeof body.totalChunks === 'number' ? body.totalChunks : 1;
+        if (totalChunks > 1) {
+          return res.status(400).json({
+            success: false,
+            error: { message: 'Chunked server disk uploads are disabled. Upload directly to Cloudinary using /api/media/cloudinary/sign.' },
+          });
+        }
         mimeType = String(body.mimeType || mimeType || 'application/octet-stream')
           .split(';')[0]
           .trim()
@@ -7375,75 +7438,27 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         resourceTypeHeader = String(body.resourceType || resourceTypeHeader || '').toLowerCase();
         width = Number(body.width || width || 0) || undefined;
         height = Number(body.height || height || 0) || undefined;
-        uploadId = String(body.uploadId || body.videoId || uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '');
 
-        const chunkIndex = typeof body.chunkIndex === 'number' ? body.chunkIndex : undefined;
-        const totalChunks = typeof body.totalChunks === 'number' ? body.totalChunks : undefined;
         const rawBase64 = String(body.dataBase64 || body.fileBase64 || body.chunkData || '').trim();
         const cleanedBase64 = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
-
         if (!cleanedBase64) {
           return res.status(400).json({
             success: false,
-            error: { message: 'Missing media payload in Cloudflare upload request.' },
+            error: { message: 'Missing media payload in upload request.' },
           });
         }
-
-        const chunkBuf = Buffer.from(cleanedBase64, 'base64');
-        if (typeof chunkIndex === 'number' && typeof totalChunks === 'number' && totalChunks > 1) {
-          const safeChunkId = uploadId || `cf_chunk_${Date.now()}`;
-          const ext = getExtensionForMime(mimeType, rawFileName);
-          const storedFileName = `${safeChunkId}.${ext}`;
-          const targetPath = path.join(CLOUDFLARE_MEDIA_DIR, storedFileName);
-
-          if (chunkIndex === 0) {
-            await fs.promises.writeFile(targetPath, chunkBuf);
-          } else {
-            await fs.promises.appendFile(targetPath, chunkBuf);
-          }
-
-          const isComplete = chunkIndex + 1 >= totalChunks;
-          const publicOrigin = resolveCloudflarePublicOrigin(req);
-          const deliveryUrl = `${publicOrigin}/api/cloudflare/media/${storedFileName}`;
-
-          if (isComplete) {
-            const stat = await fs.promises.stat(targetPath).catch(() => ({ size: chunkBuf.length }));
-            const resolvedType: 'image' | 'video' | 'raw' =
-              mimeType.startsWith('video/') || resourceTypeHeader === 'video'
-                ? 'video'
-                : mimeType.startsWith('image/') || resourceTypeHeader === 'image'
-                ? 'image'
-                : 'raw';
-            cloudflareMediaMetaMap.set(storedFileName, {
-              mimeType: mimeType || getMimeForExtension(ext),
-              fileName: rawFileName || storedFileName,
-              bytes: stat.size,
-              width,
-              height,
-              resourceType: resolvedType,
-              createdAt: new Date().toISOString(),
-            });
-            saveCloudflareMediaMeta();
-          }
-
-          return res.json({
-            success: true,
-            provider: 'cloudflare',
-            complete: isComplete,
-            chunkIndex,
-            totalChunks,
-            public_id: safeChunkId,
-            secure_url: deliveryUrl,
-            url: deliveryUrl,
-            videoUrl: deliveryUrl,
-            thumbnail_url: deliveryUrl,
-          });
-        }
-
-        fileBuffer = chunkBuf;
+        fileBuffer = Buffer.from(cleanedBase64, 'base64');
       } else {
-        // Stream raw binary upload (Content-Type: application/octet-stream, image/*, video/*, or multipart)
-        const maxUploadBytes = 105 * 1024 * 1024; // 105 MB cap
+        const rawTotalChunksHeader = req.headers['x-total-chunks'];
+        const binTotalChunks = rawTotalChunksHeader !== undefined ? Number(rawTotalChunksHeader) : 1;
+        if (Number.isInteger(binTotalChunks) && binTotalChunks > 1) {
+          return res.status(400).json({
+            success: false,
+            error: { message: 'Chunked server disk uploads are disabled. Upload directly to Cloudinary using /api/media/cloudinary/sign.' },
+          });
+        }
+
+        const maxUploadBytes = 105 * 1024 * 1024;
         const chunks: Buffer[] = [];
         let totalBytes = 0;
 
@@ -7451,7 +7466,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           req.on('data', (chunk: Buffer) => {
             totalBytes += chunk.length;
             if (totalBytes > maxUploadBytes) {
-              reject(new Error('File exceeds the 100 MB maximum Cloudflare upload limit.'));
+              reject(new Error('File exceeds the 100 MB maximum upload limit.'));
               req.destroy();
               return;
             }
@@ -7463,7 +7478,6 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
         let combined = Buffer.concat(chunks);
 
-        // If client sent multipart/form-data to /api/cloudflare/upload, extract the embedded file payload cleanly
         if (contentTypeHeader.includes('multipart/form-data')) {
           const boundaryMatch = contentTypeHeader.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
           const boundary = boundaryMatch ? (boundaryMatch[1] || boundaryMatch[2]).trim() : '';
@@ -7473,13 +7487,9 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
             if (firstHeaderEnd !== -1) {
               const partHeaders = combined.slice(0, firstHeaderEnd).toString('utf-8');
               const ctMatch = partHeaders.match(/Content-Type:\s*([^\r\n;]+)/i);
-              if (ctMatch && !mimeType) {
-                mimeType = ctMatch[1].trim().toLowerCase();
-              }
+              if (ctMatch && !mimeType) mimeType = ctMatch[1].trim().toLowerCase();
               const fnMatch = partHeaders.match(/filename="([^"]+)"/i);
-              if (fnMatch && !rawFileName) {
-                rawFileName = fnMatch[1].trim();
-              }
+              if (fnMatch && !rawFileName) rawFileName = fnMatch[1].trim();
               const bodyStart = firstHeaderEnd + 4;
               const closingBoundary = Buffer.from(`\r\n--${boundary}`);
               const bodyEnd = combined.indexOf(closingBoundary, bodyStart);
@@ -7494,98 +7504,6 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           mimeType = contentTypeHeader.split(';')[0].trim();
         }
         fileBuffer = combined;
-
-        const rawChunkIdxHeader = req.headers['x-chunk-index'];
-        const rawTotalChunksHeader = req.headers['x-total-chunks'];
-        const binChunkIndex = rawChunkIdxHeader !== undefined ? Number(rawChunkIdxHeader) : NaN;
-        const binTotalChunks = rawTotalChunksHeader !== undefined ? Number(rawTotalChunksHeader) : NaN;
-
-        if (
-          Number.isInteger(binChunkIndex) &&
-          Number.isInteger(binTotalChunks) &&
-          binTotalChunks > 1 &&
-          binChunkIndex >= 0 &&
-          binChunkIndex < binTotalChunks
-        ) {
-          if (!fileBuffer || fileBuffer.length === 0) {
-            return res.status(400).json({
-              success: false,
-              error: { message: 'Uploaded media chunk is empty.' },
-            });
-          }
-
-          const safeChunkId = uploadId || `cf_chunk_${Date.now()}`;
-          const effectiveMime =
-            mimeType && mimeType !== 'application/octet-stream'
-              ? mimeType
-              : getMimeForExtension(getExtensionForMime('', rawFileName));
-          const ext = getExtensionForMime(effectiveMime, rawFileName);
-          const storedFileName = `${safeChunkId}.${ext}`;
-          const partPath = path.join(CLOUDFLARE_MEDIA_DIR, `${safeChunkId}.part`);
-          const targetPath = path.join(CLOUDFLARE_MEDIA_DIR, storedFileName);
-
-          if (binChunkIndex === 0) {
-            await fs.promises.writeFile(partPath, fileBuffer);
-          } else {
-            await fs.promises.appendFile(partPath, fileBuffer);
-          }
-
-          const isComplete = binChunkIndex + 1 >= binTotalChunks;
-          if (!isComplete) {
-            return res.json({
-              success: true,
-              provider: 'cloudflare',
-              complete: false,
-              chunkIndex: binChunkIndex,
-              totalChunks: binTotalChunks,
-              public_id: safeChunkId,
-            });
-          }
-
-          await fs.promises.rename(partPath, targetPath);
-          const stat = await fs.promises.stat(targetPath).catch(() => ({ size: fileBuffer!.length }));
-          const resolvedType: 'image' | 'video' | 'raw' =
-            effectiveMime.startsWith('video/') || resourceTypeHeader === 'video'
-              ? 'video'
-              : effectiveMime.startsWith('image/') || resourceTypeHeader === 'image'
-              ? 'image'
-              : 'raw';
-
-          cloudflareMediaMetaMap.set(storedFileName, {
-            mimeType: effectiveMime || getMimeForExtension(ext),
-            fileName: rawFileName || storedFileName,
-            bytes: stat.size,
-            width,
-            height,
-            resourceType: resolvedType,
-            createdAt: new Date().toISOString(),
-          });
-          saveCloudflareMediaMeta();
-
-          const publicOrigin = resolveCloudflarePublicOrigin(req);
-          const relativePath = `/api/cloudflare/media/${storedFileName}`;
-          const localEdgeUrl = `${publicOrigin}${relativePath}`;
-
-          return res.json({
-            success: true,
-            provider: 'cloudflare',
-            complete: true,
-            chunkIndex: binChunkIndex,
-            totalChunks: binTotalChunks,
-            public_id: safeChunkId,
-            relative_path: relativePath,
-            secure_url: localEdgeUrl,
-            url: localEdgeUrl,
-            videoUrl: localEdgeUrl,
-            thumbnail_url: localEdgeUrl,
-            resource_type: resolvedType,
-            mediaSafety: 'safe',
-            format: ext,
-            width: width || 720,
-            height: height || 1280,
-            bytes: stat.size,
-          });
-        }
       }
 
       if (!fileBuffer || fileBuffer.length === 0) {
@@ -7596,7 +7514,6 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
       }
 
       if (!mimeType || mimeType === 'application/octet-stream') {
-        // Magic-byte sniff for WebP, JPEG, PNG, GIF, MP4
         if (
           fileBuffer.length > 12 &&
           fileBuffer.slice(0, 4).toString('ascii') === 'RIFF' &&
@@ -7626,19 +7543,19 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           ? 'image'
           : 'raw';
 
-      // Layer 3: One-time upload image safety moderation BEFORE persisting to disk/Cloudflare
+      // Image safety moderation before uploading to Cloudinary (never writes to local disk)
       let resolvedMediaSafety: 'safe' | 'borderline' = 'safe';
       if (resolvedResourceType === 'image') {
-        const maybeAuth = await verifyStrictFirebaseIdToken(req).catch(() => ({ valid: false, uid: '' }));
         const imgSafety = await moderateImageBufferOnServer(
           fileBuffer,
           mimeType,
-          maybeAuth.uid || String(req.ip || 'upload')
+          caller.uid || String(req.ip || 'upload')
         );
         if (imgSafety.verdict === 'unsafe') {
           return res.status(422).json({
             success: false,
             blocked: true,
+            code: 'IMAGE_SAFETY_BLOCKED',
             mediaSafety: 'unsafe',
             error: {
               message:
@@ -7650,68 +7567,68 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
         resolvedMediaSafety = imgSafety.verdict === 'borderline' ? 'borderline' : 'safe';
       }
 
+      // Always upload directly to Cloudinary using signed parameters — never save to local disk
       const ext = getExtensionForMime(mimeType, rawFileName);
-      const uniqueId =
-        uploadId ||
-        `cf_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
-      const storedFileName = `${uniqueId}.${ext}`;
-      const filePath = path.join(CLOUDFLARE_MEDIA_DIR, storedFileName);
+      const safeFileName = rawFileName
+        ? path.basename(rawFileName).replace(/[^a-zA-Z0-9._-]/g, '_')
+        : `upload_${Date.now()}.${ext}`;
+      const folder = sanitizeCloudinaryFolder('wavelink/uploads');
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signature = signCloudinaryUploadParams({ folder, timestamp }, apiSecret);
 
-      await fs.promises.writeFile(filePath, fileBuffer);
+      const formData = new FormData();
+      formData.append('file', new Blob([new Uint8Array(fileBuffer)], { type: mimeType }), safeFileName);
+      formData.append('api_key', apiKey);
+      formData.append('timestamp', String(timestamp));
+      formData.append('folder', folder);
+      formData.append('signature', signature);
 
-      cloudflareMediaMetaMap.set(storedFileName, {
-        mimeType,
-        fileName: rawFileName || storedFileName,
-        bytes: fileBuffer.length,
-        width,
-        height,
-        resourceType: resolvedResourceType,
-        createdAt: new Date().toISOString(),
-      });
-      saveCloudflareMediaMeta();
+      const cldResp = await fetch(
+        `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resolvedResourceType}/upload`,
+        {
+          method: 'POST',
+          body: formData,
+        }
+      );
 
-      // Check if external Cloudflare R2 Worker / Cloudflare Images is configured
-      const externalCf = await tryForwardToExternalCloudflare({
-        buffer: fileBuffer,
-        mimeType,
-        fileName: rawFileName || storedFileName,
-        resourceType: resolvedResourceType,
-      });
+      const cldJson: any = await cldResp.json().catch(() => null);
+      if (!cldResp.ok || !cldJson?.secure_url) {
+        const errMsg = cldJson?.error?.message || `Cloudinary upload failed (HTTP ${cldResp.status})`;
+        return res.status(cldResp.status >= 400 && cldResp.status < 600 ? cldResp.status : 502).json({
+          success: false,
+          error: { message: errMsg },
+        });
+      }
 
-      const publicOrigin = resolveCloudflarePublicOrigin(req);
-      const relativePath = `/api/cloudflare/media/${storedFileName}`;
-      const localEdgeUrl = `${publicOrigin}${relativePath}`;
-      const finalSecureUrl = externalCf?.secureUrl || localEdgeUrl;
-      const finalPublicId = externalCf?.publicId || uniqueId;
-
+      const secureUrl = String(cldJson.secure_url);
       return res.json({
         success: true,
-        provider: 'cloudflare',
-        public_id: finalPublicId,
-        relative_path: externalCf?.secureUrl ? undefined : relativePath,
-        secure_url: finalSecureUrl,
-        url: finalSecureUrl,
-        thumbnail_url: finalSecureUrl,
+        provider: 'cloudinary',
+        public_id: String(cldJson.public_id || `cld_${Date.now()}`),
+        secure_url: secureUrl,
+        url: secureUrl,
+        videoUrl: resolvedResourceType === 'video' ? secureUrl : undefined,
+        thumbnail_url: secureUrl,
         resource_type: resolvedResourceType,
         mediaSafety: resolvedMediaSafety,
-        format: ext,
-        width: width || (resolvedResourceType === 'image' ? 1080 : 720),
-        height: height || (resolvedResourceType === 'image' ? 1080 : 1280),
-        bytes: fileBuffer.length,
+        format: String(cldJson.format || ext),
+        width: Number(cldJson.width || width || (resolvedResourceType === 'image' ? 1080 : 720)),
+        height: Number(cldJson.height || height || (resolvedResourceType === 'image' ? 1080 : 1280)),
+        bytes: Number(cldJson.bytes || fileBuffer.length),
       });
     } catch (err: any) {
-      console.error('[WaveLink Cloudflare Upload Error]:', err?.message || err);
+      console.error('[WaveLink Cloudinary Upload Error]:', err?.message || err);
       return res.status(500).json({
         success: false,
         error: {
-          message: err?.message || 'Cloudflare media upload failed on server.',
+          message: err?.message || 'Media upload failed on server.',
         },
       });
     }
   };
 
-  app.post('/api/cloudflare/upload', handleCloudflareUploadRequest);
-  app.post('/api/media/upload', handleCloudflareUploadRequest);
+  app.post('/api/cloudflare/upload', rateLimitUpload, handleCloudflareUploadRequest);
+  app.post('/api/media/upload', rateLimitUpload, handleCloudflareUploadRequest);
 
   app.get('/api/cloudflare/media/:fileName', async (req, res) => {
     try {
@@ -16283,6 +16200,41 @@ Return JSON matching the schema:
       return null;
     }
   };
+
+  app.post('/api/media/cloudinary/sign', rateLimitUpload, async (req, res) => {
+    const caller = await resolveServerUserPrivileges(req);
+    if (!caller.valid || !caller.uid) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+
+    const { cloudName, apiKey, apiSecret, missingEnvVars } = getServerCloudinaryCredentials();
+    if (missingEnvVars.length > 0) {
+      return res.status(503).json({
+        success: false,
+        code: 'UPLOAD_NOT_CONFIGURED',
+        error: 'Upload service not set up',
+        missingEnvVars,
+      });
+    }
+
+    const rawResourceType = String(req.body?.resourceType || 'image').trim().toLowerCase();
+    const resourceType: 'image' | 'video' | 'raw' =
+      rawResourceType === 'video' ? 'video' : rawResourceType === 'raw' ? 'raw' : 'image';
+    const folder = sanitizeCloudinaryFolder(req.body?.folder || `wavelink/${resourceType}s`);
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = signCloudinaryUploadParams({ folder, timestamp }, apiSecret);
+
+    return res.json({
+      success: true,
+      cloudName,
+      apiKey,
+      timestamp,
+      signature,
+      folder,
+      resourceType,
+      uploadUrl: `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/upload`,
+    });
+  });
 
   app.post('/api/media/cloudinary/delete', rateLimitGlobal, async (req, res) => {
     const caller = await resolveServerUserPrivileges(req);

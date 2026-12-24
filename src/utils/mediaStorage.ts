@@ -46,6 +46,105 @@ export function normalizeCloudflareHttpsUrl(rawUrl: string): string {
   return trimmed;
 }
 
+/**
+ * Returns true when a stored or resolved media URL points to the ephemeral
+ * local-disk route (`/api/cloudflare/media/...`) that Render wipes on restart.
+ */
+export function isEphemeralCloudflareMediaUrl(rawUrl?: string | null): boolean {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/api/cloudflare/media/')) return true;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.pathname.startsWith('/api/cloudflare/media/');
+    } catch {
+      return trimmed.includes('/api/cloudflare/media/');
+    }
+  }
+  return false;
+}
+
+interface SignedCloudinaryUploadParams {
+  cloudName: string;
+  apiKey: string;
+  timestamp: number;
+  signature: string;
+  folder: string;
+  resourceType: 'image' | 'video' | 'raw';
+  uploadUrl: string;
+}
+
+const UPLOAD_NOT_CONFIGURED_MESSAGE = 'Upload service not set up';
+
+async function requestCloudinaryUploadSignature(
+  resourceType: 'image' | 'video' | 'raw',
+  folder?: string
+): Promise<SignedCloudinaryUploadParams> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error("You're offline. Check your internet connection and tap Try again.");
+  }
+
+  let headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const authHeaders = await getAuthHeaders();
+    headers = { ...headers, ...authHeaders };
+  } catch {
+    // Let server enforce authentication and return 401 if missing
+  }
+
+  const resp = await fetch('/api/media/cloudinary/sign', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      resourceType,
+      folder: folder || `wavelink/${resourceType}s`
+    })
+  });
+
+  const parsed: any = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const errText = String(parsed?.error?.message || parsed?.error || '').trim();
+    if (
+      resp.status === 503 ||
+      parsed?.code === 'UPLOAD_NOT_CONFIGURED' ||
+      errText.toLowerCase().includes('not set up')
+    ) {
+      const cfgErr = new Error(UPLOAD_NOT_CONFIGURED_MESSAGE) as Error & { isConfigError?: boolean; status?: number };
+      cfgErr.isConfigError = true;
+      cfgErr.status = 503;
+      throw cfgErr;
+    }
+    if (resp.status === 401) {
+      throw new Error('Please sign in again to upload media.');
+    }
+    throw new Error(errText || `Upload setup failed (HTTP ${resp.status}).`);
+  }
+
+  if (
+    !parsed?.success ||
+    typeof parsed.uploadUrl !== 'string' ||
+    !parsed.uploadUrl.startsWith('https://api.cloudinary.com/') ||
+    !parsed.apiKey ||
+    !parsed.signature ||
+    !parsed.timestamp
+  ) {
+    const cfgErr = new Error(UPLOAD_NOT_CONFIGURED_MESSAGE) as Error & { isConfigError?: boolean };
+    cfgErr.isConfigError = true;
+    throw cfgErr;
+  }
+
+  return {
+    cloudName: String(parsed.cloudName || ''),
+    apiKey: String(parsed.apiKey),
+    timestamp: Number(parsed.timestamp),
+    signature: String(parsed.signature),
+    folder: String(parsed.folder || `wavelink/${resourceType}s`),
+    resourceType: parsed.resourceType || resourceType,
+    uploadUrl: String(parsed.uploadUrl)
+  };
+}
+
 const DB_NAME = 'wavelink_media_db';
 const STORE_NAME = 'videos';
 
@@ -712,245 +811,147 @@ export async function uploadImageToCloudinary(
     // proceed with UID header fallback
   }
 
-  // Primary upload via Cloudflare Edge Media Gateway (CLOUDFLARE_UPLOAD_URL)
-  // Includes 30-second stuck-upload watchdog and Cancel button support.
-  const uploadViaCloudflareXhr = (): Promise<{
-    secureUrl: string;
-    thumbnailUrl: string;
-    rawSecureUrl: string;
-    width: number;
-    height: number;
-    bytes: number;
-    publicId: string;
-    mediaSafety?: 'safe' | 'borderline';
-  }> =>
-    new Promise((resolve, reject) => {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        reject(new Error("You're offline. Check your internet connection and tap Try again."));
-        return;
+  // Upload directly to Cloudinary using server-signed parameters (never saves to local disk).
+  const signed = await requestCloudinaryUploadSignature('image', 'wavelink/images');
+
+  return new Promise((resolve, reject) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      reject(new Error("You're offline. Check your internet connection and tap Try again."));
+      return;
+    }
+    if (compressionOptions?.signal?.aborted) {
+      reject(new Error('Upload cancelled.'));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let stalledOut = false;
+
+    const clearStall = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
       }
-      if (compressionOptions?.signal?.aborted) {
-        reject(new Error('Upload cancelled.'));
-        return;
-      }
+    };
 
-      const xhr = new XMLHttpRequest();
-      let stallTimer: ReturnType<typeof setTimeout> | null = null;
-      let stalledOut = false;
-
-      const clearStall = () => {
-        if (stallTimer) {
-          clearTimeout(stallTimer);
-          stallTimer = null;
-        }
-      };
-
-      const resetStall = () => {
-        clearStall();
-        stallTimer = setTimeout(() => {
-          stalledOut = true;
-          try {
-            xhr.abort();
-          } catch {}
-          reject(new Error('Upload stopped because there was no progress for 30 seconds. Tap Try again.'));
-        }, 30000);
-      };
-
-      const abortHandler = () => {
-        clearStall();
+    const resetStall = () => {
+      clearStall();
+      stallTimer = setTimeout(() => {
+        stalledOut = true;
         try {
           xhr.abort();
         } catch {}
-      };
+        reject(new Error('Upload stopped because there was no progress for 30 seconds. Tap Try again.'));
+      }, 30000);
+    };
 
-      if (compressionOptions?.signal) {
-        compressionOptions.signal.addEventListener('abort', abortHandler, { once: true });
-      }
-      if (compressionOptions?.onCancelReady) {
-        compressionOptions.onCancelReady(abortHandler);
-      }
+    const abortHandler = () => {
+      clearStall();
+      try {
+        xhr.abort();
+      } catch {}
+    };
 
-      xhr.open('POST', CLOUDFLARE_UPLOAD_URL, true);
-      xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-      xhr.setRequestHeader('X-Mime-Type', mimeType);
-      xhr.setRequestHeader('X-File-Name', encodeURIComponent(fileName));
-      xhr.setRequestHeader('X-Resource-Type', 'image');
-      xhr.setRequestHeader('X-Image-Width', String(localWidth));
-      xhr.setRequestHeader('X-Image-Height', String(localHeight));
-      if (typeof window !== 'undefined' && window.location?.origin) {
-        xhr.setRequestHeader('X-Client-Origin', window.location.origin);
-      }
-      if (authTokenHeader) {
-        xhr.setRequestHeader('Authorization', authTokenHeader);
-      }
-      if (auth.currentUser?.uid) {
-        xhr.setRequestHeader('X-WaveLink-Uid', auth.currentUser.uid);
-      }
-
-      resetStall();
-
-      xhr.upload.onprogress = (event: ProgressEvent) => {
-        resetStall();
-        if (!onProgress) return;
-        if (event.lengthComputable && event.total > 0) {
-          const pct = Math.max(1, Math.min(99, Math.round((event.loaded / event.total) * 100)));
-          onProgress(pct);
-        } else {
-          onProgress(50);
-        }
-      };
-
-      xhr.onload = () => {
-        clearStall();
-        const status = xhr.status || 0;
-        let parsed: any = null;
-        try {
-          parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-        } catch {
-          parsed = null;
-        }
-
-        const rawUrl = parsed?.secure_url || parsed?.url || '';
-        if (status >= 200 && status < 300 && typeof rawUrl === 'string' && rawUrl.trim()) {
-          if (onProgress) onProgress(100);
-          const resolvedUrl = normalizeCloudflareHttpsUrl(rawUrl);
-          const targetMainWidth = compressionOptions?.maxWidth ?? 1920;
-          const targetThumbWidth =
-            compressionOptions?.thumbnailWidth ?? Math.min(1080, targetMainWidth);
-          const optimizedMainUrl = optimizeCloudinaryThumbnailUrl(resolvedUrl, {
-            width: targetMainWidth
-          });
-          const optimizedThumbUrl = optimizeCloudinaryThumbnailUrl(resolvedUrl, {
-            width: targetThumbWidth
-          });
-          resolve({
-            secureUrl: optimizedMainUrl,
-            thumbnailUrl: optimizedThumbUrl,
-            rawSecureUrl: resolvedUrl,
-            width:
-              typeof parsed.width === 'number' && parsed.width > 0 ? parsed.width : localWidth,
-            height:
-              typeof parsed.height === 'number' && parsed.height > 0 ? parsed.height : localHeight,
-            bytes:
-              typeof parsed.bytes === 'number' && parsed.bytes > 0
-                ? parsed.bytes
-                : uploadBlob.size,
-            publicId: String(parsed.public_id || `cf_img_${Date.now()}`),
-            mediaSafety: parsed?.mediaSafety === 'borderline' ? 'borderline' : 'safe'
-          });
-          return;
-        }
-
-        const errMsg =
-          parsed?.error?.message ||
-          parsed?.error ||
-          (status ? `Cloudflare image upload HTTP ${status} error` : 'Cloudflare image upload failed');
-        const err = new Error(String(errMsg)) as Error & { isSafetyRejection?: boolean; status?: number };
-        err.status = status;
-        if (status === 422 || parsed?.code === 'IMAGE_SAFETY_BLOCKED') {
-          err.isSafetyRejection = true;
-        }
-        reject(err);
-      };
-
-      xhr.onerror = () => {
-        clearStall();
-        reject(new Error('Network error while uploading image via Cloudflare.'));
-      };
-
-      xhr.onabort = () => {
-        clearStall();
-        if (stalledOut) return;
-        const cancelErr = new Error('Upload cancelled.') as Error & { isCancelled?: boolean };
-        cancelErr.isCancelled = true;
-        reject(cancelErr);
-      };
-
-      if (onProgress) onProgress(5);
-      xhr.send(uploadBlob);
-    });
-
-  try {
-    return await uploadViaCloudflareXhr();
-  } catch (cfErr: any) {
-    if (cfErr?.isSafetyRejection || cfErr?.status === 422 || cfErr?.isCancelled || compressionOptions?.signal?.aborted) {
-      throw cfErr;
+    if (compressionOptions?.signal) {
+      compressionOptions.signal.addEventListener('abort', abortHandler, { once: true });
     }
-    console.warn('[WaveLink Cloudflare Image Upload Fallback]:', cfErr);
-    // Secondary fallback to unsigned Cloudinary endpoint if Cloudflare route is unreachable
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', CLOUDINARY_IMAGE_UPLOAD_URL, true);
-      xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+    if (compressionOptions?.onCancelReady) {
+      compressionOptions.onCancelReady(abortHandler);
+    }
 
-      xhr.upload.onprogress = (event: ProgressEvent) => {
-        if (!onProgress) return;
-        if (event.lengthComputable && event.total > 0) {
-          const pct = Math.max(1, Math.min(99, Math.round((event.loaded / event.total) * 100)));
-          onProgress(pct);
-        }
-      };
+    xhr.open('POST', signed.uploadUrl, true);
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
 
-      xhr.onload = () => {
-        const status = xhr.status || 0;
-        let parsed: any = null;
-        try {
-          parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-        } catch {
-          parsed = null;
-        }
+    resetStall();
 
-        if (status >= 200 && status < 300 && parsed && typeof parsed.secure_url === 'string') {
-          if (onProgress) onProgress(100);
-          const targetMainWidth = compressionOptions?.maxWidth ?? 1920;
-          const targetThumbWidth =
-            compressionOptions?.thumbnailWidth ?? Math.min(1080, targetMainWidth);
-          const optimizedMainUrl = optimizeCloudinaryThumbnailUrl(parsed.secure_url, {
-            width: targetMainWidth
-          });
-          const optimizedThumbUrl = optimizeCloudinaryThumbnailUrl(parsed.secure_url, {
-            width: targetThumbWidth
-          });
-          resolve({
-            secureUrl: optimizedMainUrl,
-            thumbnailUrl: optimizedThumbUrl,
-            rawSecureUrl: parsed.secure_url,
-            width:
-              typeof parsed.width === 'number' && parsed.width > 0 ? parsed.width : localWidth,
-            height:
-              typeof parsed.height === 'number' && parsed.height > 0 ? parsed.height : localHeight,
-            bytes: typeof parsed.bytes === 'number' && parsed.bytes > 0 ? parsed.bytes : uploadBlob.size,
-            publicId: String(parsed.public_id || `wavelink_img_${Date.now()}`)
-          });
-          return;
-        }
+    xhr.upload.onprogress = (event: ProgressEvent) => {
+      resetStall();
+      if (!onProgress) return;
+      if (event.lengthComputable && event.total > 0) {
+        const pct = Math.max(1, Math.min(99, Math.round((event.loaded / event.total) * 100)));
+        onProgress(pct);
+      } else {
+        onProgress(50);
+      }
+    };
 
-        reject(
-          cfErr instanceof Error
-            ? cfErr
-            : new Error('Cloudflare image upload failed. Please check your connection and try again.')
-        );
-      };
+    xhr.onload = () => {
+      clearStall();
+      const status = xhr.status || 0;
+      let parsed: any = null;
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        parsed = null;
+      }
 
-      xhr.onerror = () => {
-        reject(
-          cfErr instanceof Error
-            ? cfErr
-            : new Error('Network error while uploading image via Cloudflare.')
-        );
-      };
+      const rawUrl = parsed?.secure_url || '';
+      if (status >= 200 && status < 300 && typeof rawUrl === 'string' && rawUrl.startsWith('https://')) {
+        if (onProgress) onProgress(100);
+        const targetMainWidth = compressionOptions?.maxWidth ?? 1920;
+        const targetThumbWidth =
+          compressionOptions?.thumbnailWidth ?? Math.min(1080, targetMainWidth);
+        const optimizedMainUrl = optimizeCloudinaryThumbnailUrl(rawUrl, {
+          width: targetMainWidth
+        });
+        const optimizedThumbUrl = optimizeCloudinaryThumbnailUrl(rawUrl, {
+          width: targetThumbWidth
+        });
+        resolve({
+          secureUrl: optimizedMainUrl,
+          thumbnailUrl: optimizedThumbUrl,
+          rawSecureUrl: rawUrl,
+          width:
+            typeof parsed.width === 'number' && parsed.width > 0 ? parsed.width : localWidth,
+          height:
+            typeof parsed.height === 'number' && parsed.height > 0 ? parsed.height : localHeight,
+          bytes:
+            typeof parsed.bytes === 'number' && parsed.bytes > 0
+              ? parsed.bytes
+              : uploadBlob.size,
+          publicId: String(parsed.public_id || `wavelink_img_${Date.now()}`),
+          mediaSafety: 'safe'
+        });
+        return;
+      }
 
-      const formData = new FormData();
-      const namedFile = new File([uploadBlob], fileName, {
-        type: mimeType,
-        lastModified: Date.now()
-      });
-      formData.append('file', namedFile);
-      formData.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
-      xhr.send(formData);
+      const errMsg =
+        parsed?.error?.message ||
+        parsed?.error ||
+        (status ? `Cloudinary image upload HTTP ${status} error` : 'Cloudinary image upload failed');
+      const err = new Error(String(errMsg)) as Error & { status?: number };
+      err.status = status;
+      reject(err);
+    };
+
+    xhr.onerror = () => {
+      clearStall();
+      reject(new Error('Network error while uploading image to Cloudinary.'));
+    };
+
+    xhr.onabort = () => {
+      clearStall();
+      if (stalledOut) return;
+      const cancelErr = new Error('Upload cancelled.') as Error & { isCancelled?: boolean };
+      cancelErr.isCancelled = true;
+      reject(cancelErr);
+    };
+
+    const formData = new FormData();
+    const namedFile = new File([uploadBlob], fileName, {
+      type: mimeType,
+      lastModified: Date.now()
     });
-  }
+    formData.append('file', namedFile);
+    formData.append('api_key', signed.apiKey);
+    formData.append('timestamp', String(signed.timestamp));
+    formData.append('folder', signed.folder);
+    formData.append('signature', signed.signature);
+
+    if (onProgress) onProgress(5);
+    xhr.send(formData);
+  });
 }
 
 export const uploadImageToCloudflare = uploadImageToCloudinary;
@@ -1574,9 +1575,11 @@ export async function uploadVideoChunkedToServer(
     throw new Error('Media file is empty or exceeds the 100 MB limit.');
   }
 
+  const signed = await requestCloudinaryUploadSignature('video', 'wavelink/videos');
+
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', CLOUDINARY_VIDEO_UPLOAD_URL, true);
+    xhr.open('POST', signed.uploadUrl, true);
     xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
 
     xhr.upload.onprogress = (event: ProgressEvent) => {
@@ -1620,7 +1623,10 @@ export async function uploadVideoChunkedToServer(
             lastModified: Date.now()
           });
     formData.append('file', uploadFile);
-    formData.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
+    formData.append('api_key', signed.apiKey);
+    formData.append('timestamp', String(signed.timestamp));
+    formData.append('folder', signed.folder);
+    formData.append('signature', signed.signature);
 
     if (onProgress) onProgress(5);
     xhr.send(formData);
@@ -2372,6 +2378,8 @@ export function startDirectVideoUploadToCloudinary(params: {
       }, 3500);
     };
 
+    let retryCount = 0;
+
     const resetStallTimer = (timeoutMs: number) => {
       clearStallTimer();
       if (isCancelledByUser || isPausedByUser || isWaitingForNetwork) return;
@@ -2384,11 +2392,11 @@ export function startDirectVideoUploadToCloudinary(params: {
           scheduleAutoReconnect();
           return;
         }
-        if (!useCloudinaryFallback && chunkRetries < 3) {
-          chunkRetries += 1;
-          const retryDelay = 900 * Math.pow(2, chunkRetries - 1);
+        if (retryCount < 3) {
+          retryCount += 1;
+          const retryDelay = 900 * Math.pow(2, retryCount - 1);
           if (onProgress) {
-            onProgress(highestPct, `Connection slow — retrying chunk (${chunkRetries}/3)...`, highestLoadedBytes, file.size);
+            onProgress(highestPct, `Connection slow — retrying upload (${retryCount}/3)...`, highestLoadedBytes, file.size);
           }
           reconnectTimer = setTimeout(() => {
             if (!isCancelledByUser && !isPausedByUser && startOrResumeTransfer) {
@@ -2419,16 +2427,10 @@ export function startDirectVideoUploadToCloudinary(params: {
       window.addEventListener('offline', offlineListener);
     }
 
-    const CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB chunks stay well under Cloudflare/Render payload & timeout caps on mobile
-    const totalChunksCount = file.size > CHUNK_SIZE_BYTES ? Math.ceil(file.size / CHUNK_SIZE_BYTES) : 1;
-    let currentChunkIndex = 0;
-    let chunkRetries = 0;
-    let useCloudinaryFallback = false;
-
     const finalizeSuccessfulUploadResponse = async (parsed: any) => {
-      const rawVideoUrl = parsed?.secure_url || parsed?.url || parsed?.videoUrl || '';
-      const secureUrl: string = normalizeCloudflareHttpsUrl(rawVideoUrl);
-      const publicId: string = String(parsed.public_id || `cf_${postId}`);
+      const rawVideoUrl = parsed?.secure_url || '';
+      const secureUrl: string = String(rawVideoUrl).trim();
+      const publicId: string = String(parsed.public_id || `wavelink_vid_${postId}`);
       const cloudDuration =
         typeof parsed.duration === 'number' && parsed.duration > 0
           ? Math.round(parsed.duration * 10) / 10
@@ -2443,7 +2445,7 @@ export function startDirectVideoUploadToCloudinary(params: {
       if (onProgress) {
         onProgress(
           100,
-          `Uploaded ${totalSizeLabel} via Cloudflare (100%) — saving post...`,
+          `Uploaded ${totalSizeLabel} (100%) — saving post...`,
           file.size,
           file.size
         );
@@ -2484,153 +2486,10 @@ export function startDirectVideoUploadToCloudinary(params: {
         return;
       }
 
-      try {
-        const isChunkedCloudflare = !useCloudinaryFallback && totalChunksCount > 1;
-        const chunkStart = isChunkedCloudflare ? currentChunkIndex * CHUNK_SIZE_BYTES : 0;
-        const chunkEnd = isChunkedCloudflare
-          ? Math.min(file.size, chunkStart + CHUNK_SIZE_BYTES)
-          : file.size;
-        const payloadToSend = isChunkedCloudflare ? file.slice(chunkStart, chunkEnd) : file;
-
-        xhr = new XMLHttpRequest();
-        const targetUploadUrl = useCloudinaryFallback
-          ? CLOUDINARY_VIDEO_UPLOAD_URL
-          : CLOUDFLARE_UPLOAD_URL;
-        xhr.open('POST', targetUploadUrl, true);
-        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-
-        if (!useCloudinaryFallback) {
-          xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-          xhr.setRequestHeader('X-Mime-Type', file.type || 'video/mp4');
-          xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name || `${postId}.mp4`));
-          xhr.setRequestHeader('X-Resource-Type', 'video');
-          xhr.setRequestHeader('X-Upload-Id', postId);
-          xhr.setRequestHeader('X-Image-Width', String(width));
-          xhr.setRequestHeader('X-Image-Height', String(height));
-          if (isChunkedCloudflare) {
-            xhr.setRequestHeader('X-Chunk-Index', String(currentChunkIndex));
-            xhr.setRequestHeader('X-Total-Chunks', String(totalChunksCount));
-          }
-          if (typeof window !== 'undefined' && window.location?.origin) {
-            xhr.setRequestHeader('X-Client-Origin', window.location.origin);
-          }
-          if (auth.currentUser?.uid) {
-            xhr.setRequestHeader('X-WaveLink-Uid', auth.currentUser.uid);
-          }
-        }
-
-        if (onStateChange) onStateChange('running');
-        resetStallTimer(60000);
-
-        xhr.upload.onprogress = (event: ProgressEvent) => {
-          if (isCancelledByUser || isPausedByUser || isWaitingForNetwork) return;
-          const totalForRequest = event.lengthComputable && event.total > 0 ? event.total : payloadToSend.size;
-          const loadedInChunk = Math.min(totalForRequest, Math.max(0, event.loaded));
-          const aggregateLoaded = Math.max(highestLoadedBytes, chunkStart + loadedInChunk);
-
-          if (event.loaded > 0) {
-            highestLoadedBytes = aggregateLoaded;
-            resetStallTimer(60000);
-          }
-
-          if (file.size > 0 && onProgress) {
-            const rawPct = Math.round((aggregateLoaded / file.size) * 100);
-            const displayPct = aggregateLoaded === 0 ? 1 : Math.max(highestPct, Math.min(99, rawPct));
-            highestPct = displayPct;
-            const partSuffix = isChunkedCloudflare ? ` (part ${currentChunkIndex + 1}/${totalChunksCount})` : '';
-            onProgress(
-              displayPct,
-              `Uploading via Cloudflare ${displayPct}%${partSuffix} • ${formatVideoFileSize(aggregateLoaded)} / ${formatVideoFileSize(file.size)}`,
-              aggregateLoaded,
-              file.size
-            );
-          }
-        };
-
-        xhr.onload = async () => {
-          clearStallTimer();
-          if (isCancelledByUser) {
-            cleanupNetworkListeners();
-            reject(new Error('UPLOAD_CANCELLED'));
-            return;
-          }
-          if (isPausedByUser || isWaitingForNetwork) {
-            return;
-          }
-
-          const status = xhr?.status || 0;
-          const rawText = xhr?.responseText || '';
-          let parsed: any = null;
-          try {
-            parsed = rawText ? JSON.parse(rawText) : null;
-          } catch {
-            parsed = null;
-          }
-
-          if (isChunkedCloudflare && status >= 200 && status < 300 && parsed?.success) {
-            chunkRetries = 0;
-            if (currentChunkIndex + 1 < totalChunksCount && parsed?.complete === false) {
-              currentChunkIndex += 1;
-              highestLoadedBytes = Math.max(highestLoadedBytes, currentChunkIndex * CHUNK_SIZE_BYTES);
-              startOrResumeTransfer?.();
-              return;
-            }
-            const rawChunkFinalUrl = parsed?.secure_url || parsed?.url || parsed?.videoUrl || '';
-            if (typeof rawChunkFinalUrl === 'string' && rawChunkFinalUrl.trim()) {
-              cleanupNetworkListeners();
-              await finalizeSuccessfulUploadResponse(parsed);
-              return;
-            }
-          }
-
-          const rawVideoUrl = parsed?.secure_url || parsed?.url || parsed?.videoUrl || '';
-          if (status >= 200 && status < 300 && typeof rawVideoUrl === 'string' && rawVideoUrl.trim()) {
-            cleanupNetworkListeners();
-            await finalizeSuccessfulUploadResponse(parsed);
-            return;
-          }
-
-          // Retry transient chunk failure before switching to fallback
-          if (!useCloudinaryFallback && chunkRetries < 2 && (status === 0 || status >= 500 || status === 429)) {
-            chunkRetries += 1;
-            reconnectTimer = setTimeout(() => {
-              if (!isCancelledByUser && !isPausedByUser) {
-                startOrResumeTransfer?.();
-              }
-            }, 900 * chunkRetries);
-            return;
-          }
-
-          // If primary Cloudflare upload failed, try fallback before rejecting
-          if (!useCloudinaryFallback) {
-            useCloudinaryFallback = true;
-            currentChunkIndex = 0;
-            chunkRetries = 0;
-            highestLoadedBytes = 0;
-            highestPct = 1;
-            startOrResumeTransfer?.();
-            return;
-          }
-
-          cleanupNetworkListeners();
-          const uploadErrMsg =
-            parsed?.error?.message ||
-            (status ? `Cloudflare HTTP ${status} error` : 'Cloudflare video upload failed');
-          const err = Object.assign(new Error(`Cloudflare upload error: ${uploadErrMsg}`), {
-            httpStatus: status,
-            cloudinaryMessage: uploadErrMsg
-          });
-          const formatted = formatVideoUploadError(err, {
-            fileSize: file.size,
-            maxAllowedSeconds,
-            isProUser,
-            httpStatus: status
-          });
-          reject(new Error(formatted));
-        };
-
-        xhr.onerror = () => {
-          clearStallTimer();
+      void (async () => {
+        try {
+          // Always upload directly to Cloudinary using server-signed parameters (never local disk)
+          const signed = await requestCloudinaryUploadSignature('video', 'wavelink/videos');
           if (isCancelledByUser) {
             cleanupNetworkListeners();
             reject(new Error('UPLOAD_CANCELLED'));
@@ -2638,61 +2497,150 @@ export function startDirectVideoUploadToCloudinary(params: {
           }
           if (isPausedByUser) return;
 
-          if (
-            (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-            networkDropRetries < 3
-          ) {
-            networkDropRetries += 1;
-            scheduleAutoReconnect();
-            return;
-          }
+          xhr = new XMLHttpRequest();
+          xhr.open('POST', signed.uploadUrl, true);
+          xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
 
-          if (!useCloudinaryFallback) {
-            useCloudinaryFallback = true;
-            currentChunkIndex = 0;
-            networkDropRetries = 0;
-            startOrResumeTransfer?.();
-            return;
-          }
+          if (onStateChange) onStateChange('running');
+          resetStallTimer(60000);
 
+          xhr.upload.onprogress = (event: ProgressEvent) => {
+            if (isCancelledByUser || isPausedByUser || isWaitingForNetwork) return;
+            const totalForRequest = event.lengthComputable && event.total > 0 ? event.total : file.size;
+            const loaded = Math.min(totalForRequest, Math.max(0, event.loaded));
+
+            if (loaded > 0) {
+              highestLoadedBytes = Math.max(highestLoadedBytes, loaded);
+              resetStallTimer(60000);
+            }
+
+            if (file.size > 0 && onProgress) {
+              const rawPct = Math.round((highestLoadedBytes / file.size) * 100);
+              const displayPct = highestLoadedBytes === 0 ? 1 : Math.max(highestPct, Math.min(99, rawPct));
+              highestPct = displayPct;
+              onProgress(
+                displayPct,
+                `Uploading video ${displayPct}% • ${formatVideoFileSize(highestLoadedBytes)} / ${formatVideoFileSize(file.size)}`,
+                highestLoadedBytes,
+                file.size
+              );
+            }
+          };
+
+          xhr.onload = async () => {
+            clearStallTimer();
+            if (isCancelledByUser) {
+              cleanupNetworkListeners();
+              reject(new Error('UPLOAD_CANCELLED'));
+              return;
+            }
+            if (isPausedByUser || isWaitingForNetwork) {
+              return;
+            }
+
+            const status = xhr?.status || 0;
+            const rawText = xhr?.responseText || '';
+            let parsed: any = null;
+            try {
+              parsed = rawText ? JSON.parse(rawText) : null;
+            } catch {
+              parsed = null;
+            }
+
+            const rawVideoUrl = parsed?.secure_url || '';
+            if (status >= 200 && status < 300 && typeof rawVideoUrl === 'string' && rawVideoUrl.startsWith('https://')) {
+              cleanupNetworkListeners();
+              await finalizeSuccessfulUploadResponse(parsed);
+              return;
+            }
+
+            if (retryCount < 2 && (status === 0 || status >= 500 || status === 429)) {
+              retryCount += 1;
+              reconnectTimer = setTimeout(() => {
+                if (!isCancelledByUser && !isPausedByUser) {
+                  startOrResumeTransfer?.();
+                }
+              }, 900 * retryCount);
+              return;
+            }
+
+            cleanupNetworkListeners();
+            const uploadErrMsg =
+              parsed?.error?.message ||
+              (status ? `Cloudinary HTTP ${status} error` : 'Cloudinary video upload failed');
+            const err = Object.assign(new Error(`Cloudinary upload error: ${uploadErrMsg}`), {
+              httpStatus: status,
+              cloudinaryMessage: uploadErrMsg
+            });
+            const formatted = formatVideoUploadError(err, {
+              fileSize: file.size,
+              maxAllowedSeconds,
+              isProUser,
+              httpStatus: status
+            });
+            reject(new Error(formatted));
+          };
+
+          xhr.onerror = () => {
+            clearStallTimer();
+            if (isCancelledByUser) {
+              cleanupNetworkListeners();
+              reject(new Error('UPLOAD_CANCELLED'));
+              return;
+            }
+            if (isPausedByUser) return;
+
+            if (
+              (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+              networkDropRetries < 3
+            ) {
+              networkDropRetries += 1;
+              scheduleAutoReconnect();
+              return;
+            }
+
+            cleanupNetworkListeners();
+            const netErr = new Error(
+              'NETWORK_ERROR: Could not reach Cloudinary upload server. Check your internet connection.'
+            );
+            const formatted = formatVideoUploadError(netErr, {
+              fileSize: file.size,
+              maxAllowedSeconds,
+              isProUser
+            });
+            reject(new Error(formatted));
+          };
+
+          xhr.onabort = () => {
+            clearStallTimer();
+            if (isCancelledByUser) {
+              cleanupNetworkListeners();
+              reject(new Error('UPLOAD_CANCELLED'));
+            }
+          };
+
+          const formData = new FormData();
+          formData.append('file', file);
+          formData.append('api_key', signed.apiKey);
+          formData.append('timestamp', String(signed.timestamp));
+          formData.append('folder', signed.folder);
+          formData.append('signature', signed.signature);
+          xhr.send(formData);
+        } catch (initErr: any) {
+          clearStallTimer();
           cleanupNetworkListeners();
-          const netErr = new Error(
-            'NETWORK_ERROR: Could not reach Cloudflare upload server. Check your internet connection.'
-          );
-          const formatted = formatVideoUploadError(netErr, {
+          if (initErr?.isConfigError || initErr?.message === UPLOAD_NOT_CONFIGURED_MESSAGE) {
+            reject(new Error(UPLOAD_NOT_CONFIGURED_MESSAGE));
+            return;
+          }
+          const formatted = formatVideoUploadError(initErr, {
             fileSize: file.size,
             maxAllowedSeconds,
             isProUser
           });
           reject(new Error(formatted));
-        };
-
-        xhr.onabort = () => {
-          clearStallTimer();
-          if (isCancelledByUser) {
-            cleanupNetworkListeners();
-            reject(new Error('UPLOAD_CANCELLED'));
-          }
-        };
-
-        if (useCloudinaryFallback) {
-          const formData = new FormData();
-          formData.append('file', file);
-          formData.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
-          xhr.send(formData);
-        } else {
-          xhr.send(payloadToSend);
         }
-      } catch (initErr) {
-        clearStallTimer();
-        cleanupNetworkListeners();
-        const formatted = formatVideoUploadError(initErr, {
-          fileSize: file.size,
-          maxAllowedSeconds,
-          isProUser
-        });
-        reject(new Error(formatted));
-      }
+      })();
     };
 
     startOrResumeTransfer();
@@ -3030,7 +2978,7 @@ export const SAMPLE_VIDEOS: SampleClip[] = [
 
 export const MAX_CHAT_FILE_BYTES = 20 * 1024 * 1024; // 20 MB cap for documents/files
 
-export function uploadChatFileToCloudinary(
+export async function uploadChatFileToCloudinary(
   file: File,
   onProgress?: (percentage: number) => void
 ): Promise<{
@@ -3040,23 +2988,20 @@ export function uploadChatFileToCloudinary(
   publicId: string;
   mediaSafety?: 'safe' | 'borderline';
 }> {
-  return new Promise((resolve, reject) => {
-    if (!file || file.size <= 0) {
-      reject(new Error('Selected file is empty.'));
-      return;
-    }
-    if (file.size > MAX_CHAT_FILE_BYTES) {
-      reject(new Error(`File exceeds the 20 MB limit (${formatVideoFileSize(file.size)}).`));
-      return;
-    }
+  if (!file || file.size <= 0) {
+    throw new Error('Selected file is empty.');
+  }
+  if (file.size > MAX_CHAT_FILE_BYTES) {
+    throw new Error(`File exceeds the 20 MB limit (${formatVideoFileSize(file.size)}).`);
+  }
 
+  const resourceType: 'image' | 'raw' = file.type?.startsWith('image/') ? 'image' : 'raw';
+  const signed = await requestCloudinaryUploadSignature(resourceType, 'wavelink/chat');
+
+  return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', CLOUDFLARE_UPLOAD_URL, true);
+    xhr.open('POST', signed.uploadUrl, true);
     xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.setRequestHeader('X-Mime-Type', file.type || 'application/octet-stream');
-    xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name || 'attachment'));
-    xhr.setRequestHeader('X-Resource-Type', file.type?.startsWith('image/') ? 'image' : 'raw');
 
     xhr.upload.onprogress = (event: ProgressEvent) => {
       if (!onProgress) return;
@@ -3076,15 +3021,15 @@ export function uploadChatFileToCloudinary(
         parsed = null;
       }
 
-      const rawUrl = parsed?.secure_url || parsed?.url || '';
-      if (status >= 200 && status < 300 && typeof rawUrl === 'string' && rawUrl.trim()) {
+      const rawUrl = parsed?.secure_url || '';
+      if (status >= 200 && status < 300 && typeof rawUrl === 'string' && rawUrl.startsWith('https://')) {
         if (onProgress) onProgress(100);
         resolve({
-          secureUrl: normalizeCloudflareHttpsUrl(rawUrl),
+          secureUrl: rawUrl,
           fileName: file.name || 'Attachment',
           fileSize: file.size || Number(parsed.bytes) || 0,
-          publicId: String(parsed.public_id || `cf_file_${Date.now()}`),
-          mediaSafety: parsed?.mediaSafety === 'borderline' ? 'borderline' : 'safe'
+          publicId: String(parsed.public_id || `wavelink_file_${Date.now()}`),
+          mediaSafety: 'safe'
         });
         return;
       }
@@ -3092,19 +3037,25 @@ export function uploadChatFileToCloudinary(
       const errMsg =
         parsed?.error?.message ||
         parsed?.error ||
-        (status ? `Cloudflare file upload HTTP ${status} error` : 'Cloudflare file upload failed');
-      reject(new Error(status === 422 ? String(errMsg) : `File upload failed: ${errMsg}`));
+        (status ? `Cloudinary file upload HTTP ${status} error` : 'Cloudinary file upload failed');
+      reject(new Error(`File upload failed: ${errMsg}`));
     };
 
     xhr.onerror = () => {
-      reject(new Error('Network error while uploading file via Cloudflare.'));
+      reject(new Error('Network error while uploading file to Cloudinary.'));
     };
 
     xhr.onabort = () => {
       reject(new Error('File upload was cancelled.'));
     };
 
-    xhr.send(file);
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('api_key', signed.apiKey);
+    formData.append('timestamp', String(signed.timestamp));
+    formData.append('folder', signed.folder);
+    formData.append('signature', signed.signature);
+    xhr.send(formData);
   });
 }
 

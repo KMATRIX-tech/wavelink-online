@@ -3290,6 +3290,13 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                 fullQualityPoster={true}
                                 fillCard={true}
                                 onOpenAiInfo={() => void handleOpenAiInfo(post)}
+                                canDelete={Boolean(
+                                  currentUser &&
+                                    (isAuthor ||
+                                      (post as Post & { uid?: string }).uid === currentUser.uid ||
+                                      isAdmin)
+                                )}
+                                onDelete={() => setPendingDeletePost(post)}
                               />
                             </SensitiveMediaGate>
                           )}
@@ -4053,6 +4060,13 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   videoHeight={focusedPost.videoHeight}
                   aspectRatio={focusedPost.aspectRatio}
                   videoDisplayMode={focusedPost.videoDisplayMode}
+                  canDelete={Boolean(
+                    currentUser &&
+                      (focusedPost.authorId === currentUser.uid ||
+                        (focusedPost as Post & { uid?: string }).uid === currentUser.uid ||
+                        isAdmin)
+                  )}
+                  onDelete={() => setPendingDeletePost(focusedPost)}
                 />
               )}
 
