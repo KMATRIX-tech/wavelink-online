@@ -1,11 +1,16 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
   db,
   fetchUserProfileCached,
   resolveUserAvatarUrl
 } from '../firebase';
-import { fetchAllUsersUnfiltered, getSafeUserDisplayName } from '../utils/userSearch';
+import {
+  subscribeToUsers,
+  getLiveUsersSnapshot,
+  fetchAllUsersUnfiltered,
+  searchUsersWithFirestoreFallback
+} from '../utils/userSearch';
 import {
   collection,
   query,
@@ -32,8 +37,16 @@ import {
   Clock,
   AlertTriangle
 } from 'lucide-react';
-import { computeDmConversationId, getOtherDmParticipantId } from '../utils/chatIds';
-import { sendMessage, listenMessages, listenUserChats } from '../services/chatService';
+import { computeDmConversationId } from '../utils/chatIds';
+import {
+  sendMessage,
+  listenMessages,
+  listenUserChats,
+  resolveOtherParticipantId,
+  markChatRead,
+  repairChatLastMessage,
+  getMessagePreviewText
+} from '../services/chatService';
 import { formatPresenceSubtitle } from '../utils/presenceFormat';
 import { useLanguage } from '../context/LanguageContext';
 
@@ -43,6 +56,51 @@ interface ChatChannelsViewProps {
   onSelectConversation: (conversationId: string) => void;
   focusInputNonce?: number;
 }
+
+type LocalChatMessage = ChannelMessage & {
+  hasFailed?: boolean;
+  errorText?: string;
+  isSending?: boolean;
+  _hasPendingWrites?: boolean;
+};
+
+const getReadableError = (err: unknown): string => {
+  if (!err) return 'Failed to send message';
+  if (typeof err === 'string') return err;
+  const e = err as { code?: string; message?: string };
+  if (e.code && e.message) return `${e.code}: ${e.message}`;
+  if (e.message) return e.message;
+  if (e.code) return e.code;
+  return String(err);
+};
+
+const getInboxPersonName = (user?: Partial<UserProfile> | null): string => {
+  const dn = typeof user?.displayName === 'string' ? user.displayName.trim() : '';
+  if (dn && dn.toLowerCase() !== 'chat') return dn;
+  const rawUname = typeof user?.username === 'string' ? user.username.trim().replace(/^@+/, '') : '';
+  if (rawUname) return `@${rawUname}`;
+  return 'User';
+};
+
+const getInboxPreview = (convo: any): string => {
+  const raw =
+    typeof convo?.lastMessage === 'string' && convo.lastMessage.trim()
+      ? convo.lastMessage.trim()
+      : typeof convo?.lastMessageText === 'string' && convo.lastMessageText.trim()
+      ? convo.lastMessageText.trim()
+      : '';
+  if (raw) {
+    if (raw === '🎵 Voice note') return 'Voice note';
+    if (raw === '📷 Photo') return 'Photo';
+    if (raw === '🎬 Video') return 'Video';
+    return raw;
+  }
+  const mediaType = String(convo?.lastMessageType || convo?.mediaType || '').toLowerCase();
+  if (mediaType === 'audio') return 'Voice note';
+  if (mediaType === 'video') return 'Video';
+  if (mediaType === 'image') return 'Photo';
+  return '';
+};
 
 const formatConvoTime = (iso?: string): string => {
   if (!iso) return '';
@@ -93,11 +151,15 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
   // State
   const [conversations, setConversations] = useState<any[]>([]);
-  const [messages, setMessages] = useState<(ChannelMessage & { hasFailed?: boolean })[]>([]);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [inboxError, setInboxError] = useState<string | null>(null);
+  const [serverMessages, setServerMessages] = useState<LocalChatMessage[]>([]);
+  const [pendingMessages, setPendingMessages] = useState<LocalChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [isNewChatOpen, setIsNewChatOpen] = useState(false);
   const [newChatSearch, setNewChatSearch] = useState('');
-  const [allPlatformUsers, setAllPlatformUsers] = useState<UserProfile[]>([]);
+  const [allPlatformUsers, setAllPlatformUsers] = useState<UserProfile[]>(() => getLiveUsersSnapshot());
+  const [resolvedPeerProfiles, setResolvedPeerProfiles] = useState<Record<string, UserProfile>>({});
   const [isSearchingUsers, setIsSearchingUsers] = useState(false);
   const [activeRecipient, setActiveRecipient] = useState<UserProfile | null>(null);
   const [activeGroup, setActiveGroup] = useState<ChatGroup | null>(null);
@@ -111,22 +173,60 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const voiceMediaRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceChunksRef = useRef<Blob[]>([]);
   const voiceTimerRef = useRef<number | null>(null);
+  const repairedChatIdsRef = useRef<Set<string>>(new Set());
+  const requestedPeerIdsRef = useRef<Set<string>>(new Set());
 
   const activeChannel = activeConversationId;
-  const isDirectChat = activeChannel && activeChannel.startsWith('dm_');
-  const isGroupChat = activeChannel && activeChannel.startsWith('group_');
+  const isGroupChat = Boolean(activeChannel && activeChannel.startsWith('group_'));
+
+  // Build quick lookup map from shared live users list + cached peer lookups
+  const usersById = useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    Object.values(resolvedPeerProfiles).forEach((p) => {
+      if (p?.id) map.set(p.id, p);
+    });
+    allPlatformUsers.forEach((p) => {
+      if (p?.id) map.set(p.id, p);
+    });
+    return map;
+  }, [allPlatformUsers, resolvedPeerProfiles]);
+
+  // Subscribe to the single shared live users list
+  useEffect(() => {
+    const unsub = subscribeToUsers((liveUsers) => {
+      setAllPlatformUsers(liveUsers);
+    });
+    if (getLiveUsersSnapshot().length === 0) {
+      fetchAllUsersUnfiltered(false)
+        .then((users) => {
+          if (users?.length) setAllPlatformUsers(users);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      unsub();
+    };
+  }, []);
 
   // Load user chats for inbox
   useEffect(() => {
     if (!currentUser?.uid) return;
-    const unsub = listenUserChats(currentUser.uid, (rawList: any) => {
-      const sorted = (rawList || []).sort((a: any, b: any) => {
-        const ta = new Date(a.lastMessageAt || a.updatedAt || 0).getTime();
-        const tb = new Date(b.lastMessageAt || b.updatedAt || 0).getTime();
-        return tb - ta;
-      });
-      setConversations(sorted);
-    });
+    setInboxError(null);
+    const unsub = listenUserChats(
+      currentUser.uid,
+      (rawList: any) => {
+        const sorted = [...(rawList || [])].sort((a: any, b: any) => {
+          const ta = new Date(a.lastMessageAt || a.updatedAt || 0).getTime() || 0;
+          const tb = new Date(b.lastMessageAt || b.updatedAt || 0).getTime() || 0;
+          return tb - ta;
+        });
+        setConversations(sorted);
+        setInboxError(null);
+      },
+      (err: any) => {
+        setInboxError(getReadableError(err));
+      }
+    );
     return () => {
       try {
         unsub?.();
@@ -134,26 +234,84 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     };
   }, [currentUser?.uid]);
 
-  // Load messages when an active chat is selected
+  // Resolve missing peer profiles for inbox rows & quietly repair conversations missing lastMessage
   useEffect(() => {
-    if (!activeChannel || !currentUser?.uid) {
-      setMessages([]);
-      setActiveRecipient(null);
-      setActiveGroup(null);
-      return;
-    }
+    if (!currentUser?.uid || conversations.length === 0) return;
 
-    let otherId = '';
-    if (isDirectChat) {
-      otherId = getOtherDmParticipantId(activeChannel, currentUser.uid);
-      if (otherId) {
-        fetchUserProfileCached(otherId)
+    conversations.forEach((convo) => {
+      const otherUid = resolveOtherParticipantId(convo, currentUser.uid);
+      if (otherUid && !usersById.has(otherUid) && !requestedPeerIdsRef.current.has(otherUid)) {
+        requestedPeerIdsRef.current.add(otherUid);
+        fetchUserProfileCached(otherUid)
           .then((prof) => {
-            if (prof) setActiveRecipient(prof);
+            if (prof) {
+              setResolvedPeerProfiles((prev) => ({ ...prev, [prof.id]: prof }));
+            }
           })
           .catch(() => {});
       }
-    } else if (isGroupChat) {
+
+      const preview = getInboxPreview(convo);
+      if (!preview && convo.id && !repairedChatIdsRef.current.has(convo.id)) {
+        repairedChatIdsRef.current.add(convo.id);
+        repairChatLastMessage(convo.id)
+          .then((repaired) => {
+            if (!repaired) return;
+            setConversations((prev) =>
+              prev.map((c) => (c.id === convo.id ? { ...c, ...repaired } : c))
+            );
+          })
+          .catch(() => {});
+      }
+    });
+  }, [conversations, currentUser?.uid, usersById]);
+
+  // Determine the active conversation object & other participant ID
+  const activeConvoObj = useMemo(
+    () => conversations.find((c) => c.id === activeChannel) || null,
+    [conversations, activeChannel]
+  );
+
+  const activeOtherUid = useMemo(() => {
+    if (!activeChannel || isGroupChat || !currentUser?.uid) return '';
+    return resolveOtherParticipantId(activeConvoObj || activeChannel, currentUser.uid);
+  }, [activeChannel, activeConvoObj, isGroupChat, currentUser?.uid]);
+
+  // Keep activeRecipient synced from live users map
+  useEffect(() => {
+    if (!activeOtherUid) {
+      setActiveRecipient(null);
+      return;
+    }
+    const fromMap = usersById.get(activeOtherUid);
+    if (fromMap) {
+      setActiveRecipient(fromMap);
+    } else {
+      fetchUserProfileCached(activeOtherUid)
+        .then((prof) => {
+          if (prof) {
+            setActiveRecipient(prof);
+            setResolvedPeerProfiles((prev) => ({ ...prev, [prof.id]: prof }));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [activeOtherUid, usersById]);
+
+  // Load messages when an active chat is selected (and mark unread as 0)
+  useEffect(() => {
+    if (!activeChannel || !currentUser?.uid) {
+      setServerMessages([]);
+      setPendingMessages([]);
+      setActiveGroup(null);
+      setChatError(null);
+      return;
+    }
+
+    setPendingMessages([]);
+    setChatError(null);
+
+    if (isGroupChat) {
       getDocs(query(collection(db, 'chatGroups'), where('id', '==', activeChannel), limit(1)))
         .then((snap) => {
           if (!snap.empty) {
@@ -161,38 +319,50 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           }
         })
         .catch(() => {});
+    } else if (activeOtherUid) {
+      void markChatRead(currentUser.uid, activeOtherUid);
     }
 
-    const unsubMsgs = listenMessages(currentUser.uid, otherId || activeChannel, (rawMsgs: any) => {
-      const cleaned = (rawMsgs || []).map((m: any) => ({
-        ...m,
-        timestamp: m.timestamp || m.createdAt || new Date().toISOString()
-      }));
-      setMessages(cleaned);
-      setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }, 50);
-    });
+    const peerOrGroupId = isGroupChat ? activeChannel : activeOtherUid || activeChannel;
+    const unsubMsgs = listenMessages(
+      currentUser.uid,
+      peerOrGroupId,
+      (rawMsgs: any) => {
+        const cleaned: LocalChatMessage[] = (rawMsgs || []).map((m: any) => ({
+          ...m,
+          timestamp: m.timestamp || m.createdAt || new Date().toISOString(),
+          isSending: false
+        }));
+        setServerMessages(cleaned);
+        setChatError(null);
+        // Remove any local pending/sending messages that now exist on the server
+        const serverIds = new Set(cleaned.map((m) => m.id));
+        setPendingMessages((prev) => prev.filter((pm) => !serverIds.has(pm.id)));
+        if (!isGroupChat && activeOtherUid) {
+          void markChatRead(currentUser.uid, activeOtherUid);
+        }
+        setTimeout(() => {
+          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        }, 50);
+      },
+      (err: any) => {
+        setChatError(getReadableError(err));
+      }
+    );
 
     return () => {
       try {
         unsubMsgs?.();
       } catch {}
     };
-  }, [activeChannel, currentUser?.uid, isDirectChat, isGroupChat]);
+  }, [activeChannel, activeOtherUid, currentUser?.uid, isGroupChat]);
 
-  // Fetch all users for New Chat sheet
-  useEffect(() => {
-    if (!isNewChatOpen) return;
-    setIsSearchingUsers(true);
-    fetchAllUsersUnfiltered()
-      .then((users) => {
-        const filtered = (users || []).filter((u) => u.id !== currentUser?.uid);
-        setAllPlatformUsers(filtered);
-      })
-      .catch(() => {})
-      .finally(() => setIsSearchingUsers(false));
-  }, [isNewChatOpen, currentUser?.uid]);
+  // Merge server messages + unsaved/failed local messages (deduplicated by id)
+  const messages = useMemo(() => {
+    const serverIds = new Set(serverMessages.map((m) => m.id));
+    const stillPending = pendingMessages.filter((pm) => !serverIds.has(pm.id));
+    return [...serverMessages, ...stillPending];
+  }, [serverMessages, pendingMessages]);
 
   // Auto focus input on select or focus nonce
   useEffect(() => {
@@ -201,6 +371,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     }
   }, [activeChannel, focusInputNonce]);
 
+  // Auto-grow textarea up to 4 lines
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+  }, [inputText]);
+
   // Scroll to bottom when messages change
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
@@ -208,57 +386,110 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
   const handleSelectUser = (user: UserProfile) => {
     if (!currentUser?.uid) return;
+    setResolvedPeerProfiles((prev) => ({ ...prev, [user.id]: user }));
     const dmId = computeDmConversationId(currentUser.uid, user.id);
     onSelectConversation(dmId);
     setIsNewChatOpen(false);
     setNewChatSearch('');
   };
 
-  const handleSendMessage = async (textOverride?: string, mediaPayload?: { type: 'image' | 'video' | 'audio'; url: string }) => {
+  const handleSendMessage = async (
+    textOverride?: string,
+    mediaPayload?: { type: 'image' | 'video' | 'audio'; url: string },
+    retryMessageId?: string
+  ) => {
     const text = (textOverride !== undefined ? textOverride : inputText).trim();
     if (!activeChannel || (!text && !mediaPayload)) return;
-
     if (!currentUser?.uid) return;
 
-    const tempId = `temp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const nowIso = new Date().toISOString();
+    const targetUid = isGroupChat
+      ? activeChannel
+      : activeOtherUid || resolveOtherParticipantId(activeChannel, currentUser.uid);
 
-    const newMsg: ChannelMessage & { hasFailed?: boolean } = {
+    if (!targetUid) {
+      setChatError('Could not determine recipient for this conversation.');
+      return;
+    }
+
+    const msgId =
+      retryMessageId || `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+    const nowIso = new Date().toISOString();
+    const displayText =
+      text ||
+      (mediaPayload?.type === 'audio'
+        ? 'Voice note'
+        : mediaPayload?.type === 'video'
+        ? 'Video'
+        : mediaPayload?.type === 'image'
+        ? 'Photo'
+        : '');
+
+    const localMsg: LocalChatMessage = {
       channelId: activeChannel,
-      id: tempId,
+      id: msgId,
       senderId: currentUser.uid,
       senderEmail: currentUser.email || '',
-      senderName: userProfile?.displayName || currentUser.displayName || 'You',
-      text: text || (mediaPayload?.type === 'audio' ? 'Voice note' : mediaPayload?.type === 'video' ? 'Video' : 'Photo'),
+      senderName: userProfile?.displayName || currentUser.displayName || 'User',
+      text: displayText,
       timestamp: nowIso,
       createdAt: nowIso,
       mediaUrl: mediaPayload?.url,
-      mediaType: mediaPayload?.type
+      mediaType: mediaPayload?.type,
+      isSending: true,
+      hasFailed: false,
+      errorText: undefined
     };
 
-    // Optimistic append
-    setMessages((prev) => [...prev, newMsg]);
-    if (textOverride === undefined) setInputText('');
+    // Show immediately with clock icon until Firestore write succeeds
+    setPendingMessages((prev) => {
+      const exists = prev.some((m) => m.id === msgId);
+      if (exists) {
+        return prev.map((m) => (m.id === msgId ? localMsg : m));
+      }
+      return [...prev, localMsg];
+    });
+    if (textOverride === undefined && !retryMessageId) setInputText('');
+    setChatError(null);
 
     try {
-      let recipientId = '';
-      if (isDirectChat) {
-        recipientId = getOtherDmParticipantId(activeChannel, currentUser.uid);
-      }
-
-      await sendMessage(currentUser.uid, recipientId || activeChannel, newMsg.text, {
-        mediaUrl: newMsg.mediaUrl,
-        mediaType: newMsg.mediaType,
-        senderName: newMsg.senderName
+      await sendMessage(currentUser.uid, targetUid, text, {
+        id: msgId,
+        ...(mediaPayload?.url ? { mediaUrl: mediaPayload.url } : {}),
+        ...(mediaPayload?.type ? { mediaType: mediaPayload.type } : {}),
+        senderName: localMsg.senderName,
+        senderEmail: localMsg.senderEmail,
+        lastMessagePreview: getMessagePreviewText(text, {
+          mediaType: mediaPayload?.type
+        })
       });
+      // Mark as no longer sending (Firestore snapshot will also replace it cleanly)
+      setPendingMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId ? { ...m, isSending: false, hasFailed: false, errorText: undefined } : m
+        )
+      );
     } catch (err) {
+      const errText = getReadableError(err);
       console.error('[WaveLink Chat Send Error]:', err);
-      setMessages((prev) => prev.map((m) => (m.id === tempId ? { ...m, hasFailed: true } : m)));
+      setChatError(errText);
+      setPendingMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? { ...m, isSending: false, hasFailed: true, errorText: errText }
+            : m
+        )
+      );
     }
   };
 
-  const handleRetryFailed = async (failed: ChannelMessage & { hasFailed?: boolean }) => {
-    await handleSendMessage(failed.text, failed.mediaUrl ? { type: (failed.mediaType as any) || 'image', url: failed.mediaUrl } : undefined);
+  const handleRetryFailed = async (failed: LocalChatMessage) => {
+    const media = failed.mediaUrl
+      ? { type: ((failed.mediaType as any) || 'image') as 'image' | 'video' | 'audio', url: failed.mediaUrl }
+      : undefined;
+    const rawText = media && (failed.text === 'Photo' || failed.text === 'Video' || failed.text === 'Voice note')
+      ? ''
+      : failed.text;
+    await handleSendMessage(rawText, media, failed.id);
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -277,7 +508,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         await handleSendMessage('', { type: isVid ? 'video' : 'image', url: uploadedUrl });
       }
     } catch (err: any) {
-      alert(err?.message || 'Failed to upload media');
+      setChatError(getReadableError(err));
     } finally {
       if (e.target) e.target.value = '';
     }
@@ -307,8 +538,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             if (res.secureUrl) {
               await handleSendMessage('', { type: 'audio', url: res.secureUrl });
             }
-          } catch {
-            alert('Failed to send voice note');
+          } catch (err) {
+            setChatError(getReadableError(err));
           }
         }
         setIsRecordingVoice(false);
@@ -323,7 +554,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         setVoiceRecordSeconds((s) => s + 1);
       }, 1000);
     } catch {
-      alert('Microphone access denied or unavailable.');
+      setChatError('Microphone access denied or unavailable.');
     }
   };
 
@@ -333,40 +564,84 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     }
   };
 
-  // Filter users for new chat search (250ms debounce)
+  // Debounced search for New Chat sheet (250ms)
   const [debouncedSearch, setDebouncedSearch] = useState('');
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(newChatSearch), 250);
     return () => clearTimeout(t);
   }, [newChatSearch]);
 
-  const searchedUsers = allPlatformUsers.filter((u) => {
-    const queryStr = debouncedSearch.trim().toLowerCase().replace(/^@/, '');
-    if (!queryStr) return true;
-    const name = getSafeUserDisplayName(u).toLowerCase();
-    const uname = (u.username || '').toLowerCase().replace(/^@/, '');
-    const email = (u.email || '').toLowerCase();
-    return name.includes(queryStr) || uname.includes(queryStr) || email.includes(queryStr);
-  });
+  const searchedUsers = useMemo(() => {
+    const queryStr = debouncedSearch.trim().toLowerCase().replace(/^@+/, '').replace(/\s+/g, '');
+    return allPlatformUsers.filter((u) => {
+      if (!u || !u.id || u.id === currentUser?.uid) return false;
+      if (!u.email || !String(u.email).trim()) return false;
+      if (!queryStr) return true;
+      const name = String(u.displayName || '').toLowerCase().replace(/\s+/g, '');
+      const uname = String(u.username || '').toLowerCase().replace(/^@+/, '').replace(/\s+/g, '');
+      const email = String(u.email || '').toLowerCase().replace(/\s+/g, '');
+      return name.includes(queryStr) || uname.includes(queryStr) || email.includes(queryStr);
+    });
+  }, [allPlatformUsers, debouncedSearch, currentUser?.uid]);
+
+  // Direct Firestore fallback if a person is not yet in the loaded in-memory list
+  useEffect(() => {
+    if (!isNewChatOpen) return;
+    const q = debouncedSearch.trim();
+    if (q.length < 2 || searchedUsers.length > 0) return;
+    let cancelled = false;
+    setIsSearchingUsers(true);
+    searchUsersWithFirestoreFallback(q)
+      .then((found) => {
+        if (!cancelled && found.length > 0) {
+          setAllPlatformUsers((prev) => {
+            const map = new Map(prev.map((u) => [u.id, u]));
+            found.forEach((u) => map.set(u.id, u));
+            return Array.from(map.values());
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsSearchingUsers(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isNewChatOpen, debouncedSearch, searchedUsers.length]);
 
   const getRecipientName = () => {
     if (activeGroup) return activeGroup.name;
-    if (activeRecipient) return getSafeUserDisplayName(activeRecipient);
-    if (isDirectChat && currentUser?.uid) {
-      const otherId = getOtherDmParticipantId(activeChannel, currentUser.uid);
-      return otherId ? 'Waver' : 'Chat';
+    if (activeRecipient) return getInboxPersonName(activeRecipient);
+    if (activeOtherUid) {
+      const fromMap = usersById.get(activeOtherUid);
+      if (fromMap) return getInboxPersonName(fromMap);
     }
-    return 'Chat';
+    return 'User';
   };
 
   const getRecipientPhoto = () => {
     if (activeGroup) return activeGroup.logoUrl;
-    if (activeRecipient) return resolveUserAvatarUrl(activeRecipient.id, activeRecipient.photoURL);
+    if (activeRecipient) return resolveUserAvatarUrl(activeRecipient.id, activeRecipient.photoURL, activeRecipient);
+    if (activeOtherUid) {
+      const fromMap = usersById.get(activeOtherUid);
+      if (fromMap) return resolveUserAvatarUrl(fromMap.id, fromMap.photoURL, fromMap);
+    }
     return undefined;
   };
 
+  // Show only conversations that have at least one message (or preview)
+  const visibleConversations = useMemo(
+    () =>
+      conversations.filter((convo) => {
+        const preview = getInboxPreview(convo);
+        return Boolean(preview || convo.lastMessageAt || convo.lastSenderId);
+      }),
+    [conversations]
+  );
+
   // Group messages by date
-  const groupedMessages: { dateLabel: string; messages: (ChannelMessage & { hasFailed?: boolean })[] }[] = [];
+  const groupedMessages: { dateLabel: string; messages: LocalChatMessage[] }[] = [];
   messages.forEach((m) => {
     const label = getDateDividerLabel(m.timestamp);
     let group = groupedMessages.find((g) => g.dateLabel === label);
@@ -398,9 +673,16 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           </button>
         </div>
 
+        {inboxError && (
+          <div className="px-4 py-2 bg-rose-500/10 border-b border-rose-500/20 text-xs font-semibold text-rose-500 flex items-center gap-2">
+            <AlertTriangle size={14} className="shrink-0" />
+            <span className="truncate">{inboxError}</span>
+          </div>
+        )}
+
         {/* Conversations List */}
         <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
-          {conversations.length === 0 ? (
+          {visibleConversations.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center p-6 text-center space-y-4">
               <p className="text-sm font-bold text-[var(--text-secondary)]">You have no conversation yet</p>
               <button
@@ -412,13 +694,18 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               </button>
             </div>
           ) : (
-            conversations.map((convo) => {
+            visibleConversations.map((convo) => {
               const isSelected = convo.id === activeChannel;
-              const title = convo.name || 'Chat';
-              const photo = convo.photoURL;
-              const lastMsg = convo.lastMessageText || 'Started conversation';
+              const otherUid = currentUser?.uid ? resolveOtherParticipantId(convo, currentUser.uid) : '';
+              const peerProfile = otherUid ? usersById.get(otherUid) : undefined;
+              const title = peerProfile ? getInboxPersonName(peerProfile) : 'User';
+              const photo = peerProfile
+                ? resolveUserAvatarUrl(peerProfile.id, peerProfile.photoURL, peerProfile)
+                : undefined;
+              const lastMsg = getInboxPreview(convo) || 'Message';
               const timeStr = formatConvoTime(convo.lastMessageAt || convo.updatedAt);
-              const unread = convo.unreadCount || 0;
+              const myUnreadMap = convo.unreadCounts || convo.unread || {};
+              const unread = currentUser?.uid ? Number(myUnreadMap[currentUser.uid] || 0) : 0;
 
               return (
                 <div
@@ -429,10 +716,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   }`}
                 >
                   <Avatar
-                    uid={convo.id}
+                    uid={otherUid || convo.id}
                     src={photo}
                     alt={title}
                     fallbackName={title}
+                    targetProfile={peerProfile}
                     size={48}
                     className="shrink-0 rounded-full"
                   />
@@ -483,17 +771,24 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   <ArrowLeft size={20} />
                 </button>
                 <Avatar
-                  uid={activeChannel}
+                  uid={activeOtherUid || activeChannel}
                   src={getRecipientPhoto()}
                   alt={getRecipientName()}
                   fallbackName={getRecipientName()}
+                  targetProfile={activeRecipient || undefined}
                   size={38}
                   className="shrink-0 rounded-full"
                 />
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-[var(--text-primary)] truncate">{getRecipientName()}</h3>
                   <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                    {activeRecipient ? formatPresenceSubtitle({ isOnline: Boolean(activeRecipient.isOnline), lastSeenIso: activeRecipient.lastSeen, language }) : 'Online'}
+                    {activeRecipient
+                      ? formatPresenceSubtitle({
+                          isOnline: Boolean(activeRecipient.isOnline),
+                          lastSeenIso: activeRecipient.lastSeen || activeRecipient.lastSeenAt,
+                          language
+                        })
+                      : ''}
                   </p>
                 </div>
               </div>
@@ -501,7 +796,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => onOpenCall('voice', activeRecipient ? { id: activeRecipient.id, name: getRecipientName(), photoURL: getRecipientPhoto() } : undefined)}
+                  onClick={() =>
+                    onOpenCall(
+                      'voice',
+                      activeRecipient
+                        ? { id: activeRecipient.id, name: getRecipientName(), photoURL: getRecipientPhoto() }
+                        : undefined
+                    )
+                  }
                   aria-label="Voice call"
                   className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
                 >
@@ -509,7 +811,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onOpenCall('video', activeRecipient ? { id: activeRecipient.id, name: getRecipientName(), photoURL: getRecipientPhoto() } : undefined)}
+                  onClick={() =>
+                    onOpenCall(
+                      'video',
+                      activeRecipient
+                        ? { id: activeRecipient.id, name: getRecipientName(), photoURL: getRecipientPhoto() }
+                        : undefined
+                    )
+                  }
                   aria-label="Video call"
                   className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
                 >
@@ -518,8 +827,26 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               </div>
             </div>
 
+            {chatError && (
+              <div className="px-4 py-2 bg-rose-500/10 border-b border-rose-500/20 text-xs font-semibold text-rose-500 flex items-center justify-between gap-2 shrink-0">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <AlertTriangle size={14} className="shrink-0" />
+                  <span className="truncate">{chatError}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setChatError(null)}
+                  className="text-rose-500/80 hover:text-rose-500 shrink-0 cursor-pointer"
+                  aria-label="Dismiss error"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+
             {/* (b) MESSAGES AREA: flex 1, scrolls, newest message at the bottom */}
-            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+            <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col">
+              <div className="mt-auto space-y-4">
               {groupedMessages.map((group) => (
                 <div key={group.dateLabel} className="space-y-3">
                   <div className="flex justify-center my-2">
@@ -531,6 +858,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   {group.messages.map((msg) => {
                     const isOwn = msg.senderId === currentUser?.uid;
                     const timeStr = formatMessageTime(msg.timestamp);
+                    const isPending = Boolean(msg.isSending || msg._hasPendingWrites);
 
                     return (
                       <div key={msg.id} className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
@@ -554,7 +882,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                               </div>
                             ) : msg.mediaType === 'audio' ? (
                               <div className="py-1">
-                                <span className="text-xs font-bold block mb-1">🎤 Voice note</span>
+                                <span className="text-xs font-bold block mb-1">Voice note</span>
                                 <audio src={msg.mediaUrl} controls className="w-full max-w-[220px]" />
                               </div>
                             ) : (
@@ -570,20 +898,22 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           )}
                         </div>
 
-                        {/* Time & ticks */}
-                        <div className="flex items-center gap-1.5 mt-1 px-1">
+                        {/* Time & status ticks */}
+                        <div className="flex items-center gap-1.5 mt-1 px-1 flex-wrap justify-end">
                           <span className="text-[10px] font-mono text-[var(--text-secondary)]">{timeStr}</span>
                           {isOwn && (
-                            <span className="text-[var(--accent-primary)]">
+                            <span className="text-[var(--accent-primary)] flex items-center gap-1">
                               {msg.hasFailed ? (
                                 <button
                                   type="button"
                                   onClick={() => handleRetryFailed(msg)}
-                                  className="text-[10px] font-bold text-rose-600 flex items-center gap-1 hover:underline cursor-pointer"
+                                  className="text-[10px] font-bold text-rose-500 flex items-center gap-1 hover:underline cursor-pointer"
                                 >
                                   <AlertTriangle size={12} />
-                                  <span>Not sent, tap to retry</span>
+                                  <span>{msg.errorText ? `Not sent (${msg.errorText}) — Retry` : 'Not sent, tap to retry'}</span>
                                 </button>
+                              ) : isPending ? (
+                                <Clock size={12} className="text-[var(--text-secondary)]" />
                               ) : (
                                 <CheckCheck size={13} />
                               )}
@@ -596,6 +926,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 </div>
               ))}
               <div ref={messagesEndRef} />
+              </div>
             </div>
 
             {/* (c) INPUT BAR: Fixed at the bottom above the keyboard */}
@@ -620,14 +951,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 ref={inputRef}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    // Enter on phone keyboard makes new line
-                  }
-                }}
                 placeholder="Type a message..."
                 rows={1}
-                className="flex-1 py-2.5 px-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] resize-none max-h-32 focus:outline-hidden"
+                className="flex-1 py-2.5 px-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] resize-none max-h-28 overflow-y-auto focus:outline-hidden"
               />
 
               {inputText.trim() ? (
@@ -691,7 +1017,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                   type="text"
                   value={newChatSearch}
                   onChange={(e) => setNewChatSearch(e.target.value)}
-                  placeholder="Search by name or @username..."
+                  placeholder="Search by name, @username, or email..."
                   className="w-full py-2.5 pl-10 pr-4 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-sm text-[var(--text-primary)] placeholder-[var(--text-secondary)] focus:outline-hidden"
                   autoFocus
                 />
@@ -700,14 +1026,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
             {/* Users List */}
             <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)] p-2">
-              {isSearchingUsers ? (
-                <div className="py-12 text-center text-xs text-[var(--text-secondary)]">Loading users...</div>
+              {isSearchingUsers && searchedUsers.length === 0 ? (
+                <div className="py-12 text-center text-xs text-[var(--text-secondary)]">Searching users...</div>
               ) : searchedUsers.length === 0 ? (
                 <div className="py-12 text-center text-xs text-[var(--text-secondary)]">No users found</div>
               ) : (
                 searchedUsers.map((user) => {
-                  const displayName = getSafeUserDisplayName(user);
-                  const handle = user.username ? `@${user.username.replace(/^@/, '')}` : '';
+                  const displayName = getInboxPersonName(user);
+                  const handle = user.username ? `@${user.username.replace(/^@+/, '')}` : '';
 
                   return (
                     <div
@@ -717,9 +1043,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     >
                       <Avatar
                         uid={user.id}
-                        src={user.photoURL}
+                        src={resolveUserAvatarUrl(user.id, user.photoURL, user)}
                         alt={displayName}
                         fallbackName={displayName}
+                        targetProfile={user}
                         size={42}
                         className="rounded-full shrink-0"
                       />

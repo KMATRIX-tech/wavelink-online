@@ -25,8 +25,10 @@ import {
   fetchRecentChatPartnerIds,
   getSafeUserDisplayName,
   getSafeUsernameHandle,
+  searchUsersWithFirestoreFallback,
   splitAndRankUsersForSearch,
-  splitRecentAndSuggestedUsers
+  splitRecentAndSuggestedUsers,
+  subscribeToUsers
 } from '../utils/userSearch';
 
 const DirectoryPresenceBadge: React.FC<{ user: UserProfile }> = ({ user }) => {
@@ -181,13 +183,41 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
   };
 
   useEffect(() => {
+    const unsubUsers = subscribeToUsers((liveUsers) => {
+      setUsers(liveUsers);
+      setIsLoading(false);
+    });
     loadDirectoryUsers();
+    return () => {
+      unsubUsers();
+    };
   }, [currentUser?.uid]);
 
   const rankedSearch = useMemo(
     () => splitAndRankUsersForSearch(users, debouncedSearchTerm, currentUser?.uid),
     [users, debouncedSearchTerm, currentUser?.uid]
   );
+
+  // If a search query returns 0 matches from the live in-memory list, query Firestore directly
+  useEffect(() => {
+    const q = debouncedSearchTerm.trim();
+    if (q.length < 2 || rankedSearch.matches.length > 0) return;
+    let cancelled = false;
+    searchUsersWithFirestoreFallback(q)
+      .then((found) => {
+        if (!cancelled && found.length > 0) {
+          setUsers((prev) => {
+            const map = new Map(prev.map((u) => [u.id, u]));
+            found.forEach((u) => map.set(u.id, u));
+            return Array.from(map.values());
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedSearchTerm, rankedSearch.matches.length]);
 
   const emptySections = useMemo(
     () =>

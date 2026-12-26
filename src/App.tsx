@@ -923,9 +923,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       return;
     }
     const q = query(
-      collection(db, 'channels'),
-      where('participants', 'array-contains', currentUser.uid),
-      limit(25)
+      collection(db, 'chats'),
+      where('members', 'array-contains', currentUser.uid),
+      limit(50)
     );
     const unsub = onSnapshot(
       q,

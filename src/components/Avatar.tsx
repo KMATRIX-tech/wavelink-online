@@ -130,9 +130,10 @@ export const Avatar: React.FC<AvatarProps> = ({
     resolvedLiveUrl ||
     resolveUserAvatarUrl(effectiveUid, src, targetProfile as Record<string, any> | null);
 
-  // Reset imageError if src updates and record any real avatar URL for this UID
+  // Reset imageError and stale live-override URL if src or uid updates
   useEffect(() => {
     setImageError(false);
+    setResolvedLiveUrl(null);
     if (effectiveUid && isRealUserPhotoUrl(src)) {
       recordDiscoveredUserAvatar(effectiveUid, src, false);
     }

@@ -2,7 +2,7 @@ import {
   collection,
   doc,
   setDoc,
-  addDoc,
+  getDocs,
   writeBatch,
   query,
   orderBy,
@@ -10,38 +10,103 @@ import {
   limitToLast,
   where,
   onSnapshot,
-  serverTimestamp
+  serverTimestamp,
+  increment
 } from 'firebase/firestore';
-import { db, cleanFirestoreData } from '../firebase';
+import { db, cleanFirestoreData, normalizeFirestoreTimestamp } from '../firebase';
+
+/**
+ * Extracts the canonical sorted pair of UIDs from either two UIDs or an existing
+ * conversation ID (`<uidA>_<uidB>` or `dm_<uidA>_<uidB>`).
+ */
+export function resolveOtherParticipantId(chatOrId, myUid) {
+  const cleanMyUid = String(myUid || '').trim();
+  if (!cleanMyUid) return '';
+
+  if (chatOrId && typeof chatOrId === 'object') {
+    const list = Array.isArray(chatOrId.members)
+      ? chatOrId.members
+      : Array.isArray(chatOrId.participants)
+        ? chatOrId.participants
+        : [];
+    const found = list.find(
+      (id) => typeof id === 'string' && id.trim() && id.trim() !== cleanMyUid
+    );
+    if (found) return found.trim();
+    if (typeof chatOrId.id === 'string' && chatOrId.id.trim()) {
+      return resolveOtherParticipantId(chatOrId.id, cleanMyUid);
+    }
+    return '';
+  }
+
+  const raw = String(chatOrId || '').trim();
+  if (!raw) return '';
+
+  const body = raw.startsWith('dm_') ? raw.slice(3) : raw;
+  if (body === cleanMyUid) return '';
+
+  if (body.startsWith(`${cleanMyUid}_`)) {
+    const other = body.slice(cleanMyUid.length + 1).trim();
+    return other && other !== cleanMyUid ? other : '';
+  }
+  if (body.endsWith(`_${cleanMyUid}`)) {
+    const other = body.slice(0, body.length - (cleanMyUid.length + 1)).trim();
+    return other && other !== cleanMyUid ? other : '';
+  }
+
+  // Not a compound ID containing myUid — assume caller already passed the other UID
+  return body;
+}
 
 /**
  * Generates a deterministic chat ID by sorting the two user UIDs alphabetically
- * and joining them with "_".
+ * and joining them with "_". Safely handles `dm_` prefixed or existing compound IDs.
  * @param {string} a
  * @param {string} b
  * @returns {string}
  */
 export function getChatId(a, b) {
   const uidA = String(a || '').trim();
-  const uidB = String(b || '').trim();
-  if (!uidA || !uidB) return '';
+  const rawB = String(b || '').trim();
+  if (!uidA || !rawB) return '';
+  const uidB = resolveOtherParticipantId(rawB, uidA);
+  if (!uidB) return '';
   return [uidA, uidB].sort().join('_');
 }
 
 /**
- * Sends a direct message using Firestore:
- * 1. Trims the text and ignores empty messages.
- * 2. Upserts `chats/{chatId}` with `{ members: [uidA, uidB], lastMessage, updatedAt: serverTimestamp() }` using `setDoc(..., { merge: true })`.
- * 3. Adds the message to `chats/{chatId}/messages` with `{ from, to, text, createdAt: serverTimestamp() }` using `addDoc(...)`.
+ * Maps media types to clean plain-text previews for the inbox.
+ * @param {string} text
+ * @param {Record<string, any>} [extraFields]
+ * @returns {string}
+ */
+export function getMessagePreviewText(text, extraFields = {}) {
+  const trimmedText = typeof text === 'string' ? text.trim() : '';
+  if (trimmedText) return trimmedText;
+  if (extraFields?.lastMessagePreview) return String(extraFields.lastMessagePreview).trim();
+  const mediaType = String(extraFields?.mediaType || '').toLowerCase();
+  if (mediaType === 'audio' || extraFields?.audioUrl) return 'Voice note';
+  if (mediaType === 'video') return 'Video';
+  if (mediaType === 'image' || (Array.isArray(extraFields?.mediaUrls) && extraFields.mediaUrls.length > 0)) return 'Photo';
+  if (mediaType === 'gif' || extraFields?.gifUrl) return 'GIF';
+  if (mediaType === 'file') return 'Attachment';
+  return '';
+}
+
+/**
+ * Sends a direct message using Firestore in a single atomic batch:
+ * 1. Trims the text and ignores empty messages (unless media is attached).
+ * 2. Upserts `chats/{chatId}` with participants/members, lastMessage, lastMessageAt, updatedAt, lastSenderId, and incremented unread counts for recipient.
+ * 3. Writes the message to `chats/{chatId}/messages/{msgId}` (matching the exact path `listenMessages` reads).
  *
  * @param {string} fromUid
- * @param {string} toUid
+ * @param {string} toUidOrChatId
  * @param {string} text
  * @param {Record<string, any>} [extraFields]
  */
-export async function sendMessage(fromUid, toUid, text, extraFields = {}) {
+export async function sendMessage(fromUid, toUidOrChatId, text, extraFields = {}) {
   const cleanFrom = String(fromUid || '').trim();
-  const cleanTo = String(toUid || '').trim();
+  const cleanTo = resolveOtherParticipantId(toUidOrChatId, cleanFrom);
   const trimmedText = typeof text === 'string' ? text.trim() : '';
 
   const hasMediaAttachment = Boolean(
@@ -53,50 +118,47 @@ export async function sendMessage(fromUid, toUid, text, extraFields = {}) {
   );
 
   if (!cleanFrom || !cleanTo) {
-    return null;
+    throw new Error('Missing sender or recipient ID for this chat.');
   }
 
   if (!trimmedText && !hasMediaAttachment) {
     return null;
   }
 
-  const chatId = getChatId(cleanFrom, cleanTo);
+  const chatId = [cleanFrom, cleanTo].sort().join('_');
   const members = [cleanFrom, cleanTo].sort();
-  const previewText =
-    trimmedText ||
-    (extraFields?.lastMessagePreview
-      ? String(extraFields.lastMessagePreview)
-      : extraFields?.mediaType === 'audio'
-        ? '🎵 Voice note'
-        : extraFields?.mediaType === 'image'
-          ? '📷 Photo'
-          : extraFields?.mediaType === 'video'
-            ? '🎬 Video'
-            : extraFields?.mediaType === 'gif'
-              ? 'GIF'
-              : extraFields?.mediaType === 'file'
-                ? '📎 Attachment'
-                : '');
+  const previewText = getMessagePreviewText(trimmedText, extraFields);
 
   const chatRef = doc(db, 'chats', chatId);
   const {
     chatMetaExtra,
     lastMessagePreview,
+    id: preferredMsgIdRaw,
     ...messageExtra
   } = extraFields || {};
 
   const chatDocData = cleanFirestoreData({
+    id: chatId,
     members,
+    participants: members,
     lastMessage: previewText,
+    lastMessageText: previewText,
+    lastMessageAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
     lastSenderId: cleanFrom,
+    unreadCounts: {
+      [cleanTo]: increment(1)
+    },
+    unread: {
+      [cleanTo]: increment(1)
+    },
     ...(chatMetaExtra && typeof chatMetaExtra === 'object' ? chatMetaExtra : {})
   });
 
   const messagesColRef = collection(db, 'chats', chatId, 'messages');
   const preferredMsgId =
-    typeof messageExtra?.id === 'string' && messageExtra.id.trim()
-      ? messageExtra.id.trim()
+    typeof preferredMsgIdRaw === 'string' && preferredMsgIdRaw.trim()
+      ? preferredMsgIdRaw.trim()
       : '';
   const msgDocRef = preferredMsgId
     ? doc(messagesColRef, preferredMsgId)
@@ -104,11 +166,14 @@ export async function sendMessage(fromUid, toUid, text, extraFields = {}) {
 
   const messagePayload = cleanFirestoreData({
     ...messageExtra,
+    id: msgDocRef.id,
+    chatId,
     from: cleanFrom,
     to: cleanTo,
     text: trimmedText,
     senderId: cleanFrom,
     receiverId: cleanTo,
+    members,
     participants: members,
     createdAt: serverTimestamp(),
     timestamp: serverTimestamp()
@@ -123,26 +188,85 @@ export async function sendMessage(fromUid, toUid, text, extraFields = {}) {
 }
 
 /**
- * Listens in real time to `chats/{chatId}/messages` ordered by `createdAt` asc, loading the latest N messages (default 30).
+ * Resets the current user's unread count for a conversation to 0.
+ * @param {string} myUid
+ * @param {string} otherUidOrChatId
+ */
+export async function markChatRead(myUid, otherUidOrChatId) {
+  const cleanMyUid = String(myUid || '').trim();
+  const chatId = getChatId(cleanMyUid, otherUidOrChatId);
+  if (!cleanMyUid || !chatId) return;
+  try {
+    await setDoc(
+      doc(db, 'chats', chatId),
+      {
+        unreadCounts: { [cleanMyUid]: 0 },
+        unread: { [cleanMyUid]: 0 }
+      },
+      { merge: true }
+    );
+  } catch {
+    // non-fatal
+  }
+}
+
+/**
+ * Quietly repairs an existing conversation doc if it has no lastMessage by reading
+ * its newest message. Never deletes conversations or messages.
+ * @param {string} chatId
+ */
+export async function repairChatLastMessage(chatId) {
+  const cleanChatId = String(chatId || '').trim();
+  if (!cleanChatId) return null;
+  try {
+    const messagesRef = collection(db, 'chats', cleanChatId, 'messages');
+    let snap = await getDocs(query(messagesRef, orderBy('createdAt', 'desc'), limit(1)));
+    if (snap.empty) {
+      snap = await getDocs(query(messagesRef, orderBy('timestamp', 'desc'), limit(1)));
+    }
+    if (snap.empty) return null;
+    const msgData = snap.docs[0].data() || {};
+    const preview = getMessagePreviewText(msgData.text || '', msgData);
+    if (!preview) return null;
+    const ts = msgData.createdAt || msgData.timestamp || null;
+    const patch = cleanFirestoreData({
+      lastMessage: preview,
+      lastMessageText: preview,
+      ...(ts ? { lastMessageAt: ts, updatedAt: ts } : {}),
+      ...(msgData.senderId || msgData.from ? { lastSenderId: msgData.senderId || msgData.from } : {})
+    });
+    await setDoc(doc(db, 'chats', cleanChatId), patch, { merge: true });
+    return {
+      lastMessage: preview,
+      lastMessageText: preview,
+      lastMessageAt: ts ? normalizeFirestoreTimestamp(ts) : undefined
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Listens in real time to `chats/{chatId}/messages` ordered by `createdAt` asc, loading the latest N messages.
  * Returns the Firestore unsubscribe function.
  *
  * @param {string} uidA
- * @param {string} uidB
+ * @param {string} uidBOrChatId
  * @param {(messages: Array<Record<string, any>>, snapshot: any) => void} callback
  * @param {(error: any) => void} [onError]
  * @param {number} [maxMessages]
  * @returns {() => void}
  */
-export function listenMessages(uidA, uidB, callback, onError, maxMessages = 30) {
-  const chatId = getChatId(uidA, uidB);
-  if (!chatId || !uidA || !uidB) {
+export function listenMessages(uidA, uidBOrChatId, callback, onError, maxMessages = 50) {
+  const chatId = getChatId(uidA, uidBOrChatId);
+  if (!chatId || !uidA || !uidBOrChatId) {
     if (typeof callback === 'function') {
       callback([], null);
     }
     return () => {};
   }
 
-  const safeLimit = Math.max(30, Number(maxMessages) || 30);
+  const safeLimit = Math.max(30, Number(maxMessages) || 50);
   const messagesRef = collection(db, 'chats', chatId, 'messages');
   const q = query(messagesRef, orderBy('createdAt', 'asc'), limitToLast(safeLimit));
 
@@ -154,6 +278,8 @@ export function listenMessages(uidA, uidB, callback, onError, maxMessages = 30) 
         const data = docSnap.data({ serverTimestamps: 'estimate' }) || {};
         const from = data.from || data.senderId || '';
         const to = data.to || data.receiverId || '';
+        const rawTime = data.createdAt || data.timestamp || data.clientCreatedAt || null;
+        const isoTime = rawTime ? normalizeFirestoreTimestamp(rawTime) : new Date().toISOString();
         return {
           ...data,
           id: docSnap.id,
@@ -162,8 +288,8 @@ export function listenMessages(uidA, uidB, callback, onError, maxMessages = 30) 
           senderId: data.senderId || from,
           receiverId: data.receiverId || to,
           text: typeof data.text === 'string' ? data.text : '',
-          createdAt: data.createdAt || data.timestamp || data.clientCreatedAt || null,
-          timestamp: data.timestamp || data.createdAt || null,
+          createdAt: isoTime,
+          timestamp: isoTime,
           _hasPendingWrites: docSnap.metadata.hasPendingWrites,
           _fromCache: docSnap.metadata.fromCache
         };
@@ -195,14 +321,25 @@ export function listenUserChats(uid, callback, onError) {
   if (!cleanUid) {
     return () => {};
   }
-  const q = query(collection(db, 'chats'), where('members', 'array-contains', cleanUid));
+  const q = query(
+    collection(db, 'chats'),
+    where('members', 'array-contains', cleanUid),
+    limit(100)
+  );
   return onSnapshot(
     q,
     (snapshot) => {
-      const chats = snapshot.docs.map((docSnap) => ({
-        id: docSnap.id,
-        ...docSnap.data({ serverTimestamps: 'estimate' })
-      }));
+      const chats = snapshot.docs.map((docSnap) => {
+        const data = docSnap.data({ serverTimestamps: 'estimate' }) || {};
+        const rawTime = data.lastMessageAt || data.updatedAt || data.createdAt || null;
+        const normalizedTime = rawTime ? normalizeFirestoreTimestamp(rawTime) : '';
+        return {
+          ...data,
+          id: docSnap.id,
+          lastMessageAt: normalizedTime || undefined,
+          updatedAt: data.updatedAt ? normalizeFirestoreTimestamp(data.updatedAt) : normalizedTime || undefined
+        };
+      });
       if (typeof callback === 'function') {
         callback(chats, snapshot);
       }

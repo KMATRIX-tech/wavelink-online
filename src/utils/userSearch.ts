@@ -2,6 +2,7 @@ import {
   collection,
   getDocs,
   limit,
+  onSnapshot,
   query,
   startAfter,
   where,
@@ -21,14 +22,221 @@ const USERS_CACHE_TTL_MS = 45_000;
 let cachedAllUsers: { items: UserProfile[]; fetchedAt: number } | null = null;
 let inflightUsersFetch: Promise<UserProfile[]> | null = null;
 
+// Single shared live listener on `users` (limit 500, started once when signed in, stopped on sign-out)
+const LIVE_USERS_LIMIT = 500;
+let liveUsersUnsubscribe: (() => void) | null = null;
+let liveUsersStarted = false;
+let liveUsersMap = new Map<string, UserProfile>();
+let liveUsersList: UserProfile[] = [];
+const liveUsersSubscribers = new Set<(users: UserProfile[]) => void>();
+
 const RECENT_PARTNERS_TTL_MS = 30_000;
 const recentPartnerCache = new Map<string, { ids: string[]; fetchedAt: number }>();
+
+function getUserCreatedAtMs(u: UserProfile): number {
+  const raw = (u as any)?.createdAt || (u as any)?.updatedAt || '';
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (raw && typeof raw.toMillis === 'function') {
+    try {
+      return raw.toMillis();
+    } catch {
+      return 0;
+    }
+  }
+  if (raw && typeof raw.seconds === 'number') {
+    return raw.seconds * 1000;
+  }
+  return 0;
+}
+
+function rebuildAndNotifyLiveUsers(): void {
+  const sorted = Array.from(liveUsersMap.values()).sort(
+    (a, b) => getUserCreatedAtMs(b) - getUserCreatedAtMs(a)
+  );
+  liveUsersList = sorted;
+  cachedAllUsers = { items: sorted, fetchedAt: Date.now() };
+  liveUsersSubscribers.forEach((cb) => {
+    try {
+      cb(sorted);
+    } catch {
+      // ignore subscriber errors
+    }
+  });
+}
+
+/**
+ * Starts the single shared live `onSnapshot` listener on `users` (up to 500 docs).
+ * Safe to call multiple times — only one listener is ever active.
+ */
+export function startUsersLiveSync(): () => void {
+  if (!liveUsersStarted) {
+    liveUsersStarted = true;
+    // Query without orderBy so older user docs missing `createdAt` are never hidden by Firestore
+    const q = query(collection(db, 'users'), limit(LIVE_USERS_LIMIT));
+    liveUsersUnsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const nextProfiles: UserProfile[] = [];
+        snap.forEach((d) => {
+          const normalized = normalizeUserProfileData(d.id, d.data() as Record<string, any>);
+          nextProfiles.push(normalized);
+          liveUsersMap.set(d.id, normalized);
+        });
+        snap.docChanges().forEach((change) => {
+          if (change.type === 'removed') {
+            liveUsersMap.delete(change.doc.id);
+          }
+        });
+        batchCacheUserProfiles(nextProfiles);
+        rebuildAndNotifyLiveUsers();
+      },
+      (err) => {
+        console.warn('[userSearch] Live users listener error:', err);
+      }
+    );
+  }
+  return stopUsersLiveSync;
+}
+
+/**
+ * Stops the shared live `users` listener and clears its active flag.
+ */
+export function stopUsersLiveSync(): void {
+  if (liveUsersUnsubscribe) {
+    try {
+      liveUsersUnsubscribe();
+    } catch {
+      // ignore
+    }
+    liveUsersUnsubscribe = null;
+  }
+  liveUsersStarted = false;
+}
+
+/**
+ * Returns the latest in-memory list of users from the shared live listener.
+ */
+export function getLiveUsersSnapshot(): UserProfile[] {
+  return liveUsersList;
+}
+
+/**
+ * Subscribes a component to live updates from the shared `users` listener.
+ * Automatically calls back immediately with current in-memory users if present.
+ */
+export function subscribeToUsers(listener: (users: UserProfile[]) => void): () => void {
+  liveUsersSubscribers.add(listener);
+  if (liveUsersList.length > 0) {
+    try {
+      listener(liveUsersList);
+    } catch {
+      // ignore
+    }
+  }
+  return () => {
+    liveUsersSubscribers.delete(listener);
+  };
+}
+
+/**
+ * Merges externally fetched user docs (e.g. from direct Firestore search fallback)
+ * into the shared in-memory users list and notifies subscribers.
+ */
+export function upsertUsersIntoLiveCache(users: UserProfile[]): void {
+  if (!Array.isArray(users) || users.length === 0) return;
+  let changed = false;
+  users.forEach((u) => {
+    if (u && u.id) {
+      liveUsersMap.set(u.id, u);
+      changed = true;
+    }
+  });
+  if (changed) {
+    batchCacheUserProfiles(users);
+    rebuildAndNotifyLiveUsers();
+  }
+}
+
+/**
+ * Directly queries Firestore `users` for a search term when a user is not in the loaded in-memory list.
+ * Merges any matches into the shared in-memory cache so future renders see them immediately.
+ */
+export async function searchUsersWithFirestoreFallback(rawQuery: string): Promise<UserProfile[]> {
+  const clean = rawQuery.trim();
+  if (clean.length < 2) return [];
+  const lower = clean.toLowerCase();
+  const noAtLower = lower.replace(/^@+/, '').replace(/\s+/g, '');
+  const noAtRaw = clean.replace(/^@+/, '');
+
+  const found = new Map<string, UserProfile>();
+  const runSafe = async (q: Query<DocumentData>) => {
+    try {
+      const snap = await getDocs(q);
+      snap.forEach((d) => {
+        if (!found.has(d.id)) {
+          found.set(d.id, normalizeUserProfileData(d.id, d.data() as Record<string, any>));
+        }
+      });
+    } catch {
+      // non-fatal individual query fallback
+    }
+  };
+
+  const queries: Query<DocumentData>[] = [];
+  if (noAtLower) {
+    queries.push(
+      query(
+        collection(db, 'users'),
+        where('usernameLower', '>=', noAtLower),
+        where('usernameLower', '<=', `${noAtLower}\uf8ff`),
+        limit(15)
+      ),
+      query(
+        collection(db, 'users'),
+        where('displayNameLower', '>=', lower),
+        where('displayNameLower', '<=', `${lower}\uf8ff`),
+        limit(15)
+      ),
+      query(
+        collection(db, 'users'),
+        where('emailLower', '==', lower),
+        limit(5)
+      ),
+      query(
+        collection(db, 'users'),
+        where('email', '==', clean),
+        limit(5)
+      ),
+      query(
+        collection(db, 'users'),
+        where('username', '==', `@${noAtRaw}`),
+        limit(5)
+      )
+    );
+  }
+
+  await Promise.all(queries.map((q) => runSafe(q)));
+  const results = Array.from(found.values());
+  if (results.length > 0) {
+    upsertUsersIntoLiveCache(results);
+  }
+  return results;
+}
 
 /**
  * Loads every user document from the `users` collection without `where` or `orderBy`
  * filters on fields that some user documents may be missing.
+ * Reuses the shared live listener's in-memory snapshot when active.
  */
 export async function fetchAllUsersUnfiltered(forceRefresh = false): Promise<UserProfile[]> {
+  if (!forceRefresh && liveUsersStarted && liveUsersList.length > 0) {
+    return liveUsersList;
+  }
+
   if (
     !forceRefresh &&
     cachedAllUsers &&
@@ -54,7 +262,9 @@ export async function fetchAllUsersUnfiltered(forceRefresh = false): Promise<Use
       if (snap.empty) break;
 
       snap.forEach((d) => {
-        list.push(normalizeUserProfileData(d.id, d.data() as Record<string, any>));
+        const normalized = normalizeUserProfileData(d.id, d.data() as Record<string, any>);
+        list.push(normalized);
+        liveUsersMap.set(d.id, normalized);
       });
 
       if (snap.docs.length < 500) break;
@@ -62,8 +272,9 @@ export async function fetchAllUsersUnfiltered(forceRefresh = false): Promise<Use
     }
 
     batchCacheUserProfiles(list);
-    cachedAllUsers = { items: list, fetchedAt: Date.now() };
-    return list;
+    rebuildAndNotifyLiveUsers();
+    cachedAllUsers = { items: liveUsersList.length > 0 ? liveUsersList : list, fetchedAt: Date.now() };
+    return cachedAllUsers.items;
   })();
 
   try {
@@ -87,23 +298,34 @@ export async function fetchRecentChatPartnerIds(currentUid?: string | null): Pro
   }
 
   try {
-    const channelsSnap = await getDocs(
+    const chatsSnap = await getDocs(
       query(
-        collection(db, 'channels'),
-        where('participants', 'array-contains', cleanUid),
+        collection(db, 'chats'),
+        where('members', 'array-contains', cleanUid),
         limit(30)
       )
     );
     const items: Array<{ partnerId: string; ts: number }> = [];
-    channelsSnap.forEach((d) => {
+    chatsSnap.forEach((d) => {
       const data = d.data() as Record<string, any>;
-      const participants = Array.isArray(data.participants) ? data.participants : [];
-      const otherId = participants.find(
+      const members = Array.isArray(data.members)
+        ? data.members
+        : Array.isArray(data.participants)
+          ? data.participants
+          : [];
+      const otherId = members.find(
         (p: unknown) => typeof p === 'string' && p.trim() && p.trim() !== cleanUid
       );
       if (!otherId) return;
       const rawTs = data.lastMessageAt || data.updatedAt || data.createdAt || '';
-      const ts = typeof rawTs === 'string' ? Date.parse(rawTs) || 0 : 0;
+      let ts = 0;
+      if (typeof rawTs === 'string') {
+        ts = Date.parse(rawTs) || 0;
+      } else if (rawTs && typeof rawTs.toMillis === 'function') {
+        ts = rawTs.toMillis();
+      } else if (rawTs && typeof rawTs.seconds === 'number') {
+        ts = rawTs.seconds * 1000;
+      }
       items.push({ partnerId: otherId.trim(), ts });
     });
 

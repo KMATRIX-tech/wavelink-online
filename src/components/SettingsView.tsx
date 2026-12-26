@@ -1063,8 +1063,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const optimizedAvatarUrl = optimizeCloudinaryThumbnailUrl(uploaded.downloadUrl, {
         width: 400
       });
-      setPhotoURL(optimizedAvatarUrl);
       await updateUserProfile({ photoURL: optimizedAvatarUrl });
+      setPhotoURL(optimizedAvatarUrl);
+      dirtyProfileFieldsRef.current.photoURL = false;
       setLastFailedAvatarFile(null);
     } catch (err: any) {
       if (err instanceof ProfileStorageUploadError) {

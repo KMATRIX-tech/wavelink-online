@@ -275,6 +275,40 @@ export function getDiscoveredUserAvatar(uid?: string | null): string | undefined
   return discoveredRealUserAvatarMap.get(uid);
 }
 
+export function clearDiscoveredUserAvatar(uid?: string | null): void {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return;
+  discoveredRealUserAvatarMap.delete(cleanUid);
+  persistDiscoveredAvatarsToStorage();
+  userProfileMemoryCache.delete(cleanUid);
+}
+
+export function forceSetDiscoveredUserAvatar(uid?: string | null, url?: string | null): void {
+  const cleanUid = (uid || '').trim();
+  const cleanUrl = (url || '').trim();
+  if (!cleanUid) return;
+  if (!isRealUserPhotoUrl(cleanUrl)) {
+    clearDiscoveredUserAvatar(cleanUid);
+    return;
+  }
+  discoveredRealUserAvatarMap.set(cleanUid, cleanUrl);
+  persistDiscoveredAvatarsToStorage();
+  const cachedEntry = userProfileMemoryCache.get(cleanUid);
+  if (cachedEntry) {
+    userProfileMemoryCache.set(cleanUid, {
+      profile: { ...cachedEntry.profile, photoURL: cleanUrl, avatar: cleanUrl } as UserProfile,
+      timestamp: Date.now()
+    });
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('wavelink:user-avatar-resolved', {
+        detail: { uid: cleanUid, photoURL: cleanUrl }
+      })
+    );
+  }
+}
+
 export function recordDiscoveredUserAvatar(
   uid?: string | null,
   candidateUrl?: unknown,
@@ -348,9 +382,9 @@ export function resolveUserAvatarUrl(
     (profileObj as any)?.senderAvatar,
     (profileObj as any)?.authorPhotoURL,
     (profileObj as any)?.actorPhotoURL,
-    cleanUid ? discoveredRealUserAvatarMap.get(cleanUid) : undefined,
     cachedProfile?.photoURL,
-    (cachedProfile as any)?.avatar
+    (cachedProfile as any)?.avatar,
+    cleanUid ? discoveredRealUserAvatarMap.get(cleanUid) : undefined
   ];
 
   for (const cand of candidates) {
@@ -381,26 +415,21 @@ export function getBestAuthUserPhotoUrl(
 ): string {
   const uid = user?.uid || (profile as any)?.id || (profile as any)?.uid || 'waver';
   const profilePhoto = typeof profile?.photoURL === 'string' ? profile.photoURL.trim() : '';
+  const profileAvatar = typeof (profile as any)?.avatar === 'string' ? String((profile as any).avatar).trim() : '';
 
-  // 1. Custom uploaded Cloudflare or Cloudinary avatar on profile takes top priority
-  if (
-    isRealUserPhotoUrl(profilePhoto) &&
-    (profilePhoto.includes('/api/cloudflare/media/') ||
-      profilePhoto.includes('imagedelivery.net') ||
-      profilePhoto.includes('r2.dev') ||
-      profilePhoto.includes('res.cloudinary.com'))
-  ) {
-    recordDiscoveredUserAvatar(uid, profilePhoto, false);
-    return profilePhoto;
-  }
-
-  // 2. Real non-placeholder profile photoURL
+  // 1. Firestore profile photoURL always takes top priority on startup
   if (isRealUserPhotoUrl(profilePhoto)) {
     recordDiscoveredUserAvatar(uid, profilePhoto, false);
     return profilePhoto;
   }
 
-  // 3. Google / OAuth provider photoURL from user.providerData (preserved even if top-level user.photoURL was cleared)
+  // 2. Firestore profile avatar field takes second priority before any Auth/cached copy
+  if (isRealUserPhotoUrl(profileAvatar)) {
+    recordDiscoveredUserAvatar(uid, profileAvatar, false);
+    return profileAvatar;
+  }
+
+  // 3. Google / OAuth provider photoURL from user.providerData
   const providerPhoto = user?.providerData
     ?.map((p) => p?.photoURL)
     .find((url) => isRealUserPhotoUrl(url));
@@ -415,20 +444,13 @@ export function getBestAuthUserPhotoUrl(
     return user.photoURL.trim();
   }
 
-  // 5. Legacy avatar field on user document (written by Google sign-in on AuthPage)
-  const legacyAvatar = (profile as any)?.avatar;
-  if (isRealUserPhotoUrl(legacyAvatar)) {
-    recordDiscoveredUserAvatar(uid, legacyAvatar, false);
-    return legacyAvatar.trim();
-  }
-
-  // 6. Previously discovered real avatar for this UID
+  // 5. Previously discovered real avatar for this UID (fallback only when Firestore & Auth have none)
   const discovered = discoveredRealUserAvatarMap.get(uid);
   if (isRealUserPhotoUrl(discovered)) {
     return discovered;
   }
 
-  return resolveUserAvatarUrl(uid, profile?.photoURL || user?.photoURL, profile as Record<string, any> | null);
+  return resolveUserAvatarUrl(uid, profile?.photoURL || profileAvatar || user?.photoURL, profile as Record<string, any> | null);
 }
 
 export function normalizeUserProfileData(userId: string, rawData: Record<string, any>): UserProfile {

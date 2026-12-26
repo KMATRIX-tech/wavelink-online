@@ -34,12 +34,15 @@ import {
   getAuthHeaders,
   getClientDeviceId,
   setCachedUserProfile,
+  clearDiscoveredUserAvatar,
+  forceSetDiscoveredUserAvatar,
   sanitizeAvatarUrlForFirestore,
   sanitizeShortHttpsUrl,
   getBestAuthUserPhotoUrl,
   isPlaceholderAvatarUrl,
   isRealUserPhotoUrl
 } from '../firebase';
+import { startUsersLiveSync, stopUsersLiveSync } from '../utils/userSearch';
 import { migrateDataUrlImageToCloudinary } from '../utils/mediaStorage';
 import {
   apiFetch,
@@ -851,11 +854,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         const baseInitialFields = {
           id: user.uid,
+          uid: user.uid,
           email: cleanUserEmail,
           emailLower: cleanUserEmail,
           displayName: resolvedDisplayName,
           displayNameLower: resolvedDisplayName.trim().toLowerCase(),
           photoURL: sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid),
+          avatar: sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid),
           bio: isInitialAdmin ? 'Platform Owner & Founder of WaveLink 🌊' : 'Connecting on WaveLink 🌊',
           status: 'active' as const,
           isBanned: false,
@@ -952,10 +957,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             : data.role || 'user';
         const isEffectiveAdmin = effectiveRole === 'admin';
 
-        // Always prefer a real login photo (from Google providerData, user.photoURL, or data.avatar) over a missing or DiceBear placeholder
+        // Always prefer a real login photo ONLY when Firestore has neither photoURL nor avatar
         const bestPhotoUrl = getBestAuthUserPhotoUrl(user, data);
+        const existingFsPhoto = isRealUserPhotoUrl(data.photoURL)
+          ? data.photoURL
+          : isRealUserPhotoUrl((data as any).avatar)
+          ? String((data as any).avatar)
+          : '';
         const shouldPersistRealPhoto =
-          isRealUserPhotoUrl(bestPhotoUrl) && isPlaceholderAvatarUrl(data.photoURL);
+          !existingFsPhoto && isRealUserPhotoUrl(bestPhotoUrl);
 
         const existingHasRealUsername =
           Boolean(data.username && data.username.trim()) &&
@@ -1099,19 +1109,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setAdminCheckFailedReason(null);
         }
 
-        // Non-blocking presence + login photo sync + one-time missing-field repair (NEVER overwrite existing username here!)
+        // Non-blocking presence + login photo sync + missing-field backfill (NEVER overwrite existing values!)
         setDoc(
           userDocRef,
           cleanFirestoreData({
+            uid: user.uid,
+            id: user.uid,
             isOnline: true,
             lastSeenAt: nowIso,
-            ...(shouldPersistRealPhoto ? { photoURL: bestPhotoUrl } : {}),
+            ...(shouldPersistRealPhoto ? { photoURL: bestPhotoUrl, avatar: bestPhotoUrl } : {}),
             ...(isOwnerEmail ? { email: user.email || cleanUserEmail, emailLower: cleanUserEmail, role: 'admin', isOwner: true } : {}),
             ...(effectiveCandidateDisplayName && !data.displayName
               ? {
                   displayName: effectiveCandidateDisplayName,
                   displayNameLower: effectiveCandidateDisplayName.trim().toLowerCase()
                 }
+              : !data.displayName && resolvedDisplayName
+              ? {
+                  displayName: resolvedDisplayName,
+                  displayNameLower: resolvedDisplayName.trim().toLowerCase()
+                }
+              : {}),
+            ...(!data.displayNameLower && resolvedDisplayName
+              ? { displayNameLower: resolvedDisplayName.trim().toLowerCase() }
               : {}),
             ...(!data.username
               ? {
@@ -1119,6 +1139,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   usernameLower: resolvedUsernameLower,
                   usernameIsPlaceholder: resolvedIsPlaceholder
                 }
+              : {}),
+            ...(!data.usernameLower && resolvedUsernameLower
+              ? { usernameLower: resolvedUsernameLower }
+              : {}),
+            ...(!existingFsPhoto && isRealUserPhotoUrl(bestPhotoUrl)
+              ? { photoURL: bestPhotoUrl, avatar: bestPhotoUrl }
+              : !data.photoURL
+              ? { photoURL: '' }
               : {}),
             ...oneTimeRepairPatch,
             loginStreak: rewardFields.loginStreak,
@@ -1637,10 +1665,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 setServerVerifiedRole(canonicalRole);
               }
               const bestSnapPhoto = getBestAuthUserPhotoUrl(user, snapData);
-              if (isRealUserPhotoUrl(bestSnapPhoto) && isPlaceholderAvatarUrl(snapData.photoURL)) {
+              const snapHasRealPhoto =
+                isRealUserPhotoUrl(snapData.photoURL) ||
+                isRealUserPhotoUrl((snapData as any).avatar);
+              if (!snapHasRealPhoto && isRealUserPhotoUrl(bestSnapPhoto)) {
                 setDoc(
                   userDocRef,
-                  { photoURL: bestSnapPhoto, updatedAt: new Date().toISOString() },
+                  { photoURL: bestSnapPhoto, avatar: bestSnapPhoto, updatedAt: new Date().toISOString() },
                   { merge: true }
                 ).catch(() => {});
               }
@@ -1695,6 +1726,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         );
 
+        // Start the single shared live listener on the `users` collection once signed in
+        startUsersLiveSync();
+
         // Heartbeat for online status (written at most once every 2 minutes)
         if (presenceInterval) clearInterval(presenceInterval);
         presenceInterval = setInterval(() => {
@@ -1706,6 +1740,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           ).catch(() => {});
         }, 120000);
       } else {
+        stopUsersLiveSync();
         if (unsubscribeDoc) {
           unsubscribeDoc();
           unsubscribeDoc = null;
@@ -1724,6 +1759,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       isCleanedUp = true;
       unsubscribeAuth();
+      stopUsersLiveSync();
       if (unsubscribeDoc) {
         unsubscribeDoc();
         unsubscribeDoc = null;
@@ -2285,7 +2321,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             targetMaxBytes: 240 * 1024
           });
         }
-        updatePayload.photoURL = sanitizeAvatarUrlForFirestore(nextPhotoUrl, activeUser.uid);
+        const safePhotoUrl = sanitizeAvatarUrlForFirestore(nextPhotoUrl, activeUser.uid);
+        updatePayload.photoURL = safePhotoUrl;
+        updatePayload.avatar = safePhotoUrl;
       }
       if (data.proBorderEffect !== undefined) updatePayload.proBorderEffect = data.proBorderEffect;
       if (data.proAccentColor !== undefined) updatePayload.proAccentColor = data.proAccentColor;
@@ -2676,6 +2714,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
         }
+      }
+
+      if (updatePayload.photoURL) {
+        clearDiscoveredUserAvatar(activeUser.uid);
+        forceSetDiscoveredUserAvatar(activeUser.uid, updatePayload.photoURL);
       }
 
       const localMerged = {

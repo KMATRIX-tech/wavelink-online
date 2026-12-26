@@ -27,7 +27,8 @@ import {
   getSafeUserDisplayName,
   getSafeUsernameHandle,
   splitAndRankUsersForSearch,
-  splitRecentAndSuggestedUsers
+  splitRecentAndSuggestedUsers,
+  subscribeToUsers
 } from '../utils/userSearch';
 
 interface GlobalSearchBarProps {
@@ -134,6 +135,15 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
     };
     window.addEventListener(FEED_RESET_EVENT, handleFeedReset);
     return () => window.removeEventListener(FEED_RESET_EVENT, handleFeedReset);
+  }, []);
+
+  useEffect(() => {
+    const unsubUsers = subscribeToUsers((liveUsers) => {
+      setAllUsers(liveUsers);
+    });
+    return () => {
+      unsubUsers();
+    };
   }, []);
 
   useEffect(() => {
