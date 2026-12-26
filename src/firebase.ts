@@ -85,7 +85,41 @@ function writeSwSessionRecord(record: Record<string, any> | null): void {
   }
 }
 
-async function syncAuthUserToSwSession(user: ReturnType<typeof getAuth>['currentUser']): Promise<void> {
+export async function readSwSessionPhotoUrl(uid: string): Promise<string | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window) || !uid) return null;
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(SW_SESSION_DB_NAME, 1);
+      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        try {
+          const dbInst = req.result;
+          if (!dbInst.objectStoreNames.contains(SW_SESSION_STORE_NAME)) {
+            dbInst.close();
+            resolve(null);
+            return;
+          }
+          const tx = dbInst.transaction(SW_SESSION_STORE_NAME, 'readonly');
+          const store = tx.objectStore(SW_SESSION_STORE_NAME);
+          const getReq = store.get(SW_SESSION_KEY);
+          getReq.onsuccess = () => {
+            const rec = getReq.result;
+            resolve(rec && rec.uid === uid && typeof rec.photoURL === 'string' ? rec.photoURL : null);
+          };
+          getReq.onerror = () => resolve(null);
+          tx.oncomplete = () => dbInst.close();
+          tx.onerror = () => dbInst.close();
+        } catch {
+          resolve(null);
+        }
+      };
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function syncAuthUserToSwSession(user: ReturnType<typeof getAuth>['currentUser']): Promise<void> {
   if (typeof window === 'undefined' || !('indexedDB' in window)) return;
   if (!user) {
     writeSwSessionRecord(null);
@@ -266,7 +300,7 @@ export function isPlaceholderAvatarUrl(url: unknown): boolean {
 export function isRealUserPhotoUrl(url: unknown): url is string {
   if (typeof url !== 'string') return false;
   const trimmed = url.trim();
-  if (!trimmed || trimmed.length >= 500 || !trimmed.startsWith('https://')) return false;
+  if (!trimmed || trimmed.length >= 1000 || !trimmed.startsWith('https://')) return false;
   return !isPlaceholderAvatarUrl(trimmed);
 }
 
@@ -414,51 +448,47 @@ export function getBestAuthUserPhotoUrl(
   profile?: Partial<UserProfile> | Record<string, any> | null
 ): string {
   const uid = user?.uid || (profile as any)?.id || (profile as any)?.uid || 'waver';
-  const profilePhoto = typeof profile?.photoURL === 'string' ? profile.photoURL.trim() : '';
-  const profileAvatar = typeof (profile as any)?.avatar === 'string' ? String((profile as any).avatar).trim() : '';
+  const fsFields = [
+    profile?.photoURL,
+    (profile as any)?.avatar,
+    (profile as any)?.profilePicture,
+    (profile as any)?.avatarUrl
+  ];
 
-  // 1. Firestore profile photoURL always takes top priority on startup
-  if (isRealUserPhotoUrl(profilePhoto)) {
-    recordDiscoveredUserAvatar(uid, profilePhoto, false);
-    return profilePhoto;
+  // 1. Firestore profile photo fields ALWAYS take top priority on startup
+  for (const val of fsFields) {
+    if (isRealUserPhotoUrl(val)) {
+      const clean = val.trim();
+      recordDiscoveredUserAvatar(uid, clean, false);
+      return clean;
+    }
   }
 
-  // 2. Firestore profile avatar field takes second priority before any Auth/cached copy
-  if (isRealUserPhotoUrl(profileAvatar)) {
-    recordDiscoveredUserAvatar(uid, profileAvatar, false);
-    return profileAvatar;
-  }
-
-  // 3. Google / OAuth provider photoURL from user.providerData
+  // 2. Google / OAuth provider photoURL from user.providerData (only when Firestore has no real photo)
   const providerPhoto = user?.providerData
     ?.map((p) => p?.photoURL)
     .find((url) => isRealUserPhotoUrl(url));
   if (providerPhoto && isRealUserPhotoUrl(providerPhoto)) {
-    recordDiscoveredUserAvatar(uid, providerPhoto, false);
     return providerPhoto.trim();
   }
 
-  // 4. Top-level Firebase Auth user.photoURL
+  // 3. Top-level Firebase Auth user.photoURL
   if (isRealUserPhotoUrl(user?.photoURL)) {
-    recordDiscoveredUserAvatar(uid, user.photoURL, false);
     return user.photoURL.trim();
   }
 
-  // 5. Previously discovered real avatar for this UID (fallback only when Firestore & Auth have none)
+  // 4. Previously discovered real avatar for this UID (fallback only when Firestore & Auth have none)
   const discovered = discoveredRealUserAvatarMap.get(uid);
   if (isRealUserPhotoUrl(discovered)) {
     return discovered;
   }
 
-  return resolveUserAvatarUrl(uid, profile?.photoURL || profileAvatar || user?.photoURL, profile as Record<string, any> | null);
+  return resolveUserAvatarUrl(uid, profile?.photoURL || (profile as any)?.avatar || user?.photoURL, profile as Record<string, any> | null);
 }
 
 export function normalizeUserProfileData(userId: string, rawData: Record<string, any>): UserProfile {
   const resolvedPhoto = resolveUserAvatarUrl(userId, rawData?.photoURL, rawData);
-  const rawPhotoWasPlaceholder = isPlaceholderAvatarUrl(rawData?.photoURL);
-  if (rawPhotoWasPlaceholder && isRealUserPhotoUrl(resolvedPhoto)) {
-    recordDiscoveredUserAvatar(userId, resolvedPhoto, true);
-  }
+  // NEVER write a cached/discovered avatar back to Firestore here — that could overwrite a user's saved photo with a stale copy!
   const cleanDisplayName =
     typeof rawData?.displayName === 'string' && rawData.displayName.trim()
       ? rawData.displayName.trim()
@@ -1236,7 +1266,7 @@ export function sanitizeShortHttpsUrl(url: unknown, maxLength = 500): string | n
  * Ensures an avatar URL is a short HTTPS URL (under 500 characters) and never a data:, blob:, or http: URL.
  */
 export function sanitizeAvatarUrlForFirestore(url: unknown, fallbackSeed = 'waver'): string {
-  const valid = sanitizeShortHttpsUrl(url, 500);
+  const valid = sanitizeShortHttpsUrl(url, 1000);
   if (valid) {
     return valid;
   }
@@ -1358,7 +1388,7 @@ export function cleanFirestoreData<T extends Record<string, any>>(obj: T): Parti
     if (value === undefined) continue;
 
     if (AVATAR_URL_FIELD_NAMES.has(key) && typeof value === 'string') {
-      if (isForbiddenDataOrBlobUrl(value) || !sanitizeShortHttpsUrl(value, 500)) {
+      if (isForbiddenDataOrBlobUrl(value) || !sanitizeShortHttpsUrl(value, 1000)) {
         const fieldSeed =
           key === 'receiverPhotoURL' || key === 'calleePhotoURL'
             ? String(obj.receiverId || obj.receiver || obj.calleeId || fallbackSeed)

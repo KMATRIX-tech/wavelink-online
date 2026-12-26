@@ -37,6 +37,7 @@ import {
   removeCachedAdminUpdate,
 } from '../services/adminUpdatesService';
 import { migrateDataUrlImageToCloudinary } from '../utils/mediaStorage';
+import { broadcastAnnouncementNotification } from '../services/notificationService';
 import { Avatar } from './Avatar';
 import {
   Sparkles,
@@ -549,6 +550,16 @@ export const AdminUpdatesManager: React.FC = () => {
         const withoutCurrent = prev.filter((u) => u.id !== updateId);
         return [updatePayload, ...withoutCurrent].slice(0, 20);
       });
+
+      if (!editingUpdateId && alsoSendPush) {
+        broadcastAnnouncementNotification({
+          announcementId: updateId,
+          authorId: currentUser.uid,
+          authorName,
+          authorPhotoURL: userProfile?.photoURL || currentUser.photoURL || undefined,
+          title: cleanTitle,
+        }).catch(() => {});
+      }
 
       await recordAdminAuditLog({
         action: editingUpdateId ? 'admin_updates_edit' : 'admin_updates_post',

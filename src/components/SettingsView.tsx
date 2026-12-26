@@ -263,6 +263,7 @@ const DEFAULT_PRIVACY_SETTINGS: UserPrivacySettings = {
   allowCalls: 'everyone',
   sparkVisibility: 'everyone',
   showReadReceipts: true,
+  showLastSeenAndReadReceipts: true,
   allowSearchByEmail: true,
   showAchievementsAndChallenges: true,
   showPublicViewCounts: false,
@@ -840,7 +841,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     userProfile?.username || (currentUser?.email ? `@${currentUser.email.split('@')[0]}` : '@waver')
   );
   const [bio, setBio] = useState(userProfile?.bio || '');
-  const [photoURL, setPhotoURL] = useState(userProfile?.photoURL || currentUser?.photoURL || '');
+  const getFsPhoto = (prof: any): string =>
+    prof?.photoURL || prof?.avatar || prof?.profilePicture || prof?.avatarUrl || '';
+  const [photoURL, setPhotoURL] = useState(getFsPhoto(userProfile) || currentUser?.photoURL || '');
   const dirtyProfileFieldsRef = useRef<{
     displayName: boolean;
     username: boolean;
@@ -860,7 +863,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setBio(userProfile.bio || '');
     }
     if (!dirtyProfileFieldsRef.current.photoURL) {
-      setPhotoURL(userProfile.photoURL || currentUser?.photoURL || '');
+      setPhotoURL(getFsPhoto(userProfile) || currentUser?.photoURL || '');
     }
   }, [
     userProfile?.id,
@@ -868,6 +871,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     userProfile?.username,
     userProfile?.bio,
     userProfile?.photoURL,
+    (userProfile as any)?.avatar,
     currentUser?.displayName,
     currentUser?.photoURL
   ]);
@@ -1119,7 +1123,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
       }
 
-      const safeAvatar = sanitizeShortHttpsUrl(photoURL.trim(), 500);
+      const safeAvatar = dirtyProfileFieldsRef.current.photoURL
+        ? sanitizeShortHttpsUrl(photoURL.trim(), 1000)
+        : null;
 
       await updateUserProfile({
         displayName: trimmedDisplayName,
@@ -2416,6 +2422,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="space-y-2.5">
               {[
                 {
+                  key: 'showLastSeenAndReadReceipts' as const,
+                  title: 'Show last seen and read receipts',
+                  desc: "When off, you stop sharing your last seen and read receipts, and you won't see others' either."
+                },
+                {
                   key: 'showOnlineStatus' as const,
                   title: "Show when I'm online",
                   desc: "Off hides my green dot and last seen, and I won't see others' online status or last seen either."
@@ -2423,12 +2434,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {
                   key: 'showLastSeen' as const,
                   title: 'Show last seen timestamp',
-                  desc: 'Display when you were last active (e.g. "last seen 5 min ago") in chat headers and your profile.'
+                  desc: 'Display when you were last active (e.g. "Last seen today at 3:40 PM") in chat headers and inbox.'
                 },
                 {
                   key: 'showReadReceipts' as const,
                   title: 'Message Read Receipts',
-                  desc: 'Show blue double-check ticks when you have read a message.'
+                  desc: 'Show coloured double ticks when you have read a message.'
                 },
                 {
                   key: 'allowSearchByEmail' as const,
@@ -2478,6 +2489,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   ? false
                   : item.key === 'showAchievementsAndChallenges'
                   ? privacySettings.showAchievementsAndChallenges !== false
+                  : item.key === 'showLastSeenAndReadReceipts'
+                  ? privacySettings.showLastSeenAndReadReceipts !== false &&
+                    privacySettings.showLastSeen !== false &&
+                    privacySettings.showReadReceipts !== false
                   : Boolean(privacySettings[item.key]);
                 return (
                   <div
@@ -2488,12 +2503,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         const prevVal =
                           item.key === 'showAchievementsAndChallenges'
                             ? prev.showAchievementsAndChallenges !== false
+                            : item.key === 'showLastSeenAndReadReceipts'
+                            ? prev.showLastSeenAndReadReceipts !== false &&
+                              prev.showLastSeen !== false &&
+                              prev.showReadReceipts !== false
                             : Boolean(prev[item.key]);
                         const nextVal = !prevVal;
                         const nextSettings = {
                           ...prev,
                           [item.key]: nextVal,
-                          ...(item.key === 'showOnlineStatus' && !nextVal ? { showLastSeen: false } : {}),
+                          ...(item.key === 'showLastSeenAndReadReceipts'
+                            ? {
+                                showLastSeen: nextVal,
+                                showOnlineStatus: nextVal,
+                                showReadReceipts: nextVal
+                              }
+                            : {}),
+                          ...(item.key === 'showOnlineStatus' && !nextVal
+                            ? { showLastSeen: false, showLastSeenAndReadReceipts: false }
+                            : {}),
                           ...(item.key === 'isTeenAccount' && nextVal
                             ? { showPublicViewCounts: false }
                             : {}),

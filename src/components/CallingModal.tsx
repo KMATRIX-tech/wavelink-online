@@ -1841,6 +1841,16 @@ export const CallingModal: React.FC<CallingModalProps> = ({
             } catch {
               // ignore
             }
+            if (meta.recipientId && meta.recipientId !== resolvedCallerUid) {
+              const dmConversationId = `dm_${[resolvedCallerUid, meta.recipientId].sort().join('_')}`;
+              triggerOneSignalNotifyNonBlocking({
+                type: 'missed_call',
+                conversationId: dmConversationId,
+                recipientUid: meta.recipientId,
+                callId: activeCallId,
+                callType: normalizedMode,
+              });
+            }
           }
         }, 20000);
 

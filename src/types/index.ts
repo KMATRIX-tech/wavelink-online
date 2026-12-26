@@ -195,6 +195,7 @@ export interface UserPrivacySettings {
   whoCanFollow?: 'everyone' | 'followers' | 'none';
   sparkVisibility: 'everyone' | 'followers';
   showReadReceipts: boolean;
+  showLastSeenAndReadReceipts?: boolean;
   allowSearchByEmail: boolean;
   showAchievementsAndChallenges?: boolean;
   showPublicViewCounts?: boolean;
@@ -839,6 +840,8 @@ export interface ChannelMessage {
   reportCount?: number;
   reportedBy?: string[];
   readBy?: string[];
+  deliveredAt?: any;
+  readAt?: any;
   lastSeenAt?: string;
   expiresAt?: string;
   timestamp?: any;

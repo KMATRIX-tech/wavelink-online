@@ -13,6 +13,8 @@ import {
 } from '../utils/userSearch';
 import {
   collection,
+  doc,
+  onSnapshot,
   query,
   getDocs,
   where,
@@ -29,6 +31,7 @@ import {
   Plus,
   X,
   Search,
+  Check,
   CheckCheck,
   Mic,
   ArrowLeft,
@@ -44,11 +47,21 @@ import {
   listenUserChats,
   resolveOtherParticipantId,
   markChatRead,
+  markMessagesDelivered,
+  markIncomingChatDelivered,
+  markMessagesRead,
   repairChatLastMessage,
   getMessagePreviewText
 } from '../services/chatService';
-import { formatPresenceSubtitle } from '../utils/presenceFormat';
+import {
+  formatPresenceSubtitle,
+  formatPresenceTime12h,
+  isUserOnlineFromLastSeen,
+  canUserShareLastSeenAndReceipts,
+  parseTimestampToMs
+} from '../utils/presenceFormat';
 import { useLanguage } from '../context/LanguageContext';
+import { triggerOneSignalNotifyNonBlocking } from '../services/nativePushService';
 
 interface ChatChannelsViewProps {
   onOpenCall: (type: 'video' | 'voice', recipient?: CallRecipient) => void;
@@ -166,6 +179,8 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const [fullscreenMedia, setFullscreenMedia] = useState<{ type: 'image' | 'video'; url: string } | null>(null);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [voiceRecordSeconds, setVoiceRecordSeconds] = useState(0);
+  const [presenceNow, setPresenceNow] = useState<number>(() => Date.now());
+  const [livePeerProfile, setLivePeerProfile] = useState<UserProfile | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -175,9 +190,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const voiceTimerRef = useRef<number | null>(null);
   const repairedChatIdsRef = useRef<Set<string>>(new Set());
   const requestedPeerIdsRef = useRef<Set<string>>(new Set());
+  const deliveredChatKeysRef = useRef<Set<string>>(new Set());
+  const deliveredMsgIdsRef = useRef<Set<string>>(new Set());
+  const readMsgIdsRef = useRef<Set<string>>(new Set());
+  const latestMsgsRef = useRef<LocalChatMessage[]>([]);
 
   const activeChannel = activeConversationId;
   const isGroupChat = Boolean(activeChannel && activeChannel.startsWith('group_'));
+  const myPrivacyAllowsReceipts = canUserShareLastSeenAndReceipts(userProfile);
 
   // Build quick lookup map from shared live users list + cached peer lookups
   const usersById = useMemo(() => {
@@ -208,7 +228,17 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     };
   }, []);
 
-  // Load user chats for inbox
+  // Lightweight 30s tick so "online" transitions to "Last seen..." smoothly after 90s
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setPresenceNow(Date.now());
+      }
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Load user chats for inbox & mark newly received incoming chats as delivered
   useEffect(() => {
     if (!currentUser?.uid) return;
     setInboxError(null);
@@ -222,6 +252,27 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         });
         setConversations(sorted);
         setInboxError(null);
+
+        // Mark incoming unread messages delivered once app receives them in inbox
+        sorted.forEach((convo: any) => {
+          const myUnreadMap = convo.unreadCounts || convo.unread || {};
+          const unreadCount = Number(myUnreadMap[currentUser.uid] || 0);
+          if (
+            convo.id &&
+            convo.lastSenderId &&
+            convo.lastSenderId !== currentUser.uid &&
+            unreadCount > 0
+          ) {
+            const key = `${convo.id}:${convo.lastMessageAt || convo.updatedAt || unreadCount}`;
+            if (!deliveredChatKeysRef.current.has(key)) {
+              deliveredChatKeysRef.current.add(key);
+              markIncomingChatDelivered(currentUser.uid, convo.id).catch((err) => {
+                deliveredChatKeysRef.current.delete(key);
+                setInboxError(getReadableError(err));
+              });
+            }
+          }
+        });
       },
       (err: any) => {
         setInboxError(getReadableError(err));
@@ -277,10 +328,40 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     return resolveOtherParticipantId(activeConvoObj || activeChannel, currentUser.uid);
   }, [activeChannel, activeConvoObj, isGroupChat, currentUser?.uid]);
 
-  // Keep activeRecipient synced from live users map
+  // Listen ONLY to the single user whose chat is currently open (no global presence listener)
+  useEffect(() => {
+    if (!activeOtherUid || isGroupChat) {
+      setLivePeerProfile(null);
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'users', activeOtherUid),
+      (snap) => {
+        if (!snap.exists()) return;
+        const prof = { id: snap.id, ...(snap.data() as any) } as UserProfile;
+        setLivePeerProfile(prof);
+        setActiveRecipient(prof);
+        setResolvedPeerProfiles((prev) => ({ ...prev, [prof.id]: prof }));
+      },
+      (err) => {
+        setChatError(getReadableError(err));
+      }
+    );
+    return () => {
+      try {
+        unsub();
+      } catch {}
+    };
+  }, [activeOtherUid, isGroupChat]);
+
+  // Keep activeRecipient synced from cached profiles before single-user snapshot arrives
   useEffect(() => {
     if (!activeOtherUid) {
       setActiveRecipient(null);
+      return;
+    }
+    if (livePeerProfile && livePeerProfile.id === activeOtherUid) {
+      setActiveRecipient(livePeerProfile);
       return;
     }
     const fromMap = usersById.get(activeOtherUid);
@@ -296,19 +377,52 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         })
         .catch(() => {});
     }
-  }, [activeOtherUid, usersById]);
+  }, [activeOtherUid, usersById, livePeerProfile]);
 
-  // Load messages when an active chat is selected (and mark unread as 0)
+  // Helper to mark current chat's incoming unread messages as read (single batch) & clear unread count
+  const flushReadAndUnread = (msgs: LocalChatMessage[]) => {
+    if (!currentUser?.uid || isGroupChat || !activeOtherUid) return;
+    if (document.visibilityState !== 'visible') return;
+
+    const myUnreadMap = activeConvoObj?.unreadCounts || activeConvoObj?.unread || {};
+    const myUnreadCount = Number(myUnreadMap[currentUser.uid] || 0);
+    if (myUnreadCount > 0) {
+      markChatRead(currentUser.uid, activeOtherUid).catch((err) => {
+        setChatError(`Could not clear unread count: ${getReadableError(err)}`);
+      });
+    }
+
+    if (!myPrivacyAllowsReceipts) return;
+    const toMarkRead = msgs.filter(
+      (m) =>
+        m.id &&
+        m.senderId &&
+        m.senderId !== currentUser.uid &&
+        !m.readAt &&
+        !readMsgIdsRef.current.has(m.id)
+    );
+    if (toMarkRead.length > 0) {
+      toMarkRead.forEach((m) => readMsgIdsRef.current.add(m.id));
+      markMessagesRead(currentUser.uid, activeOtherUid, toMarkRead).catch((err) => {
+        toMarkRead.forEach((m) => readMsgIdsRef.current.delete(m.id));
+        setChatError(`Could not send read receipt: ${getReadableError(err)}`);
+      });
+    }
+  };
+
+  // Load messages when an active chat is selected
   useEffect(() => {
     if (!activeChannel || !currentUser?.uid) {
       setServerMessages([]);
       setPendingMessages([]);
+      latestMsgsRef.current = [];
       setActiveGroup(null);
       setChatError(null);
       return;
     }
 
     setPendingMessages([]);
+    latestMsgsRef.current = [];
     setChatError(null);
 
     if (isGroupChat) {
@@ -319,8 +433,6 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           }
         })
         .catch(() => {});
-    } else if (activeOtherUid) {
-      void markChatRead(currentUser.uid, activeOtherUid);
     }
 
     const peerOrGroupId = isGroupChat ? activeChannel : activeOtherUid || activeChannel;
@@ -333,14 +445,55 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           timestamp: m.timestamp || m.createdAt || new Date().toISOString(),
           isSending: false
         }));
+        latestMsgsRef.current = cleaned;
         setServerMessages(cleaned);
         setChatError(null);
-        // Remove any local pending/sending messages that now exist on the server
         const serverIds = new Set(cleaned.map((m) => m.id));
         setPendingMessages((prev) => prev.filter((pm) => !serverIds.has(pm.id)));
+
         if (!isGroupChat && activeOtherUid) {
-          void markChatRead(currentUser.uid, activeOtherUid);
+          // 1) Mark incoming messages delivered even if tab is hidden or read receipts are off
+          const toDeliver = cleaned.filter(
+            (m) =>
+              m.id &&
+              m.senderId &&
+              m.senderId !== currentUser.uid &&
+              !m.deliveredAt &&
+              !deliveredMsgIdsRef.current.has(m.id)
+          );
+          if (toDeliver.length > 0) {
+            toDeliver.forEach((m) => deliveredMsgIdsRef.current.add(m.id));
+            markMessagesDelivered(currentUser.uid, activeOtherUid, toDeliver).catch((err) => {
+              toDeliver.forEach((m) => deliveredMsgIdsRef.current.delete(m.id));
+              setChatError(`Could not update delivery status: ${getReadableError(err)}`);
+            });
+          }
+
+          // 2) Clear unread & set readAt in one batch only while chat is open and visible
+          if (document.visibilityState === 'visible') {
+            markChatRead(currentUser.uid, activeOtherUid).catch((err) => {
+              setChatError(`Could not clear unread count: ${getReadableError(err)}`);
+            });
+            if (myPrivacyAllowsReceipts) {
+              const toMarkRead = cleaned.filter(
+                (m) =>
+                  m.id &&
+                  m.senderId &&
+                  m.senderId !== currentUser.uid &&
+                  !m.readAt &&
+                  !readMsgIdsRef.current.has(m.id)
+              );
+              if (toMarkRead.length > 0) {
+                toMarkRead.forEach((m) => readMsgIdsRef.current.add(m.id));
+                markMessagesRead(currentUser.uid, activeOtherUid, toMarkRead).catch((err) => {
+                  toMarkRead.forEach((m) => readMsgIdsRef.current.delete(m.id));
+                  setChatError(`Could not send read receipt: ${getReadableError(err)}`);
+                });
+              }
+            }
+          }
         }
+
         setTimeout(() => {
           messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
         }, 50);
@@ -350,12 +503,20 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       }
     );
 
+    const handleVis = () => {
+      if (document.visibilityState === 'visible' && latestMsgsRef.current.length > 0) {
+        flushReadAndUnread(latestMsgsRef.current);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVis);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVis);
       try {
         unsubMsgs?.();
       } catch {}
     };
-  }, [activeChannel, activeOtherUid, currentUser?.uid, isGroupChat]);
+  }, [activeChannel, activeOtherUid, currentUser?.uid, isGroupChat, myPrivacyAllowsReceipts]);
 
   // Merge server messages + unsaved/failed local messages (deduplicated by id)
   const messages = useMemo(() => {
@@ -468,6 +629,25 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
           m.id === msgId ? { ...m, isSending: false, hasFailed: false, errorText: undefined } : m
         )
       );
+
+      // Dispatch Web Push notification to recipient for direct messages
+      if (!isGroupChat && targetUid && targetUid !== currentUser.uid) {
+        const pushType =
+          mediaPayload?.type === 'image'
+            ? 'photo'
+            : mediaPayload?.type === 'video'
+            ? 'video'
+            : mediaPayload?.type === 'audio'
+            ? 'voice'
+            : 'message';
+        triggerOneSignalNotifyNonBlocking({
+          type: pushType,
+          recipientUid: targetUid,
+          conversationId: activeChannel,
+          title: localMsg.senderName,
+          body: text || displayText
+        });
+      }
     } catch (err) {
       const errText = getReadableError(err);
       console.error('[WaveLink Chat Send Error]:', err);
@@ -640,6 +820,33 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
     [conversations]
   );
 
+  // Identify my last message ID for displaying the "Seen 3:42 PM" label
+  const lastOwnMessageId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.senderId === currentUser?.uid && !messages[i]?.hasFailed) {
+        return messages[i].id;
+      }
+    }
+    return '';
+  }, [messages, currentUser?.uid]);
+
+  const activePeerAllowsPresence = canUserShareLastSeenAndReceipts(activeRecipient);
+  const canShowActivePeerPresence = Boolean(
+    !isGroupChat && activeRecipient && myPrivacyAllowsReceipts && activePeerAllowsPresence
+  );
+  const isActivePeerOnline = Boolean(
+    canShowActivePeerPresence && isUserOnlineFromLastSeen(activeRecipient, presenceNow)
+  );
+  const activePeerSubtitle = canShowActivePeerPresence
+    ? formatPresenceSubtitle({
+        isOnline: isActivePeerOnline,
+        lastSeenIso: activeRecipient?.lastSeen || activeRecipient?.lastSeenAt,
+        showLastSeen: true,
+        nowMs: presenceNow,
+        language
+      })
+    : '';
+
   // Group messages by date
   const groupedMessages: { dateLabel: string; messages: LocalChatMessage[] }[] = [];
   messages.forEach((m) => {
@@ -706,6 +913,21 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               const timeStr = formatConvoTime(convo.lastMessageAt || convo.updatedAt);
               const myUnreadMap = convo.unreadCounts || convo.unread || {};
               const unread = currentUser?.uid ? Number(myUnreadMap[currentUser.uid] || 0) : 0;
+              const showPeerPresence = Boolean(
+                peerProfile && myPrivacyAllowsReceipts && canUserShareLastSeenAndReceipts(peerProfile)
+              );
+              const peerOnline = Boolean(
+                showPeerPresence && isUserOnlineFromLastSeen(peerProfile, presenceNow)
+              );
+              const peerPresenceText = showPeerPresence
+                ? formatPresenceSubtitle({
+                    isOnline: peerOnline,
+                    lastSeenIso: peerProfile?.lastSeen || peerProfile?.lastSeenAt,
+                    showLastSeen: true,
+                    nowMs: presenceNow,
+                    language
+                  })
+                : '';
 
               return (
                 <div
@@ -715,15 +937,23 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     isSelected ? 'bg-[var(--bg-subtle)]' : 'hover:bg-[var(--bg-subtle)]/50'
                   }`}
                 >
-                  <Avatar
-                    uid={otherUid || convo.id}
-                    src={photo}
-                    alt={title}
-                    fallbackName={title}
-                    targetProfile={peerProfile}
-                    size={48}
-                    className="shrink-0 rounded-full"
-                  />
+                  <div className="relative shrink-0">
+                    <Avatar
+                      uid={otherUid || convo.id}
+                      src={photo}
+                      alt={title}
+                      fallbackName={title}
+                      targetProfile={peerProfile}
+                      size={48}
+                      className="shrink-0 rounded-full"
+                    />
+                    {peerOnline && (
+                      <span
+                        aria-label="online"
+                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-surface)]"
+                      />
+                    )}
+                  </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="text-sm font-bold text-[var(--text-primary)] truncate">{title}</h4>
@@ -739,6 +969,17 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         </span>
                       )}
                     </div>
+                    {peerPresenceText && (
+                      <p
+                        className={`text-[10px] mt-0.5 truncate ${
+                          peerOnline
+                            ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {peerPresenceText}
+                      </p>
+                    )}
                   </div>
                 </div>
               );
@@ -770,26 +1011,36 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                 >
                   <ArrowLeft size={20} />
                 </button>
-                <Avatar
-                  uid={activeOtherUid || activeChannel}
-                  src={getRecipientPhoto()}
-                  alt={getRecipientName()}
-                  fallbackName={getRecipientName()}
-                  targetProfile={activeRecipient || undefined}
-                  size={38}
-                  className="shrink-0 rounded-full"
-                />
+                <div className="relative shrink-0">
+                  <Avatar
+                    uid={activeOtherUid || activeChannel}
+                    src={getRecipientPhoto()}
+                    alt={getRecipientName()}
+                    fallbackName={getRecipientName()}
+                    targetProfile={activeRecipient || undefined}
+                    size={38}
+                    className="shrink-0 rounded-full"
+                  />
+                  {isActivePeerOnline && (
+                    <span
+                      aria-label="online"
+                      className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-surface)]"
+                    />
+                  )}
+                </div>
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-[var(--text-primary)] truncate">{getRecipientName()}</h3>
-                  <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                    {activeRecipient
-                      ? formatPresenceSubtitle({
-                          isOnline: Boolean(activeRecipient.isOnline),
-                          lastSeenIso: activeRecipient.lastSeen || activeRecipient.lastSeenAt,
-                          language
-                        })
-                      : ''}
-                  </p>
+                  {activePeerSubtitle && (
+                    <p
+                      className={`text-[11px] truncate ${
+                        isActivePeerOnline
+                          ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {activePeerSubtitle}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -899,27 +1150,53 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                         </div>
 
                         {/* Time & status ticks */}
-                        <div className="flex items-center gap-1.5 mt-1 px-1 flex-wrap justify-end">
-                          <span className="text-[10px] font-mono text-[var(--text-secondary)]">{timeStr}</span>
-                          {isOwn && (
-                            <span className="text-[var(--accent-primary)] flex items-center gap-1">
-                              {msg.hasFailed ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleRetryFailed(msg)}
-                                  className="text-[10px] font-bold text-rose-500 flex items-center gap-1 hover:underline cursor-pointer"
-                                >
-                                  <AlertTriangle size={12} />
-                                  <span>{msg.errorText ? `Not sent (${msg.errorText}) — Retry` : 'Not sent, tap to retry'}</span>
-                                </button>
-                              ) : isPending ? (
-                                <Clock size={12} className="text-[var(--text-secondary)]" />
-                              ) : (
-                                <CheckCheck size={13} />
+                        {(() => {
+                          const canShowReadState = Boolean(
+                            myPrivacyAllowsReceipts && activePeerAllowsPresence
+                          );
+                          const readAtMs = canShowReadState
+                            ? parseTimestampToMs(msg.readAt)
+                            : null;
+                          const isRead = Boolean(readAtMs);
+                          const isDelivered = Boolean(msg.deliveredAt || isRead);
+                          const showSeenLabel = Boolean(
+                            isOwn && msg.id === lastOwnMessageId && readAtMs
+                          );
+                          return (
+                            <div className="flex flex-col items-end mt-1 px-1">
+                              <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                                <span className="text-[10px] font-mono text-[var(--text-secondary)]">{timeStr}</span>
+                                {isOwn && (
+                                  <span className="flex items-center gap-1">
+                                    {msg.hasFailed ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRetryFailed(msg)}
+                                        className="text-[10px] font-bold text-rose-500 flex items-center gap-1 hover:underline cursor-pointer"
+                                      >
+                                        <AlertTriangle size={12} />
+                                        <span>{msg.errorText ? `Not sent (${msg.errorText}) — Retry` : 'Not sent, tap to retry'}</span>
+                                      </button>
+                                    ) : isPending ? (
+                                      <Clock size={12} className="text-[var(--text-secondary)]" />
+                                    ) : isRead ? (
+                                      <CheckCheck size={14} className="text-sky-500" aria-label="Read" />
+                                    ) : isDelivered ? (
+                                      <CheckCheck size={14} className="text-[var(--text-secondary)]" aria-label="Delivered" />
+                                    ) : (
+                                      <Check size={13} className="text-[var(--text-secondary)]" aria-label="Sent" />
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                              {showSeenLabel && readAtMs && (
+                                <span className="text-[10px] text-sky-500 font-medium mt-0.5">
+                                  Seen {formatPresenceTime12h(readAtMs)}
+                                </span>
                               )}
-                            </span>
-                          )}
-                        </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     );
                   })}

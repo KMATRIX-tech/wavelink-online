@@ -29,8 +29,11 @@ export interface OneSignalDiagnostics {
 export type OneSignalNotifyType =
   | 'message'
   | 'photo'
+  | 'video'
   | 'voice'
+  | 'file'
   | 'call'
+  | 'missed_call'
   | 'follow'
   | 'post_like'
   | 'post_reaction'
@@ -73,6 +76,7 @@ let cachedSubscribedEndpoint: string | null =
   typeof window !== 'undefined' ? localStorage.getItem(PUSH_ENDPOINT_STORAGE_KEY) : null;
 let cachedLastError: string | null = null;
 let cachedServerVapidOk = true;
+let inFlightSyncPromise: Promise<void> | null = null;
 
 function emitPushStateChange(): void {
   const state = {
@@ -576,45 +580,70 @@ export async function syncExistingPushSubscription(uid?: string): Promise<void> 
     !('serviceWorker' in navigator) ||
     !('PushManager' in window)
   ) {
+    cachedLastError = 'Web Push is not supported in this browser.';
     return;
   }
-  if (getBrowserPermission() !== 'granted') {
+  const perm = getBrowserPermission();
+  if (perm !== 'granted') {
     cachedSubscribedEndpoint = null;
+    if (perm === 'denied') {
+      cachedLastError = 'Notifications permission is blocked in browser settings.';
+    }
     emitPushStateChange();
     return;
   }
 
-  try {
-    const registration = await ensureServiceWorkerReady();
-    const activeSwScript = registration.active?.scriptURL || '';
-    if (activeSwScript && !activeSwScript.endsWith('/sw.js')) {
-      console.warn('[WaveLink Push] Replacing non-/sw.js Service Worker:', activeSwScript);
-      await registration.unregister().catch(() => {});
-      await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
-    }
-    const latestReg = await ensureServiceWorkerReady();
-    const existingSub = await latestReg.pushManager.getSubscription();
-    if (!existingSub) {
-      // Permission is granted but this specific device/browser has no active PushSubscription yet
-      cachedSubscribedEndpoint = null;
-      try {
-        localStorage.removeItem(PUSH_ENDPOINT_STORAGE_KEY);
-      } catch {
-        // ignore storage errors
-      }
-      emitPushStateChange();
-    }
-    const vapidPublicKey = await fetchVapidPublicKey();
-    if (!vapidPublicKey) return;
-
-    const subscription = await getOrCreateMatchingPushSubscription(latestReg, vapidPublicKey);
-    const saved = await persistSubscriptionOnBackend(targetUid, subscription);
-    if (!saved.ok) {
-      console.warn('[WaveLink Push] Background subscription sync failed:', saved.error);
-    }
-  } catch (err: any) {
-    console.warn('[WaveLink Push] Subscription sync notice:', err?.message || err);
+  if (inFlightSyncPromise) {
+    return inFlightSyncPromise;
   }
+
+  inFlightSyncPromise = (async () => {
+    try {
+      const registration = await ensureServiceWorkerReady();
+      const activeSwScript = registration.active?.scriptURL || '';
+      if (activeSwScript && !activeSwScript.endsWith('/sw.js')) {
+        console.warn('[WaveLink Push] Replacing non-/sw.js Service Worker:', activeSwScript);
+        await registration.unregister().catch(() => {});
+        await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+      }
+      const latestReg = await ensureServiceWorkerReady();
+      const existingSub = await latestReg.pushManager.getSubscription();
+      if (!existingSub) {
+        // Permission is granted but this specific device/browser has no active PushSubscription yet
+        cachedSubscribedEndpoint = null;
+        try {
+          localStorage.removeItem(PUSH_ENDPOINT_STORAGE_KEY);
+        } catch {
+          // ignore storage errors
+        }
+        emitPushStateChange();
+      }
+      const vapidPublicKey = await fetchVapidPublicKey();
+      if (!vapidPublicKey) {
+        cachedLastError = 'VAPID public key is unavailable from the server.';
+        emitPushStateChange();
+        return;
+      }
+
+      const subscription = await getOrCreateMatchingPushSubscription(latestReg, vapidPublicKey);
+      const saved = await persistSubscriptionOnBackend(targetUid, subscription);
+      if (!saved.ok) {
+        cachedLastError = saved.error || 'Failed to save push subscription to account.';
+        console.warn('[WaveLink Push] Background subscription sync failed:', saved.error);
+        emitPushStateChange();
+        return;
+      }
+      cachedLastError = null;
+    } catch (err: any) {
+      cachedLastError = err?.message || String(err) || 'Failed to sync push subscription.';
+      console.warn('[WaveLink Push] Subscription sync notice:', cachedLastError);
+      emitPushStateChange();
+    } finally {
+      inFlightSyncPromise = null;
+    }
+  })();
+
+  return inFlightSyncPromise;
 }
 
 export function getBrowserPermission(): NotificationPermission | 'unsupported' {

@@ -188,7 +188,8 @@ export async function sendMessage(fromUid, toUidOrChatId, text, extraFields = {}
 }
 
 /**
- * Resets the current user's unread count for a conversation to 0.
+ * Resets the current user's unread count for a conversation to 0 using merge.
+ * Throws on failure so the UI can display a short error.
  * @param {string} myUid
  * @param {string} otherUidOrChatId
  */
@@ -196,18 +197,95 @@ export async function markChatRead(myUid, otherUidOrChatId) {
   const cleanMyUid = String(myUid || '').trim();
   const chatId = getChatId(cleanMyUid, otherUidOrChatId);
   if (!cleanMyUid || !chatId) return;
-  try {
-    await setDoc(
-      doc(db, 'chats', chatId),
-      {
-        unreadCounts: { [cleanMyUid]: 0 },
-        unread: { [cleanMyUid]: 0 }
-      },
-      { merge: true }
-    );
-  } catch {
-    // non-fatal
-  }
+  await setDoc(
+    doc(db, 'chats', chatId),
+    {
+      unreadCounts: { [cleanMyUid]: 0 },
+      unread: { [cleanMyUid]: 0 }
+    },
+    { merge: true }
+  );
+}
+
+/**
+ * Sets `deliveredAt` in one merge batch for any incoming messages that don't have it yet.
+ * Never overwrites message text or other fields.
+ * @param {string} myUid
+ * @param {string} otherUidOrChatId
+ * @param {Array<Record<string, any>>} messages
+ * @returns {Promise<number>} Number of messages marked delivered
+ */
+export async function markMessagesDelivered(myUid, otherUidOrChatId, messages) {
+  const cleanMyUid = String(myUid || '').trim();
+  const chatId = getChatId(cleanMyUid, otherUidOrChatId);
+  if (!cleanMyUid || !chatId || !Array.isArray(messages) || messages.length === 0) return 0;
+
+  const toUpdate = messages.filter((m) => {
+    if (!m || !m.id) return false;
+    const sender = m.senderId || m.from || '';
+    return sender && sender !== cleanMyUid && !m.deliveredAt;
+  });
+  if (toUpdate.length === 0) return 0;
+
+  const batch = writeBatch(db);
+  const slice = toUpdate.slice(-200);
+  slice.forEach((m) => {
+    const ref = doc(db, 'chats', chatId, 'messages', m.id);
+    batch.set(ref, { deliveredAt: serverTimestamp() }, { merge: true });
+  });
+  await batch.commit();
+  return slice.length;
+}
+
+/**
+ * Fetches recent incoming messages in a chat and marks any missing `deliveredAt`
+ * in one batch (used when the recipient's app loads or receives a message in inbox).
+ * @param {string} myUid
+ * @param {string} chatId
+ * @returns {Promise<number>}
+ */
+export async function markIncomingChatDelivered(myUid, chatId) {
+  const cleanMyUid = String(myUid || '').trim();
+  const cleanChatId = String(chatId || '').trim();
+  if (!cleanMyUid || !cleanChatId) return 0;
+  const messagesRef = collection(db, 'chats', cleanChatId, 'messages');
+  const snap = await getDocs(query(messagesRef, orderBy('createdAt', 'desc'), limit(20)));
+  if (snap.empty) return 0;
+  const incoming = snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }));
+  return markMessagesDelivered(cleanMyUid, cleanChatId, incoming);
+}
+
+/**
+ * Sets `readAt` (and `deliveredAt` if missing) in one merge batch for unread incoming messages.
+ * Never overwrites message text or other fields.
+ * @param {string} myUid
+ * @param {string} otherUidOrChatId
+ * @param {Array<Record<string, any>>} messages
+ * @returns {Promise<number>} Number of messages marked read
+ */
+export async function markMessagesRead(myUid, otherUidOrChatId, messages) {
+  const cleanMyUid = String(myUid || '').trim();
+  const chatId = getChatId(cleanMyUid, otherUidOrChatId);
+  if (!cleanMyUid || !chatId || !Array.isArray(messages) || messages.length === 0) return 0;
+
+  const toUpdate = messages.filter((m) => {
+    if (!m || !m.id) return false;
+    const sender = m.senderId || m.from || '';
+    return sender && sender !== cleanMyUid && !m.readAt;
+  });
+  if (toUpdate.length === 0) return 0;
+
+  const batch = writeBatch(db);
+  const slice = toUpdate.slice(-200);
+  slice.forEach((m) => {
+    const ref = doc(db, 'chats', chatId, 'messages', m.id);
+    const patch = m.deliveredAt
+      ? { readAt: serverTimestamp() }
+      : { readAt: serverTimestamp(), deliveredAt: serverTimestamp() };
+    batch.set(ref, patch, { merge: true });
+  });
+  await batch.commit();
+  return slice.length;
 }
 
 /**
@@ -280,6 +358,8 @@ export function listenMessages(uidA, uidBOrChatId, callback, onError, maxMessage
         const to = data.to || data.receiverId || '';
         const rawTime = data.createdAt || data.timestamp || data.clientCreatedAt || null;
         const isoTime = rawTime ? normalizeFirestoreTimestamp(rawTime) : new Date().toISOString();
+        const deliveredIso = data.deliveredAt ? normalizeFirestoreTimestamp(data.deliveredAt) : undefined;
+        const readIso = data.readAt ? normalizeFirestoreTimestamp(data.readAt) : undefined;
         return {
           ...data,
           id: docSnap.id,
@@ -290,6 +370,8 @@ export function listenMessages(uidA, uidBOrChatId, callback, onError, maxMessage
           text: typeof data.text === 'string' ? data.text : '',
           createdAt: isoTime,
           timestamp: isoTime,
+          ...(deliveredIso ? { deliveredAt: deliveredIso } : {}),
+          ...(readIso ? { readAt: readIso } : {}),
           _hasPendingWrites: docSnap.metadata.hasPendingWrites,
           _fromCache: docSnap.metadata.fromCache
         };

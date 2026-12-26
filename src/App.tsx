@@ -2375,9 +2375,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 
   useEffect(() => {
     if (!currentUser?.uid) return;
-    loginOneSignalUser(currentUser.uid)
-      .then(() => resyncOneSignalPermissionAndSubscription(currentUser.uid))
-      .catch(() => {});
+    loginOneSignalUser(currentUser.uid).catch(() => {});
   }, [currentUser?.uid]);
 
   // Subscribe to foreground FCM pushes and render a clean in-app banner when the tab is open & visible

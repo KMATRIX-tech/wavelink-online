@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { awardProgressionAction } from '../services/progressionService';
 import {
   User as FirebaseUser,
@@ -43,6 +43,12 @@ import {
   isRealUserPhotoUrl
 } from '../firebase';
 import { startUsersLiveSync, stopUsersLiveSync } from '../utils/userSearch';
+import { canUserShareLastSeenAndReceipts } from '../utils/presenceFormat';
+import {
+  extractBestFirestorePhoto,
+  runProfilePhotoSelfCheck,
+  verifyAndPersistProfilePhoto
+} from '../utils/profilePhotoSelfCheck';
 import { migrateDataUrlImageToCloudinary } from '../utils/mediaStorage';
 import {
   apiFetch,
@@ -957,13 +963,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             : data.role || 'user';
         const isEffectiveAdmin = effectiveRole === 'admin';
 
-        // Always prefer a real login photo ONLY when Firestore has neither photoURL nor avatar
-        const bestPhotoUrl = getBestAuthUserPhotoUrl(user, data);
-        const existingFsPhoto = isRealUserPhotoUrl(data.photoURL)
-          ? data.photoURL
-          : isRealUserPhotoUrl((data as any).avatar)
-          ? String((data as any).avatar)
-          : '';
+        // Always check ALL Firestore photo fields first — never overwrite a real Firestore photo with Auth/cache!
+        const existingFsPhoto = extractBestFirestorePhoto(data as Record<string, any>);
+        const bestPhotoUrl = existingFsPhoto || getBestAuthUserPhotoUrl(user, data);
         const shouldPersistRealPhoto =
           !existingFsPhoto && isRealUserPhotoUrl(bestPhotoUrl);
 
@@ -1059,11 +1061,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             oneTimeRepairPatch.usernameLower = derivedHandleForRepair;
             resolvedUsernameLower = derivedHandleForRepair;
           }
-          if (
-            (!String(data.photoURL || '').trim() || isPlaceholderAvatarUrl(data.photoURL)) &&
-            isRealUserPhotoUrl(bestPhotoUrl)
-          ) {
+          if (!existingFsPhoto && isRealUserPhotoUrl(bestPhotoUrl)) {
             oneTimeRepairPatch.photoURL = bestPhotoUrl;
+            oneTimeRepairPatch.avatar = bestPhotoUrl;
+            oneTimeRepairPatch.profilePicture = bestPhotoUrl;
+            oneTimeRepairPatch.avatarUrl = bestPhotoUrl;
           }
           if (!data.email && resolvedEmail) {
             oneTimeRepairPatch.email = resolvedEmail;
@@ -1144,9 +1146,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               ? { usernameLower: resolvedUsernameLower }
               : {}),
             ...(!existingFsPhoto && isRealUserPhotoUrl(bestPhotoUrl)
-              ? { photoURL: bestPhotoUrl, avatar: bestPhotoUrl }
-              : !data.photoURL
-              ? { photoURL: '' }
+              ? {
+                  photoURL: bestPhotoUrl,
+                  avatar: bestPhotoUrl,
+                  profilePicture: bestPhotoUrl,
+                  avatarUrl: bestPhotoUrl
+                }
               : {}),
             ...oneTimeRepairPatch,
             loginStreak: rewardFields.loginStreak,
@@ -1222,7 +1227,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const hasLegacyPhoto =
       isLegacyDataImage(profile.photoURL) ||
       isStaleBlobOrBadUrl(profile.photoURL) ||
-      (typeof profile.photoURL === 'string' && profile.photoURL.trim().length >= 500);
+      (typeof profile.photoURL === 'string' && profile.photoURL.trim().length >= 1000);
     const hasLegacyCover =
       isLegacyDataImage(profile.coverImageUrl) || isStaleBlobOrBadUrl(profile.coverImageUrl);
     const hasLegacyChatThemes = Boolean(
@@ -1259,14 +1264,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             maxHeight: 512,
             targetMaxBytes: 240 * 1024
           });
-          patch.photoURL = sanitizeAvatarUrlForFirestore(uploadedUrl, uid);
+          const migrated = sanitizeAvatarUrlForFirestore(uploadedUrl, uid);
+          patch.photoURL = migrated;
+          patch.avatar = migrated;
+          patch.profilePicture = migrated;
+          patch.avatarUrl = migrated;
         } catch {
           // Leave untouched if offline; retry next session
           migratedMediaProfileUids.delete(uid);
         }
-      } else {
-        patch.photoURL = getBestAuthUserPhotoUrl(user, profile);
       }
+      // Never overwrite an existing https:// photoURL with Auth or cached fallback here
     }
 
     if (hasLegacyCover) {
@@ -1605,10 +1613,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         setIsLoading(false);
 
-        // Synchronize full existing profile from Firestore in the background without blocking UI
-        syncUserProfileDoc(user).catch((err) => {
-          console.warn('Profile sync notice:', err);
-        });
+        // Synchronize full existing profile from Firestore & run the in-app photo self-check on every sign-in
+        syncUserProfileDoc(user)
+          .then(() =>
+            runProfilePhotoSelfCheck({
+              user,
+              screenPhotoUrl: null,
+              fallbackDisplayName: user.displayName,
+              fallbackUsername: null
+            })
+          )
+          .then((checkRes) => {
+            if (!checkRes) return;
+            showGlobalToast(checkRes.message);
+            if (checkRes.photoURL) {
+              setUserProfile((prev) => {
+                if (!prev) return prev;
+                const updated = {
+                  ...prev,
+                  photoURL: checkRes.photoURL,
+                  avatar: checkRes.photoURL,
+                  profilePicture: checkRes.photoURL,
+                  avatarUrl: checkRes.photoURL
+                } as UserProfile;
+                setCachedUserProfile(user.uid, updated);
+                return updated;
+              });
+            }
+          })
+          .catch((err) => {
+            console.warn('Profile sync notice:', err);
+          });
 
         // Only verify server-side admin session on mount if verified owner email or owner token is present
         if (isVerifiedOwnerEmail || hasOwnerSessionToken) {
@@ -1664,18 +1699,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               if (canonicalRole === 'admin' || canonicalRole === 'sub_admin') {
                 setServerVerifiedRole(canonicalRole);
               }
-              const bestSnapPhoto = getBestAuthUserPhotoUrl(user, snapData);
-              const snapHasRealPhoto =
-                isRealUserPhotoUrl(snapData.photoURL) ||
-                isRealUserPhotoUrl((snapData as any).avatar);
-              if (!snapHasRealPhoto && isRealUserPhotoUrl(bestSnapPhoto)) {
+              const fsSnapPhoto = extractBestFirestorePhoto(snapData as Record<string, any>);
+              const bestSnapPhoto = fsSnapPhoto || getBestAuthUserPhotoUrl(user, snapData);
+              if (!fsSnapPhoto && isRealUserPhotoUrl(bestSnapPhoto)) {
                 setDoc(
                   userDocRef,
-                  { photoURL: bestSnapPhoto, avatar: bestSnapPhoto, updatedAt: new Date().toISOString() },
+                  {
+                    photoURL: bestSnapPhoto,
+                    avatar: bestSnapPhoto,
+                    profilePicture: bestSnapPhoto,
+                    avatarUrl: bestSnapPhoto,
+                    updatedAt: new Date().toISOString()
+                  },
                   { merge: true }
                 ).catch(() => {});
               }
-              setUserProfile({
+              const nextSnapProfile: UserProfile = {
                 ...snapData,
                 photoURL: bestSnapPhoto,
                 isPro: Boolean(snapData.isPro || snapData.isVerifiedByAdmin || isSnapAdmin),
@@ -1691,7 +1730,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 lastDailyRewardAmount: snapData.lastDailyRewardAmount ?? localReward?.lastDailyRewardAmount ?? 10,
                 totalLoginDays: Math.max(snapData.totalLoginDays ?? 0, localReward?.totalLoginDays ?? 1),
                 pointTransactions: mergedTxs
-              });
+              };
+              setUserProfile(nextSnapProfile);
+              setCachedUserProfile(user.uid, nextSnapProfile);
 
               // Automatically add inviter from invite link (?invite=<uid>) to my contacts once authenticated
               try {
@@ -1729,16 +1770,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Start the single shared live listener on the `users` collection once signed in
         startUsersLiveSync();
 
-        // Heartbeat for online status (written at most once every 2 minutes)
-        if (presenceInterval) clearInterval(presenceInterval);
-        presenceInterval = setInterval(() => {
-          const nowIso = new Date().toISOString();
-          setDoc(
-            userDocRef,
-            { isOnline: true, lastSeen: nowIso, lastSeenAt: nowIso },
-            { merge: true }
-          ).catch(() => {});
-        }, 120000);
+        if (presenceInterval) {
+          clearInterval(presenceInterval);
+          presenceInterval = null;
+        }
       } else {
         stopUsersLiveSync();
         if (unsubscribeDoc) {
@@ -1770,6 +1805,77 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
   }, []);
+
+  // Presence heartbeat: write lastSeen every 60s while app is open & visible (and on open/hide/pagehide),
+  // strictly skipped when "Show last seen and read receipts" is turned off.
+  const canShareOwnPresence = canUserShareLastSeenAndReceipts(userProfile);
+  const lastPresenceErrToastRef = useRef<number>(0);
+
+  useEffect(() => {
+    const uid = currentUser?.uid;
+    if (!uid || !canShareOwnPresence || typeof window === 'undefined') return;
+
+    const userDocRef = doc(db, 'users', uid);
+
+    const reportPresenceWriteError = (err: unknown) => {
+      const now = Date.now();
+      if (now - lastPresenceErrToastRef.current > 5 * 60 * 1000) {
+        lastPresenceErrToastRef.current = now;
+        const msg = err instanceof Error ? err.message : String(err || 'Could not update online status');
+        showGlobalToast(`Status sync error: ${msg}`);
+      }
+    };
+
+    const writeLastSeenOnly = () => {
+      if (document.visibilityState !== 'visible') return;
+      const nowIso = new Date().toISOString();
+      setDoc(userDocRef, { lastSeen: nowIso }, { merge: true }).catch(reportPresenceWriteError);
+    };
+
+    const writeOnlineOnOpen = () => {
+      if (document.visibilityState !== 'visible') return;
+      const nowIso = new Date().toISOString();
+      setDoc(userDocRef, { lastSeen: nowIso, isOnline: true }, { merge: true }).catch(
+        reportPresenceWriteError
+      );
+    };
+
+    const writeOfflineNow = () => {
+      const nowIso = new Date().toISOString();
+      setDoc(userDocRef, { lastSeen: nowIso, isOnline: false }, { merge: true }).catch(() => {});
+    };
+
+    // Write immediately on app open
+    writeOnlineOnOpen();
+
+    // Write only lastSeen every 60s while open and visible
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        writeLastSeenOnly();
+      }
+    }, 60_000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        writeOfflineNow();
+      } else {
+        writeOnlineOnOpen();
+      }
+    };
+
+    const handlePageHide = () => {
+      writeOfflineNow();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [currentUser?.uid, canShareOwnPresence]);
 
   // Defensive network retry helper for transient Firebase Auth connection errors
   const withAuthNetworkRetry = async <T,>(fn: () => Promise<T>, maxRetries = 1): Promise<T> => {
@@ -2322,8 +2428,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           });
         }
         const safePhotoUrl = sanitizeAvatarUrlForFirestore(nextPhotoUrl, activeUser.uid);
+        const persistCheck = await verifyAndPersistProfilePhoto({
+          user: activeUser,
+          newPhotoUrl: safePhotoUrl
+        });
+        showGlobalToast(persistCheck.message);
+        if (persistCheck.status === 'failed') {
+          throw new Error(persistCheck.error || persistCheck.message);
+        }
         updatePayload.photoURL = safePhotoUrl;
         updatePayload.avatar = safePhotoUrl;
+        updatePayload.profilePicture = safePhotoUrl;
+        updatePayload.avatarUrl = safePhotoUrl;
       }
       if (data.proBorderEffect !== undefined) updatePayload.proBorderEffect = data.proBorderEffect;
       if (data.proAccentColor !== undefined) updatePayload.proAccentColor = data.proAccentColor;

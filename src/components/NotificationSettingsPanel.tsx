@@ -98,7 +98,6 @@ export const NotificationSettingsPanel: React.FC = () => {
         if (currentUser?.uid) {
           await loginOneSignalUser(currentUser.uid).catch(() => false);
         }
-        await resyncOneSignalPermissionAndSubscription(currentUser?.uid).catch(() => false);
         const [health] = await Promise.all([checkNotifyServerHealth()]);
         const nextDiag = getOneSignalDiagnostics(currentUser?.uid, savedDeviceCount);
         setDiagnostics(nextDiag);
@@ -267,6 +266,37 @@ export const NotificationSettingsPanel: React.FC = () => {
     settings.likesAndComments !== undefined
       ? settings.likesAndComments !== false
       : settings.reactions !== false || settings.replies !== false;
+
+  const isServerHealthy = Boolean(serverHealth?.reachable && serverHealth?.onesignalConfigured);
+  const effectiveDeviceCount = Math.max(savedDeviceCount, diagnostics.savedDeviceCount || 0);
+  const pushStatusLine = (() => {
+    if (diagnostics.permission === 'unsupported') {
+      return diagnostics.isIOS && !diagnostics.isStandalonePWA
+        ? 'Push: OFF — Install WaveLink to iPhone Home Screen first'
+        : 'Push: OFF — Not supported in this browser';
+    }
+    if (diagnostics.permission === 'denied') {
+      return 'Push: OFF — Permission blocked in browser settings';
+    }
+    if (serverHealth && !serverHealth.reachable) {
+      return `Push: OFF — Server error (${serverHealth.error || `HTTP ${serverHealth.httpStatus || 'unreachable'}`})`;
+    }
+    if (serverHealth && !serverHealth.onesignalConfigured) {
+      return 'Push: OFF — Server error (VAPID key not configured)';
+    }
+    if (diagnostics.permission !== 'granted') {
+      return 'Push: OFF — Permission not granted yet';
+    }
+    if (!diagnostics.subscribed || effectiveDeviceCount === 0) {
+      return diagnostics.lastError
+        ? `Push: OFF — No subscription saved (${diagnostics.lastError})`
+        : 'Push: OFF — No subscription saved';
+    }
+    if (serverHealth && !isServerHealthy) {
+      return 'Push: OFF — Server error';
+    }
+    return `Push: ON, ${effectiveDeviceCount} device${effectiveDeviceCount === 1 ? '' : 's'}`;
+  })();
 
   const statusLabel =
     statusKind === 'on'
@@ -515,6 +545,15 @@ export const NotificationSettingsPanel: React.FC = () => {
               </p>
               <p className="text-[11px] text-[var(--text-secondary)] mt-1.5 font-medium">
                 Powered by <strong>Native Web Push</strong> • Delivers messages, calls &amp; alerts to all your saved devices even when WaveLink is closed.
+              </p>
+              <p
+                className={`text-xs mt-1.5 font-bold break-words ${
+                  pushStatusLine.startsWith('Push: ON')
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {pushStatusLine}
               </p>
             </div>
           </div>

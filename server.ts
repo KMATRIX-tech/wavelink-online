@@ -8710,7 +8710,7 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
     });
 
     const pushOptions: webpush.RequestOptions = {
-      TTL: 86400,
+      TTL: isIncomingCall ? 60 : 86400,
       urgency: 'high',
       headers: {
         Urgency: 'high',
@@ -9135,7 +9135,13 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
 
       const appOrigin = resolvePublicAppOrigin(req);
       const isChatOrCall =
-        rawType === 'message' || rawType === 'photo' || rawType === 'voice' || rawType === 'call';
+        rawType === 'message' ||
+        rawType === 'photo' ||
+        rawType === 'video' ||
+        rawType === 'voice' ||
+        rawType === 'file' ||
+        rawType === 'call' ||
+        rawType === 'missed_call';
 
       const effectiveConversationId =
         rawConversationId ||
@@ -9154,9 +9160,14 @@ Keep your response warm, conversational, natural to speak aloud, and concise (2 
           effectiveConversationId
         )}&tab=chat&channelId=${encodeURIComponent(effectiveConversationId)}`;
         if (rawType === 'missed_call') {
+          title = 'Missed call';
           body = callType === 'voice' ? `Missed voice call from ${verifiedSenderName}` : `Missed video call from ${verifiedSenderName}`;
         } else {
-          body = callType === 'voice' ? 'Incoming voice call' : 'Incoming video call';
+          title = 'Incoming call';
+          body =
+            callType === 'voice'
+              ? `${verifiedSenderName} is calling you (voice)`
+              : `${verifiedSenderName} is calling you (video)`;
           actions = [
             { action: 'answer_call', title: 'Answer' },
             { action: 'decline_call', title: 'Decline' },
