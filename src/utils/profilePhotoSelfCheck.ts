@@ -5,7 +5,6 @@ import {
   db,
   cleanFirestoreData,
   isRealUserPhotoUrl,
-  isPlaceholderAvatarUrl,
   clearDiscoveredUserAvatar,
   forceSetDiscoveredUserAvatar,
   getCachedUserProfile,
@@ -16,7 +15,21 @@ import {
 import { normalizeUsernameHandle, buildExplicitPlaceholderUsername } from './usernameTransaction';
 import type { UserProfile } from '../types';
 
-export const PHOTO_FIELD_NAMES = ['photoURL', 'avatar', 'profilePicture', 'avatarUrl'] as const;
+/**
+ * Every profile picture field name read or written anywhere in the app (`src/` and `server.ts`).
+ */
+export const PHOTO_FIELD_NAMES = [
+  'photoURL',
+  'avatar',
+  'avatarUrl',
+  'profilePicture',
+  'picture',
+  'googlePhotoURL',
+  'authPhotoURL'
+] as const;
+
+export type PhotoFieldName = (typeof PHOTO_FIELD_NAMES)[number];
+
 const OFFLINE_PROFILE_PREFIX = 'wavelink_offline_profile_snapshot_v1_';
 const DISCOVERED_AVATAR_STORAGE_KEY = 'wavelink_real_user_avatars_v1';
 
@@ -37,6 +50,21 @@ export interface CachedPhotoCopies {
   memoryCache: string | null;
   indexedDbSwSession: string | null;
   sessionStoragePhoto: string | null;
+}
+
+/**
+ * Builds an object setting every profile picture field in the app to the exact same URL.
+ */
+export function buildAllPhotoFields(url: string): Record<PhotoFieldName, string> {
+  return {
+    photoURL: url,
+    avatar: url,
+    avatarUrl: url,
+    profilePicture: url,
+    picture: url,
+    googlePhotoURL: url,
+    authPhotoURL: url
+  };
 }
 
 /**
@@ -117,7 +145,7 @@ export async function readCachedPhotoCopies(uid: string): Promise<CachedPhotoCop
 
 /**
  * Deletes every stored old cached copy of the user's photo across localStorage, sessionStorage,
- * memory cache, and refreshes the service worker IndexedDB session record.
+ * and memory cache, then optionally stores the new verified photo URL.
  */
 export function purgeAllCachedPhotoCopies(uid: string, nextPhotoUrl?: string | null): void {
   if (!uid) return;
@@ -165,10 +193,11 @@ function formatErrReason(err: unknown): string {
 }
 
 /**
- * Runs on every sign-in inside the app:
- * 1. Reads users/{myUid} directly from Firestore server, plus Auth photoURL & all caches.
- * 2. If the document or photo/identity fields are missing/empty, recreates ONLY the missing fields (never overwriting existing values).
- * 3. If Firestore has a real photo and any local cache / Auth / screen copy differs, repairs local copies & Auth to match Firestore.
+ * Startup check:
+ * 1. Reads users/{myUid} directly from Firestore server first.
+ * 2. If Firestore ALREADY has a real photo URL, NEVER overwrites it with Google/Auth/cache —
+ *    instead syncs Auth photoURL and every local cache to match Firestore.
+ * 3. Only writes a photo to Firestore when the document has NO real photo in any field.
  */
 export async function runProfilePhotoSelfCheck(params: {
   user: FirebaseUser;
@@ -181,10 +210,10 @@ export async function runProfilePhotoSelfCheck(params: {
   if (!uid) {
     return {
       status: 'failed',
-      message: 'Photo check: save failed: no signed-in user',
+      message: 'Not signed in',
       photoURL: '',
       docData: null,
-      error: 'no signed-in user'
+      error: 'not signed in'
     };
   }
 
@@ -197,7 +226,7 @@ export async function runProfilePhotoSelfCheck(params: {
     const data = freshDoc.data || {};
     const fsPhoto = extractBestFirestorePhoto(data);
 
-    // Candidate real photo from non-Firestore sources (used ONLY if Firestore has NO real photo at all)
+    // Candidate fallback photo ONLY used when Firestore has NO real photo in any field
     const providerPhoto = user.providerData
       ?.map((p) => p?.photoURL)
       .find((u) => isRealUserPhotoUrl(u));
@@ -213,7 +242,6 @@ export async function runProfilePhotoSelfCheck(params: {
     ];
     const fallbackRealPhoto = fallbackCandidates.find((u) => isRealUserPhotoUrl(u))?.trim() || '';
 
-    // Case A: Document is missing OR missing required identity/photo fields -> backfill ONLY missing fields
     const missingPatch: Record<string, any> = {};
     let needsRecreate = !freshDoc.exists;
 
@@ -260,36 +288,17 @@ export async function runProfilePhotoSelfCheck(params: {
       missingPatch.usernameLower = candidateUsernameLower;
     }
 
-    // Photo field logic: NEVER overwrite an existing real Firestore photo!
     let finalPhoto = fsPhoto;
     let status: PhotoCheckStatus = 'ok';
 
     if (!fsPhoto && fallbackRealPhoto) {
-      PHOTO_FIELD_NAMES.forEach((f) => {
-        if (!isRealUserPhotoUrl(data[f])) {
-          missingPatch[f] = fallbackRealPhoto;
-        }
-      });
+      // Firestore has NO real photo at all -> populate empty photo fields
+      Object.assign(missingPatch, buildAllPhotoFields(fallbackRealPhoto));
       finalPhoto = fallbackRealPhoto;
       needsRecreate = true;
       status = 'recreated';
-    } else if (fsPhoto) {
-      // Ensure every photo field on the Firestore doc matches the real Firestore photo (repairing empty/stale secondary fields)
-      let repairedFields = false;
-      PHOTO_FIELD_NAMES.forEach((f) => {
-        const val = typeof data[f] === 'string' ? data[f].trim() : '';
-        if (!val || isPlaceholderAvatarUrl(val) || val !== fsPhoto) {
-          // Only overwrite secondary fields when empty/placeholder OR when `photoURL` itself is the real value
-          if (f === 'photoURL' ? !isRealUserPhotoUrl(val) : val !== fsPhoto) {
-            missingPatch[f] = fsPhoto;
-            repairedFields = true;
-          }
-        }
-      });
-      if (repairedFields) {
-        status = 'repaired';
-      }
     }
+    // IMPORTANT: When fsPhoto already exists, do NOTHING to overwrite the photo in Firestore!
 
     if (Object.keys(missingPatch).length > 0) {
       missingPatch.updatedAt = new Date().toISOString();
@@ -299,7 +308,6 @@ export async function runProfilePhotoSelfCheck(params: {
       }
     }
 
-    // Check if any local cache, Auth photoURL, or screen photo differed from Firestore
     const mismatchFound = Boolean(
       finalPhoto &&
         ((screenPhotoUrl && isRealUserPhotoUrl(screenPhotoUrl) && screenPhotoUrl.trim() !== finalPhoto) ||
@@ -310,16 +318,15 @@ export async function runProfilePhotoSelfCheck(params: {
     );
 
     if (finalPhoto) {
-      if (mismatchFound || status === 'repaired') {
+      if (mismatchFound) {
         purgeAllCachedPhotoCopies(uid, finalPhoto);
-        if (user.photoURL !== finalPhoto) {
-          await fbUpdateProfile(user, { photoURL: finalPhoto }).catch(() => {});
-        }
-        if (status === 'ok' && mismatchFound) {
-          status = 'repaired';
-        }
+        if (status === 'ok') status = 'repaired';
       } else {
         forceSetDiscoveredUserAvatar(uid, finalPhoto);
+      }
+
+      if (user.photoURL !== finalPhoto) {
+        await fbUpdateProfile(user, { photoURL: finalPhoto }).catch(() => {});
       }
 
       const mergedDoc = {
@@ -327,24 +334,14 @@ export async function runProfilePhotoSelfCheck(params: {
         ...missingPatch,
         id: uid,
         uid,
-        photoURL: finalPhoto,
-        avatar: finalPhoto,
-        profilePicture: finalPhoto,
-        avatarUrl: finalPhoto
+        ...buildAllPhotoFields(finalPhoto)
       };
       setCachedUserProfile(uid, mergedDoc as unknown as UserProfile);
       await syncAuthUserToSwSession(user).catch(() => {});
 
-      const message =
-        status === 'recreated'
-          ? 'Photo check: recreated'
-          : status === 'repaired'
-          ? 'Photo check: repaired'
-          : 'Photo check: Firestore OK';
-
       return {
         status,
-        message,
+        message: 'Photo loaded from Firestore',
         photoURL: finalPhoto,
         docData: mergedDoc,
         mismatchFound
@@ -353,7 +350,7 @@ export async function runProfilePhotoSelfCheck(params: {
 
     return {
       status: needsRecreate ? 'recreated' : 'ok',
-      message: needsRecreate ? 'Photo check: recreated' : 'Photo check: Firestore OK',
+      message: 'No saved photo yet',
       photoURL: '',
       docData: { ...data, ...missingPatch },
       mismatchFound: false
@@ -363,7 +360,7 @@ export async function runProfilePhotoSelfCheck(params: {
     console.error('[ProfilePhotoSelfCheck] Failed:', err);
     return {
       status: 'failed',
-      message: `Photo check: save failed: ${reason}`,
+      message: `Photo load failed: ${reason}`,
       photoURL: '',
       docData: null,
       error: reason
@@ -372,12 +369,12 @@ export async function runProfilePhotoSelfCheck(params: {
 }
 
 /**
- * Step 4: After Cloudinary returns the https URL:
- * 1. Writes it with setDoc merge to EVERY photo field the app reads (photoURL, avatar, profilePicture, avatarUrl).
- * 2. Waits for the write to finish.
- * 3. Re-reads users/{myUid} directly from Firestore server to CONFIRM it matches.
- * 4. If it does not match, returns/throws the real error.
- * 5. Updates Firebase Auth photoURL, clears all stored old cached copies, refreshes caches & IndexedDB.
+ * Simple "change profile picture" saver:
+ * 1. Saves the Cloudinary https URL with setDoc(..., { merge: true }) into EVERY photo field
+ *    used by the app in named database `ai-studio-remixremixwaveli-0bcdbee7-e3d1-46ba-ab1a-3448613d34ac`.
+ * 2. Waits for the write to finish, then reads `users/{myUid}` back from the server.
+ * 3. Only if the read-back value matches the new URL does it update Firebase Auth, caches,
+ *    and return `"Profile picture saved"`. Otherwise it returns the real error text.
  */
 export async function verifyAndPersistProfilePhoto(params: {
   user: FirebaseUser;
@@ -388,76 +385,87 @@ export async function verifyAndPersistProfilePhoto(params: {
   const cleanUrl = String(params.newPhotoUrl || '').trim();
 
   if (!uid) {
-    const msg = 'Photo check: save failed: not signed in';
-    return { status: 'failed', message: msg, photoURL: '', docData: null, error: 'not signed in' };
+    return {
+      status: 'failed',
+      message: 'Not signed in',
+      photoURL: '',
+      docData: null,
+      error: 'Not signed in'
+    };
   }
   if (!cleanUrl || !cleanUrl.startsWith('https://')) {
-    const msg = 'Photo check: save failed: invalid https photo URL';
-    return { status: 'failed', message: msg, photoURL: '', docData: null, error: 'invalid https photo URL' };
+    return {
+      status: 'failed',
+      message: 'Upload did not return a valid https:// URL',
+      photoURL: '',
+      docData: null,
+      error: 'Upload did not return a valid https:// URL'
+    };
   }
 
   try {
     const userRef = doc(db, 'users', uid);
+    const photoFields = buildAllPhotoFields(cleanUrl);
     const patch = cleanFirestoreData({
       uid,
       id: uid,
-      photoURL: cleanUrl,
-      avatar: cleanUrl,
-      profilePicture: cleanUrl,
-      avatarUrl: cleanUrl,
+      ...photoFields,
       updatedAt: new Date().toISOString()
     });
 
-    // 1. Write to Firestore and wait for completion
+    // 1. Write to every profile picture field in Firestore
     await setDoc(userRef, patch, { merge: true });
 
-    // 2. Re-read from server to confirm every photo field matches
-    const verified = await readUserDocFresh(uid);
-    const vData = verified.data || {};
-    const savedPhotoUrl = typeof vData.photoURL === 'string' ? vData.photoURL.trim() : '';
-    const savedAvatar = typeof vData.avatar === 'string' ? vData.avatar.trim() : '';
-    const savedProfilePic = typeof vData.profilePicture === 'string' ? vData.profilePicture.trim() : '';
-    const savedAvatarUrl = typeof vData.avatarUrl === 'string' ? vData.avatarUrl.trim() : '';
+    // 2. Read the document back from the server to confirm the save
+    const readBackSnap = await getDocFromServer(userRef);
+    const vData = readBackSnap.exists() ? (readBackSnap.data() as Record<string, any>) : null;
 
-    if (
-      !verified.exists ||
-      savedPhotoUrl !== cleanUrl ||
-      savedAvatar !== cleanUrl ||
-      savedProfilePic !== cleanUrl ||
-      savedAvatarUrl !== cleanUrl
-    ) {
-      const mismatchReason = !verified.exists
-        ? 'user document missing after save'
-        : `Firestore returned photoURL="${savedPhotoUrl.slice(0, 60)}" instead of the new URL`;
+    if (!vData) {
+      const msg = 'User document was not found after saving';
+      return { status: 'failed', message: msg, photoURL: '', docData: null, error: msg };
+    }
+
+    const mismatchedFields = PHOTO_FIELD_NAMES.filter((field) => {
+      const saved = typeof vData[field] === 'string' ? vData[field].trim() : '';
+      return saved !== cleanUrl;
+    });
+
+    if (mismatchedFields.length > 0) {
+      const sampleVal =
+        typeof vData[mismatchedFields[0]] === 'string'
+          ? vData[mismatchedFields[0]].slice(0, 60)
+          : String(vData[mismatchedFields[0]]);
+      const msg = `Save mismatch on ${mismatchedFields.join(', ')} (got "${sampleVal}")`;
       return {
         status: 'failed',
-        message: `Photo check: save failed: ${mismatchReason}`,
-        photoURL: savedPhotoUrl,
+        message: msg,
+        photoURL: typeof vData.photoURL === 'string' ? vData.photoURL : '',
         docData: vData,
-        error: mismatchReason
+        error: msg
       };
     }
 
-    // 3. Delete all old cached copies & update caches to the verified URL
+    // 3. Clear old cached copies and update every local cache to the verified URL
+    const mergedDoc = { ...vData, id: uid, uid, ...photoFields };
     purgeAllCachedPhotoCopies(uid, cleanUrl);
-    setCachedUserProfile(uid, { ...vData, id: uid, photoURL: cleanUrl } as UserProfile);
+    setCachedUserProfile(uid, mergedDoc as unknown as UserProfile);
 
-    // 4. Update Firebase Auth photoURL & refresh SW IndexedDB record
+    // 4. Update Firebase Auth photoURL and refresh service worker IndexedDB session
     await fbUpdateProfile(user, { photoURL: cleanUrl }).catch(() => {});
     await syncAuthUserToSwSession(user).catch(() => {});
 
     return {
       status: 'ok',
-      message: 'Photo check: Firestore OK',
+      message: 'Profile picture saved',
       photoURL: cleanUrl,
-      docData: vData
+      docData: mergedDoc
     };
   } catch (err) {
     const reason = formatErrReason(err);
     console.error('[verifyAndPersistProfilePhoto] Failed:', err);
     return {
       status: 'failed',
-      message: `Photo check: save failed: ${reason}`,
+      message: reason,
       photoURL: '',
       docData: null,
       error: reason

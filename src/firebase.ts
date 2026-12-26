@@ -330,7 +330,16 @@ export function forceSetDiscoveredUserAvatar(uid?: string | null, url?: string |
   const cachedEntry = userProfileMemoryCache.get(cleanUid);
   if (cachedEntry) {
     userProfileMemoryCache.set(cleanUid, {
-      profile: { ...cachedEntry.profile, photoURL: cleanUrl, avatar: cleanUrl } as UserProfile,
+      profile: {
+        ...cachedEntry.profile,
+        photoURL: cleanUrl,
+        avatar: cleanUrl,
+        avatarUrl: cleanUrl,
+        profilePicture: cleanUrl,
+        picture: cleanUrl,
+        googlePhotoURL: cleanUrl,
+        authPhotoURL: cleanUrl
+      } as UserProfile,
       timestamp: Date.now()
     });
   }
@@ -384,13 +393,9 @@ export function recordDiscoveredUserAvatar(
     }
   }
 
-  if (persistToFirestore && cachedWasPlaceholder && !healedFirestoreAvatarUids.has(cleanUid)) {
+  if (persistToFirestore && !healedFirestoreAvatarUids.has(cleanUid)) {
+    // NEVER blindly write a cached/discovered photo over an existing Firestore photo.
     healedFirestoreAvatarUids.add(cleanUid);
-    setDoc(
-      doc(db, 'users', cleanUid),
-      { photoURL: cleanUrl, updatedAt: new Date().toISOString() },
-      { merge: true }
-    ).catch(() => {});
   }
 
   return cleanUrl;
@@ -451,8 +456,11 @@ export function getBestAuthUserPhotoUrl(
   const fsFields = [
     profile?.photoURL,
     (profile as any)?.avatar,
+    (profile as any)?.avatarUrl,
     (profile as any)?.profilePicture,
-    (profile as any)?.avatarUrl
+    (profile as any)?.picture,
+    (profile as any)?.googlePhotoURL,
+    (profile as any)?.authPhotoURL
   ];
 
   // 1. Firestore profile photo fields ALWAYS take top priority on startup

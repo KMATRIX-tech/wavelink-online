@@ -4592,6 +4592,24 @@ Escalation Required: ${
               existingData?.usernameIsPlaceholder !== true &&
               !isServerGeneratedWaveHandle(existingUsername);
 
+            const existingPhotoFields = [
+              existingData?.photoURL,
+              existingData?.avatar,
+              existingData?.avatarUrl,
+              existingData?.profilePicture,
+              existingData?.picture,
+              existingData?.googlePhotoURL,
+              existingData?.authPhotoURL
+            ];
+            const existingHasRealPhoto = existingPhotoFields.some(
+              (u) =>
+                typeof u === 'string' &&
+                u.trim().startsWith('https://') &&
+                !u.toLowerCase().includes('dicebear.com') &&
+                !u.toLowerCase().includes('ui-avatars.com')
+            );
+            const photoPatch = !existingHasRealPhoto && authPhotoUrl ? { photoURL: authPhotoUrl } : {};
+
             // Never overwrite an existing real username with a generated fallback
             const shouldWriteIncomingUsername =
               incomingIsReal && (!existingIsReal || !existingUsername);
@@ -4621,7 +4639,7 @@ Escalation Required: ${
                     usernameLower: cleanLower,
                     usernameIsPlaceholder: false,
                     ...(displayName ? { displayName } : {}),
-                    ...(authPhotoUrl ? { photoURL: authPhotoUrl } : {}),
+                    ...photoPatch,
                     emailVerified: true,
                     isContactVerified: true,
                     verificationMethod: 'email',
@@ -4640,7 +4658,7 @@ Escalation Required: ${
                 id: uid,
                 email,
                 ...(displayName && !existingData?.displayName ? { displayName } : {}),
-                ...(authPhotoUrl ? { photoURL: authPhotoUrl } : {}),
+                ...photoPatch,
                 emailVerified: true,
                 isContactVerified: true,
                 verificationMethod: 'email',
@@ -5043,12 +5061,34 @@ Escalation Required: ${
         await Promise.all(
           cleanUids.map(async (uid) => {
             try {
+              // 1. ALWAYS read Firestore FIRST so we never overwrite a user's saved photo with Google/Auth providerData
+              const docSnap = await adminDb.collection('users').doc(uid).get().catch(() => null);
+              if (docSnap && docSnap.exists) {
+                const d = docSnap.data() || {};
+                const candidate = [
+                  d.photoURL,
+                  d.avatar,
+                  d.avatarUrl,
+                  d.profilePicture,
+                  d.picture,
+                  d.googlePhotoURL,
+                  d.authPhotoURL
+                ].find((u) => isRealUrl(u));
+                if (candidate && isRealUrl(candidate)) {
+                  avatars[uid] = candidate.trim();
+                  return;
+                }
+              }
+
+              // 2. Only fall back to Firebase Auth when Firestore has NO real photo in any field
               const userRec = await adminAuth.getUser(uid).catch(() => null);
               if (userRec) {
-                const providerUrl = userRec.providerData
-                  ?.map((p) => p?.photoURL)
-                  .find((u) => isRealUrl(u));
-                const bestAuthUrl = providerUrl || (isRealUrl(userRec.photoURL) ? userRec.photoURL : '');
+                const bestAuthUrl =
+                  (isRealUrl(userRec.photoURL) ? userRec.photoURL : '') ||
+                  userRec.providerData
+                    ?.map((p) => p?.photoURL)
+                    .find((u) => isRealUrl(u)) ||
+                  '';
                 if (bestAuthUrl && isRealUrl(bestAuthUrl)) {
                   avatars[uid] = bestAuthUrl.trim();
                   await adminDb
@@ -5059,28 +5099,6 @@ Escalation Required: ${
                       { merge: true }
                     )
                     .catch(() => {});
-                  return;
-                }
-              }
-
-              const docSnap = await adminDb.collection('users').doc(uid).get().catch(() => null);
-              if (docSnap && docSnap.exists) {
-                const d = docSnap.data() || {};
-                const candidate = [d.photoURL, d.avatar, d.googlePhotoURL, d.profilePicture, d.picture].find((u) =>
-                  isRealUrl(u)
-                );
-                if (candidate && isRealUrl(candidate)) {
-                  avatars[uid] = candidate.trim();
-                  if (!isRealUrl(d.photoURL)) {
-                    await adminDb
-                      .collection('users')
-                      .doc(uid)
-                      .set(
-                        { photoURL: candidate.trim(), updatedAt: new Date().toISOString() },
-                        { merge: true }
-                      )
-                      .catch(() => {});
-                  }
                 }
               }
             } catch {

@@ -83,6 +83,7 @@ import {
 } from '../utils/mediaStorage';
 import { validateStrongPassword } from '../utils/security';
 import { sanitizeUserFacingError } from '../utils/safetyFilters';
+import { extractBestFirestorePhoto } from '../utils/profilePhotoSelfCheck';
 import {
   db,
   formatCloudinaryUploadError,
@@ -841,8 +842,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     userProfile?.username || (currentUser?.email ? `@${currentUser.email.split('@')[0]}` : '@waver')
   );
   const [bio, setBio] = useState(userProfile?.bio || '');
-  const getFsPhoto = (prof: any): string =>
-    prof?.photoURL || prof?.avatar || prof?.profilePicture || prof?.avatarUrl || '';
+  const getFsPhoto = (prof: any): string => extractBestFirestorePhoto(prof);
   const [photoURL, setPhotoURL] = useState(getFsPhoto(userProfile) || currentUser?.photoURL || '');
   const dirtyProfileFieldsRef = useRef<{
     displayName: boolean;
@@ -872,6 +872,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     userProfile?.bio,
     userProfile?.photoURL,
     (userProfile as any)?.avatar,
+    (userProfile as any)?.avatarUrl,
+    (userProfile as any)?.profilePicture,
+    (userProfile as any)?.picture,
+    (userProfile as any)?.googlePhotoURL,
+    (userProfile as any)?.authPhotoURL,
     currentUser?.displayName,
     currentUser?.photoURL
   ]);
@@ -889,6 +894,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     message: string;
     code?: string;
   } | null>(null);
+  const [avatarSaveSuccess, setAvatarSaveSuccess] = useState<string | null>(null);
   const [lastFailedAvatarFile, setLastFailedAvatarFile] = useState<File | null>(null);
   const [inviteToast, setInviteToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -1023,9 +1029,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Daily Login Reward & Habitual Engagement metrics
   const totalWavePoints = userProfile?.wavePoints ?? DAILY_REWARD_SCHEDULE[0];
 
-  // File upload for profile picture directly to Cloudinary (monarcking72)
+  // Simple "change profile picture" flow:
+  // 1. Upload picked photo to Cloudinary and get the https URL.
+  // 2. Save to every photo field in Firestore (named DB), read back to confirm, update Auth & caches.
+  // 3. Show "Profile picture saved" on match, or the real error text on failure.
   const uploadAvatarFileToFirebase = async (file: File) => {
     setAvatarUploadError(null);
+    setAvatarSaveSuccess(null);
     setAvatarUploadProgress(0);
 
     const validation = validateProfileImageFile(file);
@@ -1064,13 +1074,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         onProgress: (pct) => setAvatarUploadProgress(pct)
       });
 
-      const optimizedAvatarUrl = optimizeCloudinaryThumbnailUrl(uploaded.downloadUrl, {
-        width: 400
-      });
-      await updateUserProfile({ photoURL: optimizedAvatarUrl });
-      setPhotoURL(optimizedAvatarUrl);
+      const newPhotoUrl = String(uploaded.downloadUrl || '').trim();
+      if (!newPhotoUrl.startsWith('https://')) {
+        throw new Error(`Upload did not return a valid https:// URL (got "${newPhotoUrl.slice(0, 60)}")`);
+      }
+
+      // Writes to all 7 photo fields in Firestore, reads back from server to confirm,
+      // updates Firebase Auth photoURL, local state, and all caches.
+      await updateUserProfile({ photoURL: newPhotoUrl });
+
+      setPhotoURL(newPhotoUrl);
       dirtyProfileFieldsRef.current.photoURL = false;
       setLastFailedAvatarFile(null);
+      setAvatarSaveSuccess('Profile picture saved');
     } catch (err: any) {
       if (err instanceof ProfileStorageUploadError) {
         console.error('[WaveLink Avatar Upload Failed]', {
@@ -1080,8 +1096,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         });
         setAvatarUploadError({ message: err.friendlyMessage, code: err.code });
       } else {
-        const formatted = formatCloudinaryUploadError(err, { action: 'upload-avatar' });
-        setAvatarUploadError({ message: formatted.friendlyMessage, code: formatted.code });
+        const realMessage = err instanceof Error ? err.message : String(err || 'Could not save profile picture.');
+        setAvatarUploadError({ message: realMessage });
       }
       setLastFailedAvatarFile(file);
     } finally {
@@ -1450,10 +1466,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     ? userProfile?.bio || bio || 'Connecting on WaveLink 🌊'
     : activeProfile?.bio || 'Connecting on WaveLink 🌊';
   const displayedAvatar = isOwnProfile
-    ? photoURL ||
-      userProfile?.photoURL ||
+    ? getFsPhoto(userProfile) ||
+      photoURL ||
+      currentUser?.photoURL ||
       `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser?.uid || 'user'}`
-    : activeProfile?.photoURL ||
+    : getFsPhoto(activeProfile) ||
+      activeProfile?.photoURL ||
       `https://api.dicebear.com/7.x/shapes/svg?seed=${effectiveTargetUid || 'user'}`;
 
   const isDisplayedUserPro = isOwnProfile
@@ -3909,6 +3927,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         />
                       </div>
                     </div>
+                  )}
+
+                  {avatarSaveSuccess && !avatarUploadError && (
+                    <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                      {avatarSaveSuccess}
+                    </p>
                   )}
 
                   {avatarUploadError && (

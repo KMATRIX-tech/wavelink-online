@@ -45,6 +45,7 @@ import {
 import { startUsersLiveSync, stopUsersLiveSync } from '../utils/userSearch';
 import { canUserShareLastSeenAndReceipts } from '../utils/presenceFormat';
 import {
+  buildAllPhotoFields,
   extractBestFirestorePhoto,
   runProfilePhotoSelfCheck,
   verifyAndPersistProfilePhoto
@@ -865,8 +866,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           emailLower: cleanUserEmail,
           displayName: resolvedDisplayName,
           displayNameLower: resolvedDisplayName.trim().toLowerCase(),
-          photoURL: sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid),
-          avatar: sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid),
+          ...(isRealUserPhotoUrl(bestInitialPhoto)
+            ? buildAllPhotoFields(sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid))
+            : {
+                photoURL: sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid),
+                avatar: sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid)
+              }),
           bio: isInitialAdmin ? 'Platform Owner & Founder of WaveLink 🌊' : 'Connecting on WaveLink 🌊',
           status: 'active' as const,
           isBanned: false,
@@ -1062,10 +1067,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             resolvedUsernameLower = derivedHandleForRepair;
           }
           if (!existingFsPhoto && isRealUserPhotoUrl(bestPhotoUrl)) {
-            oneTimeRepairPatch.photoURL = bestPhotoUrl;
-            oneTimeRepairPatch.avatar = bestPhotoUrl;
-            oneTimeRepairPatch.profilePicture = bestPhotoUrl;
-            oneTimeRepairPatch.avatarUrl = bestPhotoUrl;
+            Object.assign(oneTimeRepairPatch, buildAllPhotoFields(bestPhotoUrl));
           }
           if (!data.email && resolvedEmail) {
             oneTimeRepairPatch.email = resolvedEmail;
@@ -1089,11 +1091,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           displayName: resolvedDisplayName,
           displayNameLower: data.displayNameLower || resolvedDisplayName.trim().toLowerCase(),
           createdAt: fallbackCreatedAt,
-          photoURL: isRealUserPhotoUrl(bestPhotoUrl)
-            ? bestPhotoUrl
-            : isRealUserPhotoUrl(data.photoURL)
-            ? data.photoURL
-            : '',
+          ...(isRealUserPhotoUrl(bestPhotoUrl)
+            ? buildAllPhotoFields(bestPhotoUrl)
+            : {
+                photoURL: isRealUserPhotoUrl(data.photoURL) ? data.photoURL : ''
+              }),
           role: effectiveRole,
           isSubAdmin: effectiveRole === 'sub_admin',
           isPro: Boolean(data.isPro || data.isVerifiedByAdmin || isEffectiveAdmin),
@@ -1119,7 +1121,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             id: user.uid,
             isOnline: true,
             lastSeenAt: nowIso,
-            ...(shouldPersistRealPhoto ? { photoURL: bestPhotoUrl, avatar: bestPhotoUrl } : {}),
+            ...(shouldPersistRealPhoto ? buildAllPhotoFields(bestPhotoUrl) : {}),
             ...(isOwnerEmail ? { email: user.email || cleanUserEmail, emailLower: cleanUserEmail, role: 'admin', isOwner: true } : {}),
             ...(effectiveCandidateDisplayName && !data.displayName
               ? {
@@ -1146,12 +1148,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               ? { usernameLower: resolvedUsernameLower }
               : {}),
             ...(!existingFsPhoto && isRealUserPhotoUrl(bestPhotoUrl)
-              ? {
-                  photoURL: bestPhotoUrl,
-                  avatar: bestPhotoUrl,
-                  profilePicture: bestPhotoUrl,
-                  avatarUrl: bestPhotoUrl
-                }
+              ? buildAllPhotoFields(bestPhotoUrl)
               : {}),
             ...oneTimeRepairPatch,
             loginStreak: rewardFields.loginStreak,
@@ -1173,7 +1170,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           })
           .catch(() => {});
 
-        if (shouldPersistRealPhoto && !isRealUserPhotoUrl(user.photoURL)) {
+        if (isRealUserPhotoUrl(bestPhotoUrl) && user.photoURL !== bestPhotoUrl) {
           fbUpdateProfile(user, { photoURL: bestPhotoUrl }).catch(() => {});
         }
 
@@ -1265,10 +1262,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             targetMaxBytes: 240 * 1024
           });
           const migrated = sanitizeAvatarUrlForFirestore(uploadedUrl, uid);
-          patch.photoURL = migrated;
-          patch.avatar = migrated;
-          patch.profilePicture = migrated;
-          patch.avatarUrl = migrated;
+          Object.assign(patch, buildAllPhotoFields(migrated));
         } catch {
           // Leave untouched if offline; retry next session
           migratedMediaProfileUids.delete(uid);
@@ -1625,16 +1619,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           )
           .then((checkRes) => {
             if (!checkRes) return;
-            showGlobalToast(checkRes.message);
+            if (checkRes.status === 'failed') {
+              showGlobalToast(checkRes.message);
+            }
             if (checkRes.photoURL) {
               setUserProfile((prev) => {
                 if (!prev) return prev;
                 const updated = {
                   ...prev,
-                  photoURL: checkRes.photoURL,
-                  avatar: checkRes.photoURL,
-                  profilePicture: checkRes.photoURL,
-                  avatarUrl: checkRes.photoURL
+                  ...buildAllPhotoFields(checkRes.photoURL)
                 } as UserProfile;
                 setCachedUserProfile(user.uid, updated);
                 return updated;
@@ -1702,21 +1695,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               const fsSnapPhoto = extractBestFirestorePhoto(snapData as Record<string, any>);
               const bestSnapPhoto = fsSnapPhoto || getBestAuthUserPhotoUrl(user, snapData);
               if (!fsSnapPhoto && isRealUserPhotoUrl(bestSnapPhoto)) {
+                // Only backfill when Firestore has NO real photo in any field
                 setDoc(
                   userDocRef,
                   {
-                    photoURL: bestSnapPhoto,
-                    avatar: bestSnapPhoto,
-                    profilePicture: bestSnapPhoto,
-                    avatarUrl: bestSnapPhoto,
+                    ...buildAllPhotoFields(bestSnapPhoto),
                     updatedAt: new Date().toISOString()
                   },
                   { merge: true }
                 ).catch(() => {});
+              } else if (fsSnapPhoto && user.photoURL !== fsSnapPhoto) {
+                // Keep Firebase Auth photoURL synced to Firestore's saved photo
+                fbUpdateProfile(user, { photoURL: fsSnapPhoto }).catch(() => {});
               }
               const nextSnapProfile: UserProfile = {
                 ...snapData,
-                photoURL: bestSnapPhoto,
+                ...(isRealUserPhotoUrl(bestSnapPhoto)
+                  ? buildAllPhotoFields(bestSnapPhoto)
+                  : { photoURL: bestSnapPhoto }),
                 isPro: Boolean(snapData.isPro || snapData.isVerifiedByAdmin || isSnapAdmin),
                 hasBlueStar: Boolean(
                   snapData.hasBlueStar || snapData.isVerifiedByAdmin || snapData.isPro || isSnapAdmin
@@ -2342,6 +2338,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     const previousProfileSnapshot = userProfile;
     let claimedUsernameMeta: { username: string; usernameLower: string; previousUsername?: string } | null = null;
+    let savedPhotoFields: Record<string, string> | null = null;
+    let isPhotoSaveError = false;
     try {
       const userRef = doc(db, 'users', activeUser.uid);
 
@@ -2432,14 +2430,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           user: activeUser,
           newPhotoUrl: safePhotoUrl
         });
-        showGlobalToast(persistCheck.message);
         if (persistCheck.status === 'failed') {
-          throw new Error(persistCheck.error || persistCheck.message);
+          isPhotoSaveError = true;
+          const errText = persistCheck.error || persistCheck.message || 'Could not save profile picture.';
+          showGlobalToast(errText);
+          throw new Error(errText);
         }
-        updatePayload.photoURL = safePhotoUrl;
-        updatePayload.avatar = safePhotoUrl;
-        updatePayload.profilePicture = safePhotoUrl;
-        updatePayload.avatarUrl = safePhotoUrl;
+        savedPhotoFields = buildAllPhotoFields(safePhotoUrl);
+        showGlobalToast('Profile picture saved');
       }
       if (data.proBorderEffect !== undefined) updatePayload.proBorderEffect = data.proBorderEffect;
       if (data.proAccentColor !== undefined) updatePayload.proAccentColor = data.proAccentColor;
@@ -2839,6 +2837,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const localMerged = {
         ...sanitized,
+        ...(savedPhotoFields || {}),
         ...(claimedUsernameMeta
           ? {
               username: claimedUsernameMeta.username,
@@ -2858,6 +2857,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (previousProfileSnapshot) {
         setUserProfile(previousProfileSnapshot);
         setCachedUserProfile(activeUser.uid, previousProfileSnapshot);
+      }
+      if (isPhotoSaveError) {
+        throw error instanceof Error ? error : new Error(String(error || 'Could not save profile picture.'));
       }
       if (isReauthRequiredError(error)) {
         throw error instanceof AuthReauthRequiredError
