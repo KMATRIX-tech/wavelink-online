@@ -11,7 +11,8 @@ import {
   where,
   onSnapshot,
   serverTimestamp,
-  increment
+  increment,
+  arrayUnion
 } from 'firebase/firestore';
 import { db, cleanFirestoreData, normalizeFirestoreTimestamp } from '../firebase';
 
@@ -432,4 +433,76 @@ export function listenUserChats(uid, callback, onError) {
       }
     }
   );
+}
+
+/**
+ * Hides a message only for the current user by adding their UID to `deletedFor`.
+ * Uses setDoc(..., { merge: true }) so no other message fields are overwritten.
+ * @param {string} myUid
+ * @param {string} otherUidOrChatId
+ * @param {string} messageId
+ */
+export async function deleteMessageForMe(myUid, otherUidOrChatId, messageId) {
+  const cleanMyUid = String(myUid || '').trim();
+  const cleanMsgId = String(messageId || '').trim();
+  const chatId = getChatId(cleanMyUid, otherUidOrChatId);
+  if (!cleanMyUid || !cleanMsgId || !chatId) {
+    throw new Error('Missing message details');
+  }
+  await setDoc(
+    doc(db, 'chats', chatId, 'messages', cleanMsgId),
+    {
+      deletedFor: arrayUnion(cleanMyUid)
+    },
+    { merge: true }
+  );
+}
+
+/**
+ * Marks a message as deleted for everyone, clears text and media URL/type,
+ * and updates the chat inbox preview if it was the latest message.
+ * @param {string} myUid
+ * @param {string} otherUidOrChatId
+ * @param {string} messageId
+ * @param {boolean} isLastMessage
+ */
+export async function deleteMessageForEveryone(
+  myUid,
+  otherUidOrChatId,
+  messageId,
+  isLastMessage = false
+) {
+  const cleanMyUid = String(myUid || '').trim();
+  const cleanMsgId = String(messageId || '').trim();
+  const chatId = getChatId(cleanMyUid, otherUidOrChatId);
+  if (!cleanMyUid || !cleanMsgId || !chatId) {
+    throw new Error('Missing message details');
+  }
+
+  const batch = writeBatch(db);
+  batch.set(
+    doc(db, 'chats', chatId, 'messages', cleanMsgId),
+    {
+      text: '',
+      mediaUrl: '',
+      mediaType: 'none',
+      deletedForEveryone: true,
+      isDeleted: true,
+      deletedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+
+  if (isLastMessage) {
+    batch.set(
+      doc(db, 'chats', chatId),
+      {
+        lastMessage: 'This message was deleted',
+        lastMessageText: 'This message was deleted'
+      },
+      { merge: true }
+    );
+  }
+
+  await batch.commit();
 }

@@ -38,7 +38,10 @@ import {
   Video,
   PhoneCall,
   Clock,
-  AlertTriangle
+  AlertTriangle,
+  Reply,
+  Copy,
+  Trash2
 } from 'lucide-react';
 import { computeDmConversationId } from '../utils/chatIds';
 import {
@@ -51,7 +54,9 @@ import {
   markIncomingChatDelivered,
   markMessagesRead,
   repairChatLastMessage,
-  getMessagePreviewText
+  getMessagePreviewText,
+  deleteMessageForMe,
+  deleteMessageForEveryone
 } from '../services/chatService';
 import {
   formatPresenceSubtitle,
@@ -181,6 +186,14 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const [voiceRecordSeconds, setVoiceRecordSeconds] = useState(0);
   const [presenceNow, setPresenceNow] = useState<number>(() => Date.now());
   const [livePeerProfile, setLivePeerProfile] = useState<UserProfile | null>(null);
+  const [replyingTo, setReplyingTo] = useState<LocalChatMessage | null>(null);
+  const [actionMenuMsg, setActionMenuMsg] = useState<LocalChatMessage | null>(null);
+  const [deleteDialogMsg, setDeleteDialogMsg] = useState<LocalChatMessage | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [swipeState, setSwipeState] = useState<{ msgId: string; offsetX: number } | null>(null);
+  const [localHiddenMsgIds, setLocalHiddenMsgIds] = useState<Record<string, boolean>>({});
+  const [localDeletedEveryoneIds, setLocalDeletedEveryoneIds] = useState<Record<string, boolean>>({});
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -194,6 +207,9 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   const deliveredMsgIdsRef = useRef<Set<string>>(new Set());
   const readMsgIdsRef = useRef<Set<string>>(new Set());
   const latestMsgsRef = useRef<LocalChatMessage[]>([]);
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; msgId: string } | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
 
   const activeChannel = activeConversationId;
   const isGroupChat = Boolean(activeChannel && activeChannel.startsWith('group_'));
@@ -519,11 +535,37 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
   }, [activeChannel, activeOtherUid, currentUser?.uid, isGroupChat, myPrivacyAllowsReceipts]);
 
   // Merge server messages + unsaved/failed local messages (deduplicated by id)
+  // Also apply deletedFor filtering and optimistic deletedForEveryone overlay
   const messages = useMemo(() => {
     const serverIds = new Set(serverMessages.map((m) => m.id));
     const stillPending = pendingMessages.filter((pm) => !serverIds.has(pm.id));
-    return [...serverMessages, ...stillPending];
-  }, [serverMessages, pendingMessages]);
+    const myUid = currentUser?.uid || '';
+    return [...serverMessages, ...stillPending]
+      .filter((m) => {
+        if (localHiddenMsgIds[m.id]) return false;
+        if (myUid && Array.isArray(m.deletedFor) && m.deletedFor.includes(myUid)) return false;
+        return true;
+      })
+      .map((m) =>
+        localDeletedEveryoneIds[m.id] && !m.deletedForEveryone
+          ? { ...m, deletedForEveryone: true, isDeleted: true, text: '', mediaUrl: '', mediaType: 'none' as const }
+          : m
+      );
+  }, [serverMessages, pendingMessages, currentUser?.uid, localHiddenMsgIds, localDeletedEveryoneIds]);
+
+  const messagesById = useMemo(() => {
+    const map = new Map<string, LocalChatMessage>();
+    messages.forEach((m) => map.set(m.id, m));
+    return map;
+  }, [messages]);
+
+  // Clear reply/menu state when switching conversations
+  useEffect(() => {
+    setReplyingTo(null);
+    setActionMenuMsg(null);
+    setDeleteDialogMsg(null);
+    setSwipeState(null);
+  }, [activeChannel]);
 
   // Auto focus input on select or focus nonce
   useEffect(() => {
@@ -585,6 +627,30 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         ? 'Photo'
         : '');
 
+    const replyPayload =
+      !retryMessageId && replyingTo
+        ? {
+            messageId: replyingTo.id,
+            senderId: replyingTo.senderId,
+            senderName:
+              replyingTo.senderId === currentUser.uid
+                ? 'You'
+                : replyingTo.senderName || getRecipientName(),
+            snippet: replyingTo.deletedForEveryone
+              ? 'Message deleted'
+              : replyingTo.mediaType === 'image'
+              ? 'Photo'
+              : replyingTo.mediaType === 'video'
+              ? 'Video'
+              : replyingTo.mediaType === 'audio'
+              ? 'Voice note'
+              : String(replyingTo.text || '').slice(0, 120),
+            type: (replyingTo.mediaType && replyingTo.mediaType !== 'none'
+              ? replyingTo.mediaType
+              : 'text') as 'text' | 'image' | 'video' | 'audio' | 'file'
+          }
+        : undefined;
+
     const localMsg: LocalChatMessage = {
       channelId: activeChannel,
       id: msgId,
@@ -596,6 +662,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       createdAt: nowIso,
       mediaUrl: mediaPayload?.url,
       mediaType: mediaPayload?.type,
+      ...(replyPayload ? { replyTo: replyPayload } : {}),
       isSending: true,
       hasFailed: false,
       errorText: undefined
@@ -610,6 +677,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       return [...prev, localMsg];
     });
     if (textOverride === undefined && !retryMessageId) setInputText('');
+    if (!retryMessageId && replyingTo) setReplyingTo(null);
     setChatError(null);
 
     try {
@@ -617,6 +685,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
         id: msgId,
         ...(mediaPayload?.url ? { mediaUrl: mediaPayload.url } : {}),
         ...(mediaPayload?.type ? { mediaType: mediaPayload.type } : {}),
+        ...(replyPayload ? { replyTo: replyPayload } : {}),
         senderName: localMsg.senderName,
         senderEmail: localMsg.senderEmail,
         lastMessagePreview: getMessagePreviewText(text, {
@@ -670,6 +739,136 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
       ? ''
       : failed.text;
     await handleSendMessage(rawText, media, failed.id);
+  };
+
+  const getMessageSnippet = (msg: LocalChatMessage): string => {
+    if (msg.deletedForEveryone) return 'Message deleted';
+    if (msg.mediaType === 'image') return 'Photo';
+    if (msg.mediaType === 'video') return 'Video';
+    if (msg.mediaType === 'audio') return 'Voice note';
+    return String(msg.text || '').trim();
+  };
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const handleMsgTouchStart = (e: React.TouchEvent, msg: LocalChatMessage) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY, msgId: msg.id };
+    clearLongPress();
+    longPressTimerRef.current = window.setTimeout(() => {
+      setActionMenuMsg(msg);
+      longPressTimerRef.current = null;
+    }, 500);
+  };
+
+  const handleMsgTouchMove = (e: React.TouchEvent, msg: LocalChatMessage) => {
+    const start = touchStartRef.current;
+    const touch = e.touches[0];
+    if (!start || !touch || start.msgId !== msg.id) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+      clearLongPress();
+    }
+    if (dx > 8 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      setSwipeState({ msgId: msg.id, offsetX: Math.min(56, dx) });
+    }
+  };
+
+  const handleMsgTouchEnd = (msg: LocalChatMessage) => {
+    clearLongPress();
+    if (swipeState && swipeState.msgId === msg.id && swipeState.offsetX >= 40) {
+      setActionMenuMsg(msg);
+    }
+    touchStartRef.current = null;
+    setSwipeState(null);
+  };
+
+  const handleCopyMessage = async (msg: LocalChatMessage) => {
+    const textToCopy = msg.text || '';
+    setActionMenuMsg(null);
+    if (!textToCopy) return;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedMsgId(msg.id);
+      window.setTimeout(() => setCopiedMsgId(null), 1600);
+    } catch {
+      setChatError('Could not copy message.');
+    }
+  };
+
+  const handleJumpToMessage = (messageId?: string) => {
+    if (!messageId) return;
+    const el = document.getElementById(`chat-msg-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(messageId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMsgId(null);
+      highlightTimerRef.current = null;
+    }, 1600);
+  };
+
+  const handleDeleteForMe = async (msg: LocalChatMessage) => {
+    if (!currentUser?.uid || !activeChannel) return;
+    const targetKey = isGroupChat
+      ? activeChannel
+      : activeOtherUid || resolveOtherParticipantId(activeChannel, currentUser.uid);
+    setDeleteDialogMsg(null);
+    setActionMenuMsg(null);
+    if (replyingTo?.id === msg.id) setReplyingTo(null);
+
+    // Optimistic hide
+    setLocalHiddenMsgIds((prev) => ({ ...prev, [msg.id]: true }));
+    setChatError(null);
+    try {
+      await deleteMessageForMe(currentUser.uid, targetKey, msg.id);
+    } catch (err) {
+      // Rollback on failure and show real error text
+      setLocalHiddenMsgIds((prev) => {
+        const next = { ...prev };
+        delete next[msg.id];
+        return next;
+      });
+      setChatError(`Could not delete message: ${getReadableError(err)}`);
+    }
+  };
+
+  const handleDeleteForEveryone = async (msg: LocalChatMessage) => {
+    if (!currentUser?.uid || !activeChannel || msg.senderId !== currentUser.uid) return;
+    const targetKey = isGroupChat
+      ? activeChannel
+      : activeOtherUid || resolveOtherParticipantId(activeChannel, currentUser.uid);
+    const isLastMessage =
+      serverMessages.length > 0 && serverMessages[serverMessages.length - 1]?.id === msg.id;
+
+    setDeleteDialogMsg(null);
+    setActionMenuMsg(null);
+    if (replyingTo?.id === msg.id) setReplyingTo(null);
+
+    // Optimistic replace with deleted placeholder
+    setLocalDeletedEveryoneIds((prev) => ({ ...prev, [msg.id]: true }));
+    setChatError(null);
+    try {
+      await deleteMessageForEveryone(currentUser.uid, targetKey, msg.id, isLastMessage);
+    } catch (err) {
+      // Rollback on failure and show real error text
+      setLocalDeletedEveryoneIds((prev) => {
+        const next = { ...prev };
+        delete next[msg.id];
+        return next;
+      });
+      setChatError(`Could not delete message for everyone: ${getReadableError(err)}`);
+    }
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1110,9 +1309,41 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     const isOwn = msg.senderId === currentUser?.uid;
                     const timeStr = formatMessageTime(msg.timestamp);
                     const isPending = Boolean(msg.isSending || msg._hasPendingWrites);
+                    const isDeletedAll = Boolean(msg.deletedForEveryone || msg.isDeleted);
+                    const isSwipingThis = swipeState?.msgId === msg.id;
+                    const isHighlighted = highlightedMsgId === msg.id;
+                    const replyMeta = msg.replyTo;
+                    const originalReplyMsg = replyMeta?.messageId
+                      ? messagesById.get(replyMeta.messageId)
+                      : undefined;
+                    const replySnippetText =
+                      originalReplyMsg?.deletedForEveryone || originalReplyMsg?.isDeleted
+                        ? 'Message deleted'
+                        : replyMeta?.snippet || '';
 
                     return (
-                      <div key={msg.id} className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
+                      <div
+                        key={msg.id}
+                        id={`chat-msg-${msg.id}`}
+                        onTouchStart={(e) => handleMsgTouchStart(e, msg)}
+                        onTouchMove={(e) => handleMsgTouchMove(e, msg)}
+                        onTouchEnd={() => handleMsgTouchEnd(msg)}
+                        onTouchCancel={() => {
+                          clearLongPress();
+                          setSwipeState(null);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setActionMenuMsg(msg);
+                        }}
+                        style={{
+                          transform: isSwipingThis
+                            ? `translate3d(${swipeState.offsetX}px, 0, 0)`
+                            : 'translate3d(0, 0, 0)',
+                          transition: isSwipingThis ? 'none' : 'transform 160ms ease-out'
+                        }}
+                        className={`flex flex-col select-none sm:select-text ${isOwn ? 'items-end' : 'items-start'}`}
+                      >
                         <div
                           style={
                             isOwn
@@ -1121,9 +1352,32 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                           }
                           className={`max-w-[75%] px-4 py-2.5 rounded-2xl shadow-xs text-sm break-words relative ${
                             isOwn ? 'rounded-br-sm' : 'rounded-bl-sm border border-[var(--border-hairline)]'
-                          }`}
+                          } ${isHighlighted ? 'ring-2 ring-[var(--accent-primary)] ring-offset-2 ring-offset-[var(--bg-surface)]' : ''}`}
                         >
-                          {msg.mediaUrl ? (
+                          {!isDeletedAll && replyMeta && (
+                            <button
+                              type="button"
+                              onClick={() => handleJumpToMessage(replyMeta.messageId)}
+                              className={`w-full text-left mb-2 pl-2.5 pr-2 py-1 rounded-r-lg border-l-2 cursor-pointer ${
+                                isOwn
+                                  ? 'border-white/80 bg-black/15 text-white'
+                                  : 'border-[var(--accent-primary)] bg-black/5 dark:bg-white/5 text-[var(--text-primary)]'
+                              }`}
+                            >
+                              <span className="block text-[11px] font-extrabold truncate opacity-95">
+                                {replyMeta.senderName || 'Message'}
+                              </span>
+                              <span className="block text-[11px] truncate opacity-80">
+                                {replySnippetText}
+                              </span>
+                            </button>
+                          )}
+
+                          {isDeletedAll ? (
+                            <p className="italic opacity-80 text-xs sm:text-sm">
+                              This message was deleted
+                            </p>
+                          ) : msg.mediaUrl ? (
                             msg.mediaType === 'video' ? (
                               <div
                                 onClick={() => setFullscreenMedia({ type: 'video', url: msg.mediaUrl! })}
@@ -1148,6 +1402,11 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                             <p className="whitespace-pre-wrap leading-relaxed">{msg.text}</p>
                           )}
                         </div>
+                        {copiedMsgId === msg.id && (
+                          <span className="text-[10px] font-bold text-emerald-500 mt-0.5 px-1">
+                            Copied
+                          </span>
+                        )}
 
                         {/* Time & status ticks */}
                         {(() => {
@@ -1205,6 +1464,30 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               <div ref={messagesEndRef} />
               </div>
             </div>
+
+            {/* Reply preview bar above message input */}
+            {replyingTo && (
+              <div className="px-4 py-2 bg-[var(--bg-subtle)] border-t border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0">
+                <div className="min-w-0 pl-2.5 border-l-2 border-[var(--accent-primary)]">
+                  <p className="text-[11px] font-extrabold text-[var(--accent-primary)] truncate">
+                    {replyingTo.senderId === currentUser?.uid
+                      ? 'You'
+                      : replyingTo.senderName || getRecipientName()}
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)] truncate">
+                    {getMessageSnippet(replyingTo)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplyingTo(null)}
+                  aria-label="Cancel reply"
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] cursor-pointer shrink-0"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            )}
 
             {/* (c) INPUT BAR: Fixed at the bottom above the keyboard */}
             <div className="p-3 bg-[var(--bg-surface)] border-t border-[var(--border-hairline)] shrink-0 flex items-end gap-2">
@@ -1359,6 +1642,99 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
             ) : (
               <img src={fullscreenMedia.url} alt="Fullscreen" className="max-w-full max-h-[85dvh] object-contain rounded-2xl" />
             )}
+          </div>
+        </div>
+      )}
+      {/* MESSAGE ACTION MENU (Reply, Copy, Delete) */}
+      {actionMenuMsg && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-3"
+          onClick={() => setActionMenuMsg(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-xl overflow-hidden divide-y divide-[var(--border-hairline)]"
+          >
+            {!(actionMenuMsg.deletedForEveryone || actionMenuMsg.isDeleted) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReplyingTo(actionMenuMsg);
+                  setActionMenuMsg(null);
+                  inputRef.current?.focus();
+                }}
+                className="w-full px-4 py-3 text-sm font-bold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center gap-3 cursor-pointer"
+              >
+                <Reply size={16} />
+                <span>Reply</span>
+              </button>
+            )}
+            {!(actionMenuMsg.deletedForEveryone || actionMenuMsg.isDeleted) &&
+              Boolean(actionMenuMsg.text) &&
+              !actionMenuMsg.mediaUrl && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyMessage(actionMenuMsg)}
+                  className="w-full px-4 py-3 text-sm font-bold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center gap-3 cursor-pointer"
+                >
+                  <Copy size={16} />
+                  <span>Copy</span>
+                </button>
+              )}
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteDialogMsg(actionMenuMsg);
+                setActionMenuMsg(null);
+              }}
+              className="w-full px-4 py-3 text-sm font-bold text-rose-500 hover:bg-rose-500/10 flex items-center gap-3 cursor-pointer"
+            >
+              <Trash2 size={16} />
+              <span>Delete</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* IN-APP DELETE MESSAGE CONFIRMATION DIALOG */}
+      {deleteDialogMsg && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => setDeleteDialogMsg(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-xl p-5 space-y-3"
+          >
+            <h3 className="text-base font-extrabold text-[var(--text-primary)]">
+              Delete message?
+            </h3>
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handleDeleteForMe(deleteDialogMsg)}
+                className="w-full min-h-[42px] px-4 rounded-xl bg-[var(--bg-subtle)] hover:opacity-90 text-sm font-bold text-[var(--text-primary)] cursor-pointer"
+              >
+                Delete for me
+              </button>
+              {deleteDialogMsg.senderId === currentUser?.uid &&
+                !(deleteDialogMsg.deletedForEveryone || deleteDialogMsg.isDeleted) && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteForEveryone(deleteDialogMsg)}
+                    className="w-full min-h-[42px] px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-sm font-extrabold text-white cursor-pointer"
+                  >
+                    Delete for everyone
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => setDeleteDialogMsg(null)}
+                className="w-full min-h-[40px] px-4 rounded-xl text-sm font-bold text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}

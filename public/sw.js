@@ -1,21 +1,36 @@
 // WaveLink Native Web Push Service Worker
 
-const SW_CACHE_VERSION = 'wavelink-sw-v13-20261226';
+const SW_CACHE_VERSION = 'kelyx-sw-v14-20261227';
 const DEFAULT_PROJECT_ID = 'formal-photon-n48x0';
 const DEFAULT_DATABASE_ID = 'ai-studio-remixremixwaveli-0bcdbee7-e3d1-46ba-ab1a-3448613d34ac';
 const SW_SESSION_DB_NAME = 'wavelink_sw_session_db';
 const SW_SESSION_STORE_NAME = 'session';
 const SW_SESSION_KEY = 'current';
 
-self.addEventListener('install', () => {
-  self.skipWaiting();
+// Wait in the "installed" state until the user taps Refresh (SKIP_WAITING)
+self.addEventListener('install', () => {});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter(
+              (key) =>
+                (key.startsWith('kelyx-sw-') || key.startsWith('wavelink-sw-')) &&
+                key !== SW_CACHE_VERSION
+            )
+            .map((key) => caches.delete(key))
+        )
+      )
       .then(() => self.clients.claim())
   );
 });
@@ -906,4 +921,51 @@ self.addEventListener('notificationclick', (event) => {
   }
 
   event.waitUntil(focusExistingOrOpenChat(targetHref, notifData, action, inlineReplyText));
+});
+
+// Lightweight fetch handler required for browser PWA installability.
+// Always bypasses /install, /api/, non-GET, and cross-origin requests.
+// Caches only hashed static app files under /assets/ in the versioned app-file cache.
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return;
+  }
+
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname === '/install' || url.pathname.startsWith('/install/')) {
+    event.respondWith(fetch(req, { cache: 'no-store' }));
+    return;
+  }
+
+  // Hashed static app bundles (/assets/*): cache-first inside versioned app-file cache
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.open(SW_CACHE_VERSION).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((resp) => {
+            if (resp && resp.ok && resp.type === 'basic') {
+              cache.put(req, resp.clone()).catch(() => {});
+            }
+            return resp;
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  // Navigations: always network-first so new deployments and /install are never stale
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req).catch(() => caches.match('/offline.html'))
+    );
+  }
 });

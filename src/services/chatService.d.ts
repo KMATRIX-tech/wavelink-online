@@ -58,3 +58,16 @@ export function listenUserChats(
   callback: (chats: Array<Record<string, any>>, snapshot: QuerySnapshot<DocumentData>) => void,
   onError?: (error: any) => void
 ): () => void;
+
+export function deleteMessageForMe(
+  myUid: string,
+  otherUidOrChatId: string,
+  messageId: string
+): Promise<void>;
+
+export function deleteMessageForEveryone(
+  myUid: string,
+  otherUidOrChatId: string,
+  messageId: string,
+  isLastMessage?: boolean
+): Promise<void>;

@@ -91,6 +91,7 @@ import { TrendingChallengesView } from './TrendingChallengesView';
 import { ModerationQueuePanel } from './ModerationQueuePanel';
 import { AdminChallengesManager } from './AdminChallengesManager';
 import { AdminUsernameRecoveryTool } from './AdminUsernameRecoveryTool';
+import { AdminNotifyUpdateCard } from './AdminNotifyUpdateCard';
 import {
   SUPPORT_BOT_ID,
   SUPPORT_BOT_EMAIL,
@@ -3926,6 +3927,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
               </button>
             </div>
           )}
+
+          <AdminNotifyUpdateCard currentAdminUid={currentUser?.uid} />
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
             <div

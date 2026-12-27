@@ -833,6 +833,16 @@ export interface ChannelMessage {
   replyToId?: string;
   replyToText?: string;
   replyToSenderName?: string;
+  replyTo?: {
+    messageId: string;
+    senderId: string;
+    senderName: string;
+    snippet: string;
+    type?: 'text' | 'image' | 'video' | 'audio' | 'file';
+  };
+  deletedFor?: string[];
+  deletedForEveryone?: boolean;
+  deletedAt?: any;
   reactions?: Record<string, string[]>;
   isEdited?: boolean;
   isDeleted?: boolean;

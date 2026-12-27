@@ -185,6 +185,12 @@ if ('serviceWorker' in navigator) {
                 registration.update().catch(() => {});
               }
             });
+
+            // Also check for updates every 30 minutes while the app remains open
+            window.setInterval(() => {
+              lastUpdateCheckAt = Date.now();
+              registration.update().catch(() => {});
+            }, 30 * 60 * 1000);
           })
           .catch((err) => {
             console.warn('ServiceWorker registration note:', err);

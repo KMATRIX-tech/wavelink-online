@@ -55,6 +55,7 @@ import { SparkUploadQueueBanner } from './components/SparkUploadQueueBanner';
 import { VideoUploadProgressChip } from './components/VideoUploadProgressChip';
 import { ChristmasSnowOverlay, ChristmasTreeIcon } from './components/ChristmasDecorations';
 import { KelyxLogo } from './components/KelyxLogo';
+import { InstallPage } from './components/InstallPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { validateFrontendEnvironment } from './utils/envValidation';
 import { setDataSaverPreference } from './services/dataSaverService';
@@ -3399,6 +3400,13 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 }
 
 function RootAppContent() {
+  const isInstallRoute =
+    typeof window !== 'undefined' &&
+    window.location.pathname.replace(/\/+$/, '') === '/install';
+  if (isInstallRoute) {
+    return <InstallPage />;
+  }
+
   const envValidation = validateFrontendEnvironment();
   const { currentUser, isLoading } = useAuth();
   const { isChristmasTheme } = useTheme();

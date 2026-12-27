@@ -29,11 +29,11 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'WaveLink',
-          short_name: 'WaveLink',
+          name: 'Kelyx',
+          short_name: 'Kelyx',
           description:
             'Real-time social network with messaging, voice & video calls, feed moments, and push notifications.',
-          theme_color: '#2563EB',
+          theme_color: '#F97316',
           background_color: '#F8FAFC',
           display: 'standalone',
           start_url: '/',
@@ -138,9 +138,7 @@ export default defineConfig(() => {
         closeBundle() {
           try {
             const distDir = path.resolve(__dirname, 'dist');
-            const swPath = path.join(distDir, 'firebase-messaging-sw.js');
             const assetsDir = path.join(distDir, 'assets');
-            if (!fs.existsSync(swPath)) return;
 
             let hashedAssets: string[] = [];
             if (fs.existsSync(assetsDir)) {
@@ -151,19 +149,36 @@ export default defineConfig(() => {
             }
 
             const buildVersion = `v-${Date.now().toString(36)}-${hashedAssets.length}`;
-            let swSource = fs.readFileSync(swPath, 'utf-8');
-            swSource = swSource
-              .replace(/'__WAVELINK_BUILD_ID__'/g, JSON.stringify(buildVersion))
-              .replace(
-                /\/\*__WAVELINK_PRECACHE_ASSETS__\*\/\[\]/g,
-                JSON.stringify(hashedAssets)
+
+            // Stamp the primary service worker (/sw.js) with a unique cache version per build
+            const primarySwPath = path.join(distDir, 'sw.js');
+            if (fs.existsSync(primarySwPath)) {
+              let primarySwSource = fs.readFileSync(primarySwPath, 'utf-8');
+              primarySwSource = primarySwSource.replace(
+                /const SW_CACHE_VERSION = '[^']*';/,
+                `const SW_CACHE_VERSION = 'kelyx-sw-${buildVersion}';`
               );
-            fs.writeFileSync(swPath, swSource, 'utf-8');
-            console.log(
-              `✓ [WaveLink Build]: Versioned SW cache "${buildVersion}" with ${hashedAssets.length} hashed JS/CSS assets.`
-            );
+              fs.writeFileSync(primarySwPath, primarySwSource, 'utf-8');
+              console.log(`✓ [Kelyx Build]: Stamped dist/sw.js with version "kelyx-sw-${buildVersion}".`);
+            }
+
+            // Keep legacy firebase-messaging-sw.js stamped if present
+            const swPath = path.join(distDir, 'firebase-messaging-sw.js');
+            if (fs.existsSync(swPath)) {
+              let swSource = fs.readFileSync(swPath, 'utf-8');
+              swSource = swSource
+                .replace(/'__WAVELINK_BUILD_ID__'/g, JSON.stringify(buildVersion))
+                .replace(
+                  /\/\*__WAVELINK_PRECACHE_ASSETS__\*\/\[\]/g,
+                  JSON.stringify(hashedAssets)
+                );
+              fs.writeFileSync(swPath, swSource, 'utf-8');
+              console.log(
+                `✓ [Kelyx Build]: Versioned SW cache "${buildVersion}" with ${hashedAssets.length} hashed JS/CSS assets.`
+              );
+            }
           } catch (err) {
-            console.warn('[WaveLink Build Notice]: Failed to inject SW precache manifest:', err);
+            console.warn('[Kelyx Build Notice]: Failed to inject SW precache manifest:', err);
           }
         },
       },
