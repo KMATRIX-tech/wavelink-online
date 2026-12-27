@@ -14,7 +14,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { usePresence } from '../context/PresenceContext';
 import { useTheme } from '../context/ThemeContext';
-import { resolveUserAvatarUrl, isRealUserPhotoUrl, isPlaceholderAvatarUrl, recordDiscoveredUserAvatar } from '../firebase';
+import { getAvatar, isRealUserPhotoUrl, isPlaceholderAvatarUrl, recordDiscoveredUserAvatar } from '../firebase';
 import type { UserProfile } from '../types';
 
 export type AvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | number;
@@ -128,7 +128,12 @@ export const Avatar: React.FC<AvatarProps> = ({
   const effectiveUid = (uid || targetProfile?.id || '').trim();
   const effectiveSrc =
     resolvedLiveUrl ||
-    resolveUserAvatarUrl(effectiveUid, src, targetProfile as Record<string, any> | null);
+    getAvatar({
+      ...(targetProfile || {}),
+      id: effectiveUid,
+      displayName: targetProfile?.displayName || fallbackName || alt,
+      photoURL: src || targetProfile?.photoURL
+    });
 
   // Reset imageError and stale live-override URL if src or uid updates
   useEffect(() => {

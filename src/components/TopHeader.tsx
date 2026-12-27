@@ -10,6 +10,7 @@ import {
   getChallengeNormalizedStatus,
 } from '../services/challengesService';
 import { ActiveTab, AfricanCountryCode } from '../types';
+import { getAvatar } from '../firebase';
 import { triggerHaptic } from '../utils/haptics';
 import {
   Waves,
@@ -286,11 +287,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   >
                     <Avatar
                       uid={currentUser.uid}
-                      src={
-                        userProfile?.photoURL ||
-                        currentUser?.photoURL ||
-                        `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser.uid}`
-                      }
+                      src={getAvatar(userProfile || currentUser)}
                       alt="My profile"
                       fallbackName={userProfile?.displayName || currentUser.displayName || 'Waver'}
                       size={36}
@@ -324,7 +321,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       >
                         <Avatar
                           uid={currentUser.uid}
-                          src={userProfile?.photoURL || currentUser?.photoURL || ''}
+                          src={getAvatar(userProfile || currentUser)}
                           alt={userProfile?.displayName || 'Profile'}
                           fallbackName={userProfile?.displayName || 'Waver'}
                           size={40}

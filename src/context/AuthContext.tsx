@@ -18,7 +18,7 @@ import {
   reauthenticateWithPopup,
   linkWithCredential
 } from 'firebase/auth';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, onSnapshot, serverTimestamp, increment } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, onSnapshot, serverTimestamp, increment } from 'firebase/firestore';
 import {
   auth,
   db,
@@ -46,6 +46,7 @@ import { startUsersLiveSync, stopUsersLiveSync } from '../utils/userSearch';
 import { canUserShareLastSeenAndReceipts } from '../utils/presenceFormat';
 import {
   buildAllPhotoFields,
+  buildNonCustomPhotoFields,
   extractBestFirestorePhoto,
   runProfilePhotoSelfCheck,
   verifyAndPersistProfilePhoto
@@ -800,9 +801,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       setRoleDocRole(fetchedRoleDocVal);
 
-      // 1. Look up existing user document by Firebase UID first
+      // 1. Read users/{uid} from Firestore server FIRST on startup (fallback to cache/getDoc only if offline)
       let resolvedData: UserProfile | null = null;
-      const snap = await getDoc(userDocRef);
+      let snap;
+      try {
+        snap = await getDocFromServer(userDocRef);
+      } catch {
+        snap = await getDoc(userDocRef);
+      }
 
       if (snap.exists()) {
         resolvedData = snap.data() as UserProfile;
@@ -867,7 +873,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           displayName: resolvedDisplayName,
           displayNameLower: resolvedDisplayName.trim().toLowerCase(),
           ...(isRealUserPhotoUrl(bestInitialPhoto)
-            ? buildAllPhotoFields(sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid))
+            ? buildNonCustomPhotoFields(sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid))
             : {
                 photoURL: sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid),
                 avatar: sanitizeAvatarUrlForFirestore(bestInitialPhoto, user.uid)
@@ -1067,7 +1073,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             resolvedUsernameLower = derivedHandleForRepair;
           }
           if (!existingFsPhoto && isRealUserPhotoUrl(bestPhotoUrl)) {
-            Object.assign(oneTimeRepairPatch, buildAllPhotoFields(bestPhotoUrl));
+            Object.assign(oneTimeRepairPatch, buildNonCustomPhotoFields(bestPhotoUrl));
           }
           if (!data.email && resolvedEmail) {
             oneTimeRepairPatch.email = resolvedEmail;
@@ -1091,8 +1097,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           displayName: resolvedDisplayName,
           displayNameLower: data.displayNameLower || resolvedDisplayName.trim().toLowerCase(),
           createdAt: fallbackCreatedAt,
+          ...(isRealUserPhotoUrl(data.customPhotoURL) ? { customPhotoURL: data.customPhotoURL.trim() } : {}),
           ...(isRealUserPhotoUrl(bestPhotoUrl)
-            ? buildAllPhotoFields(bestPhotoUrl)
+            ? buildNonCustomPhotoFields(bestPhotoUrl)
             : {
                 photoURL: isRealUserPhotoUrl(data.photoURL) ? data.photoURL : ''
               }),
@@ -1121,7 +1128,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             id: user.uid,
             isOnline: true,
             lastSeenAt: nowIso,
-            ...(shouldPersistRealPhoto ? buildAllPhotoFields(bestPhotoUrl) : {}),
+            ...(shouldPersistRealPhoto ? buildNonCustomPhotoFields(bestPhotoUrl) : {}),
             ...(isOwnerEmail ? { email: user.email || cleanUserEmail, emailLower: cleanUserEmail, role: 'admin', isOwner: true } : {}),
             ...(effectiveCandidateDisplayName && !data.displayName
               ? {
@@ -1148,7 +1155,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               ? { usernameLower: resolvedUsernameLower }
               : {}),
             ...(!existingFsPhoto && isRealUserPhotoUrl(bestPhotoUrl)
-              ? buildAllPhotoFields(bestPhotoUrl)
+              ? buildNonCustomPhotoFields(bestPhotoUrl)
               : {}),
             ...oneTimeRepairPatch,
             loginStreak: rewardFields.loginStreak,
@@ -1262,7 +1269,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             targetMaxBytes: 240 * 1024
           });
           const migrated = sanitizeAvatarUrlForFirestore(uploadedUrl, uid);
-          Object.assign(patch, buildAllPhotoFields(migrated));
+          Object.assign(patch, buildNonCustomPhotoFields(migrated));
         } catch {
           // Leave untouched if offline; retry next session
           migratedMediaProfileUids.delete(uid);
@@ -1625,9 +1632,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             if (checkRes.photoURL) {
               setUserProfile((prev) => {
                 if (!prev) return prev;
+                const fsCustom = isRealUserPhotoUrl(checkRes.docData?.customPhotoURL)
+                  ? checkRes.docData!.customPhotoURL.trim()
+                  : isRealUserPhotoUrl(prev.customPhotoURL)
+                  ? prev.customPhotoURL!.trim()
+                  : undefined;
+                const best = fsCustom || checkRes.photoURL;
                 const updated = {
                   ...prev,
-                  ...buildAllPhotoFields(checkRes.photoURL)
+                  ...(fsCustom ? { customPhotoURL: fsCustom } : {}),
+                  ...buildNonCustomPhotoFields(best)
                 } as UserProfile;
                 setCachedUserProfile(user.uid, updated);
                 return updated;
@@ -1692,14 +1706,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               if (canonicalRole === 'admin' || canonicalRole === 'sub_admin') {
                 setServerVerifiedRole(canonicalRole);
               }
-              const fsSnapPhoto = extractBestFirestorePhoto(snapData as Record<string, any>);
+              const fsCustomSnapPhoto = isRealUserPhotoUrl(snapData.customPhotoURL)
+                ? snapData.customPhotoURL.trim()
+                : '';
+              const fsSnapPhoto = fsCustomSnapPhoto || extractBestFirestorePhoto(snapData as Record<string, any>);
               const bestSnapPhoto = fsSnapPhoto || getBestAuthUserPhotoUrl(user, snapData);
               if (!fsSnapPhoto && isRealUserPhotoUrl(bestSnapPhoto)) {
-                // Only backfill when Firestore has NO real photo in any field
+                // Only backfill non-custom fields when Firestore has NO real photo in any field (NEVER write customPhotoURL)
                 setDoc(
                   userDocRef,
                   {
-                    ...buildAllPhotoFields(bestSnapPhoto),
+                    ...buildNonCustomPhotoFields(bestSnapPhoto),
                     updatedAt: new Date().toISOString()
                   },
                   { merge: true }
@@ -1710,8 +1727,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               }
               const nextSnapProfile: UserProfile = {
                 ...snapData,
+                ...(fsCustomSnapPhoto ? { customPhotoURL: fsCustomSnapPhoto } : {}),
                 ...(isRealUserPhotoUrl(bestSnapPhoto)
-                  ? buildAllPhotoFields(bestSnapPhoto)
+                  ? buildNonCustomPhotoFields(bestSnapPhoto)
                   : { photoURL: bestSnapPhoto }),
                 isPro: Boolean(snapData.isPro || snapData.isVerifiedByAdmin || isSnapAdmin),
                 hasBlueStar: Boolean(
@@ -2437,7 +2455,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           throw new Error(errText);
         }
         savedPhotoFields = buildAllPhotoFields(safePhotoUrl);
-        showGlobalToast('Profile picture saved');
+        showGlobalToast('Picture saved');
       }
       if (data.proBorderEffect !== undefined) updatePayload.proBorderEffect = data.proBorderEffect;
       if (data.proAccentColor !== undefined) updatePayload.proAccentColor = data.proAccentColor;

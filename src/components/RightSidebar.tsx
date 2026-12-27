@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { db, batchCacheUserProfiles } from '../firebase';
+import { db, batchCacheUserProfiles, getAvatar } from '../firebase';
 import { collection, query, orderBy, limit, getDocs, doc, setDoc, deleteDoc, updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
 import { ActiveTab, UserProfile, CreatorChallenge } from '../types';
 import { LegalModal, LegalDocType } from './LegalModals';
@@ -349,10 +349,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Avatar
                         uid={creator.id}
-                        src={
-                          creator.photoURL ||
-                          `https://api.dicebear.com/7.x/shapes/svg?seed=${creator.id}`
-                        }
+                        src={getAvatar(creator)}
                         alt={creator.displayName}
                         fallbackName={creator.displayName}
                         size={34}
@@ -423,10 +420,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                       >
                         <Avatar
                           uid={creator.id}
-                          src={
-                            creator.photoURL ||
-                            `https://api.dicebear.com/7.x/shapes/svg?seed=${creator.id}`
-                          }
+                          src={getAvatar(creator)}
                           alt={creator.displayName}
                           fallbackName={creator.displayName}
                           size={34}

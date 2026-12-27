@@ -13,6 +13,7 @@ import {
   CLOUDINARY_CLOUD_NAME,
   CLOUDINARY_UPLOAD_PRESET,
   CLOUDINARY_IMAGE_UPLOAD_URL,
+  getAvatar,
   isFirestoreQuotaError,
   isRealUserPhotoUrl,
   getDiscoveredUserAvatar
@@ -2515,7 +2516,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     if (!String(u.usernameLower || '').trim() && derivedHandle) {
       patch.usernameLower = derivedHandle;
     }
-    if (!isRealUserPhotoUrl(u.photoURL)) {
+    if (!isRealUserPhotoUrl((u as any).customPhotoURL) && !isRealUserPhotoUrl(u.photoURL)) {
       const candidatePhoto = [
         (u as any).avatar,
         (u as any).googlePhotoURL,
@@ -5142,7 +5143,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                         <div className="flex items-center gap-2.5 min-w-0">
                           <Avatar
                             uid={user.id}
-                            src={user.photoURL}
+                            src={getAvatar(user)}
                             alt={safeUserName}
                             fallbackName={safeUserName}
                             size={34}
@@ -6060,10 +6061,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
 
                           <div className="flex items-center gap-3">
                             <img
-                              src={
-                                mainProfile.photoURL ||
-                                `https://api.dicebear.com/7.x/shapes/svg?seed=${mainProfile.id}`
-                              }
+                              src={getAvatar(mainProfile)}
                               alt={mainProfile.displayName}
                               loading="lazy"
                               className="w-12 h-12 rounded-2xl object-cover ring-2 ring-emerald-300"
@@ -6150,10 +6148,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
 
                                 <div className="flex items-center gap-3">
                                   <img
-                                    src={
-                                      dup.photoURL ||
-                                      `https://api.dicebear.com/7.x/shapes/svg?seed=${dup.id}`
-                                    }
+                                    src={getAvatar(dup)}
                                     alt={dup.displayName}
                                     loading="lazy"
                                     className="w-10 h-10 rounded-2xl object-cover ring-1 ring-stone-300"

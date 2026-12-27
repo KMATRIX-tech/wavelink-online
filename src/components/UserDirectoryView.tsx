@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
   db,
+  getAvatar,
   notifyQuotaExceeded,
   isFirestoreQuotaError
 } from '../firebase';
@@ -249,7 +250,7 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
         >
           <Avatar
             uid={user.id}
-            src={user.photoURL}
+            src={getAvatar(user)}
             alt={safeName}
             fallbackName={safeName}
             size={46}

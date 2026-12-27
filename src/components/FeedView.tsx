@@ -23,6 +23,7 @@ import {
   batchCacheUserProfiles,
   notifyQuotaExceeded,
   isFirestoreQuotaError,
+  getAvatar,
   resolveUserAvatarUrl,
   getBestAuthUserPhotoUrl,
   getCachedUserProfile,
@@ -1805,18 +1806,14 @@ export const FeedView: React.FC<FeedViewProps> = ({
     if (currentUser?.uid) {
       knownProfiles.set(currentUser.uid, {
         name: userProfile?.displayName || currentUser.displayName || 'You',
-        avatar: resolveUserAvatarUrl(
-          currentUser.uid,
-          getBestAuthUserPhotoUrl(currentUser, userProfile),
-          userProfile
-        ),
+        avatar: getAvatar(userProfile || currentUser),
       });
     }
     posts.forEach((p) => {
       if (p.authorId && p.authorName && !knownProfiles.has(p.authorId)) {
         knownProfiles.set(p.authorId, {
           name: p.authorName.split(' ')[0] || p.authorName,
-          avatar: resolveUserAvatarUrl(p.authorId, p.authorPhotoURL),
+          avatar: getAvatar({ id: p.authorId, displayName: p.authorName, photoURL: p.authorPhotoURL }),
         });
       }
     });
@@ -1824,7 +1821,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       if (m.id && m.displayName && !knownProfiles.has(m.id)) {
         knownProfiles.set(m.id, {
           name: m.displayName.split(' ')[0] || m.displayName,
-          avatar: resolveUserAvatarUrl(m.id, m.photoURL, m),
+          avatar: getAvatar(m),
         });
       }
     });
@@ -2528,8 +2525,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     const personName = person.displayName || person.username || 'User';
                     const isFollowing = followedIds.includes(person.id);
                     const isPending = Boolean(pendingFollowIds[person.id]);
+                    const personAvatarUrl = getAvatar(person);
                     const hasRealPhoto =
-                      isRealUserPhotoUrl(person.photoURL) && !failedSuggestedPhotoIds[person.id];
+                      isRealUserPhotoUrl(personAvatarUrl) && !failedSuggestedPhotoIds[person.id];
 
                     return (
                       <div
@@ -2562,7 +2560,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                       >
                         {hasRealPhoto ? (
                           <img
-                            src={resolveMediaDisplayUrl(person.photoURL!)}
+                            src={resolveMediaDisplayUrl(personAvatarUrl)}
                             alt={personName}
                             loading="lazy"
                             decoding="async"
@@ -2810,7 +2808,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <Avatar
                                   uid={c.id}
-                                  src={resolveUserAvatarUrl(c.id, c.photoURL)}
+                                  src={getAvatar({ id: c.id, displayName: c.name, photoURL: c.photoURL })}
                                   alt={c.name}
                                   fallbackName={c.name}
                                   size={32}
@@ -2976,11 +2974,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     const cachedAuthor = post.authorId ? getCachedUserProfile(post.authorId) : null;
                     const authorDisplayName =
                       cachedAuthor?.displayName || post.authorName || 'Creator';
-                    const authorDisplayPhoto = resolveUserAvatarUrl(
-                      post.authorId,
-                      cachedAuthor?.photoURL || post.authorPhotoURL || post.authorPhoto,
-                      cachedAuthor
-                    );
+                    const authorDisplayPhoto = getAvatar({
+                      ...(cachedAuthor || {}),
+                      id: post.authorId,
+                      displayName: authorDisplayName,
+                      photoURL: cachedAuthor?.photoURL || post.authorPhotoURL || post.authorPhoto
+                    });
 
                     const isVideoPost = Boolean(
                       post.videoUrl ||
@@ -4002,10 +4001,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
               <div className="flex items-center gap-3">
                 <Avatar
                   uid={focusedPost.authorId}
-                  src={
-                    focusedPost.authorPhotoURL ||
-                    `https://api.dicebear.com/7.x/shapes/svg?seed=${focusedPost.authorId}`
-                  }
+                  src={getAvatar({ id: focusedPost.authorId, displayName: focusedPost.authorName, photoURL: focusedPost.authorPhotoURL })}
                   alt={focusedPost.authorName}
                   fallbackName={focusedPost.authorName}
                   size={44}
@@ -4249,10 +4245,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                       >
                         <Avatar
                           uid={comment.authorId}
-                          src={
-                            comment.authorPhotoURL ||
-                            `https://api.dicebear.com/7.x/shapes/svg?seed=${comment.authorId}`
-                          }
+                          src={getAvatar({ id: comment.authorId, displayName: comment.authorName, photoURL: comment.authorPhotoURL })}
                           alt={comment.authorName}
                           fallbackName={comment.authorName}
                           size={28}

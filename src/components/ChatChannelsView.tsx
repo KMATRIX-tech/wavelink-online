@@ -3,7 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   db,
   fetchUserProfileCached,
-  resolveUserAvatarUrl
+  getAvatar
 } from '../firebase';
 import {
   subscribeToUsers,
@@ -802,10 +802,10 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
 
   const getRecipientPhoto = () => {
     if (activeGroup) return activeGroup.logoUrl;
-    if (activeRecipient) return resolveUserAvatarUrl(activeRecipient.id, activeRecipient.photoURL, activeRecipient);
+    if (activeRecipient) return getAvatar(activeRecipient);
     if (activeOtherUid) {
       const fromMap = usersById.get(activeOtherUid);
-      if (fromMap) return resolveUserAvatarUrl(fromMap.id, fromMap.photoURL, fromMap);
+      if (fromMap) return getAvatar(fromMap);
     }
     return undefined;
   };
@@ -907,7 +907,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
               const peerProfile = otherUid ? usersById.get(otherUid) : undefined;
               const title = peerProfile ? getInboxPersonName(peerProfile) : 'User';
               const photo = peerProfile
-                ? resolveUserAvatarUrl(peerProfile.id, peerProfile.photoURL, peerProfile)
+                ? getAvatar(peerProfile)
                 : undefined;
               const lastMsg = getInboxPreview(convo) || 'Message';
               const timeStr = formatConvoTime(convo.lastMessageAt || convo.updatedAt);
@@ -1320,7 +1320,7 @@ export const ChatChannelsView: React.FC<ChatChannelsViewProps> = ({
                     >
                       <Avatar
                         uid={user.id}
-                        src={resolveUserAvatarUrl(user.id, user.photoURL, user)}
+                        src={getAvatar(user)}
                         alt={displayName}
                         fallbackName={displayName}
                         targetProfile={user}

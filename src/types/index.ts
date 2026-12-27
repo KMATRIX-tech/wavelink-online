@@ -306,7 +306,14 @@ export interface UserProfile {
   usernameRecoveredSource?: string;
   displayName: string;
   displayNameLower?: string;
+  customPhotoURL?: string;
   photoURL?: string;
+  avatar?: string;
+  avatarUrl?: string;
+  profilePicture?: string;
+  picture?: string;
+  googlePhotoURL?: string;
+  authPhotoURL?: string;
   bio?: string;
   status: UserStatus;
   warningMessage?: string;

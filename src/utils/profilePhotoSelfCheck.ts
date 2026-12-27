@@ -16,9 +16,21 @@ import { normalizeUsernameHandle, buildExplicitPlaceholderUsername } from './use
 import type { UserProfile } from '../types';
 
 /**
- * Every profile picture field name read or written anywhere in the app (`src/` and `server.ts`).
+ * Every profile picture field name read or written when the user uploads a new picture.
+ * `customPhotoURL` is strictly written ONLY by explicit user photo upload and NEVER by startup/sign-in/auth sync.
  */
 export const PHOTO_FIELD_NAMES = [
+  'customPhotoURL',
+  'photoURL',
+  'avatar',
+  'avatarUrl',
+  'profilePicture',
+  'picture',
+  'googlePhotoURL',
+  'authPhotoURL'
+] as const;
+
+export const NON_CUSTOM_PHOTO_FIELD_NAMES = [
   'photoURL',
   'avatar',
   'avatarUrl',
@@ -53,9 +65,27 @@ export interface CachedPhotoCopies {
 }
 
 /**
- * Builds an object setting every profile picture field in the app to the exact same URL.
+ * Builds an object setting `customPhotoURL` AND every other profile picture field in the app
+ * to the exact same URL. Use ONLY when the user explicitly uploads/changes their profile picture.
  */
 export function buildAllPhotoFields(url: string): Record<PhotoFieldName, string> {
+  return {
+    customPhotoURL: url,
+    photoURL: url,
+    avatar: url,
+    avatarUrl: url,
+    profilePicture: url,
+    picture: url,
+    googlePhotoURL: url,
+    authPhotoURL: url
+  };
+}
+
+/**
+ * Builds an object setting legacy/non-custom photo fields only (never touches `customPhotoURL`).
+ * Safe for initial sign-up or empty-document backfill when no custom photo exists.
+ */
+export function buildNonCustomPhotoFields(url: string): Record<string, string> {
   return {
     photoURL: url,
     avatar: url,
@@ -68,7 +98,8 @@ export function buildAllPhotoFields(url: string): Record<PhotoFieldName, string>
 }
 
 /**
- * Extracts the first real HTTPS photo URL from any photo field stored on a Firestore user document.
+ * Extracts the best real HTTPS photo URL from a Firestore user document.
+ * `customPhotoURL` ALWAYS takes top priority over every other field.
  */
 export function extractBestFirestorePhoto(data: Record<string, any> | null | undefined): string {
   if (!data || typeof data !== 'object') return '';
@@ -97,7 +128,9 @@ export async function readCachedPhotoCopies(uid: string): Promise<CachedPhotoCop
 
   try {
     const mem = getCachedUserProfile(uid);
-    if (mem?.photoURL) result.memoryCache = mem.photoURL;
+    if (mem?.customPhotoURL || mem?.photoURL) {
+      result.memoryCache = mem.customPhotoURL || mem.photoURL || null;
+    }
   } catch {
     // ignore
   }
@@ -119,8 +152,8 @@ export async function readCachedPhotoCopies(uid: string): Promise<CachedPhotoCop
       if (rawSnap) {
         const parsed = JSON.parse(rawSnap);
         const p = parsed?.profile;
-        if (p && typeof p.photoURL === 'string') {
-          result.localStorageProfileSnapshot = p.photoURL;
+        if (p && (typeof p.customPhotoURL === 'string' || typeof p.photoURL === 'string')) {
+          result.localStorageProfileSnapshot = p.customPhotoURL || p.photoURL || null;
         }
       }
     } catch {
@@ -194,10 +227,10 @@ function formatErrReason(err: unknown): string {
 
 /**
  * Startup check:
- * 1. Reads users/{myUid} directly from Firestore server first.
- * 2. If Firestore ALREADY has a real photo URL, NEVER overwrites it with Google/Auth/cache —
- *    instead syncs Auth photoURL and every local cache to match Firestore.
- * 3. Only writes a photo to Firestore when the document has NO real photo in any field.
+ * 1. Reads users/{myUid} directly from Firestore server FIRST (before any cache).
+ * 2. NEVER writes or deletes `customPhotoURL`.
+ * 3. If Firestore already has a real photo (`customPhotoURL` first), syncs Firebase Auth photoURL
+ *    and every local cache to match Firestore without overwriting Firestore.
  */
 export async function runProfilePhotoSelfCheck(params: {
   user: FirebaseUser;
@@ -224,9 +257,10 @@ export async function runProfilePhotoSelfCheck(params: {
     ]);
 
     const data = freshDoc.data || {};
-    const fsPhoto = extractBestFirestorePhoto(data);
+    const fsCustomPhoto = isRealUserPhotoUrl(data.customPhotoURL) ? data.customPhotoURL.trim() : '';
+    const fsPhoto = fsCustomPhoto || extractBestFirestorePhoto(data);
 
-    // Candidate fallback photo ONLY used when Firestore has NO real photo in any field
+    // Fallback candidate ONLY used when Firestore has NO real photo in any field
     const providerPhoto = user.providerData
       ?.map((p) => p?.photoURL)
       .find((u) => isRealUserPhotoUrl(u));
@@ -245,12 +279,8 @@ export async function runProfilePhotoSelfCheck(params: {
     const missingPatch: Record<string, any> = {};
     let needsRecreate = !freshDoc.exists;
 
-    if (!String(data.uid || '').trim()) {
-      missingPatch.uid = uid;
-    }
-    if (!String(data.id || '').trim()) {
-      missingPatch.id = uid;
-    }
+    if (!String(data.uid || '').trim()) missingPatch.uid = uid;
+    if (!String(data.id || '').trim()) missingPatch.id = uid;
 
     const emailClean = (data.email || user.email || '').trim().toLowerCase();
     const emailPrefix = emailClean ? emailClean.split('@')[0].replace(/[^a-z0-9_]/g, '') : 'waver';
@@ -292,13 +322,12 @@ export async function runProfilePhotoSelfCheck(params: {
     let status: PhotoCheckStatus = 'ok';
 
     if (!fsPhoto && fallbackRealPhoto) {
-      // Firestore has NO real photo at all -> populate empty photo fields
-      Object.assign(missingPatch, buildAllPhotoFields(fallbackRealPhoto));
+      // Firestore has NO real photo at all -> populate non-custom fields only (NEVER touch customPhotoURL here)
+      Object.assign(missingPatch, buildNonCustomPhotoFields(fallbackRealPhoto));
       finalPhoto = fallbackRealPhoto;
       needsRecreate = true;
       status = 'recreated';
     }
-    // IMPORTANT: When fsPhoto already exists, do NOTHING to overwrite the photo in Firestore!
 
     if (Object.keys(missingPatch).length > 0) {
       missingPatch.updatedAt = new Date().toISOString();
@@ -334,7 +363,8 @@ export async function runProfilePhotoSelfCheck(params: {
         ...missingPatch,
         id: uid,
         uid,
-        ...buildAllPhotoFields(finalPhoto)
+        ...(fsCustomPhoto ? { customPhotoURL: fsCustomPhoto } : {}),
+        ...buildNonCustomPhotoFields(finalPhoto)
       };
       setCachedUserProfile(uid, mergedDoc as unknown as UserProfile);
       await syncAuthUserToSwSession(user).catch(() => {});
@@ -369,12 +399,12 @@ export async function runProfilePhotoSelfCheck(params: {
 }
 
 /**
- * Simple "change profile picture" saver:
- * 1. Saves the Cloudinary https URL with setDoc(..., { merge: true }) into EVERY photo field
- *    used by the app in named database `ai-studio-remixremixwaveli-0bcdbee7-e3d1-46ba-ab1a-3448613d34ac`.
+ * Explicit profile picture change saver:
+ * 1. Writes the Cloudinary https URL with setDoc(..., { merge: true }) into `customPhotoURL`
+ *    AND every other photo field in named database `ai-studio-remixremixwaveli-0bcdbee7-e3d1-46ba-ab1a-3448613d34ac`.
  * 2. Waits for the write to finish, then reads `users/{myUid}` back from the server.
- * 3. Only if the read-back value matches the new URL does it update Firebase Auth, caches,
- *    and return `"Profile picture saved"`. Otherwise it returns the real error text.
+ * 3. Only if `customPhotoURL` and all other photo fields match does it update Firebase Auth,
+ *    every local cache, and return `"Picture saved"`. Otherwise returns the real error text.
  */
 export async function verifyAndPersistProfilePhoto(params: {
   user: FirebaseUser;
@@ -413,7 +443,7 @@ export async function verifyAndPersistProfilePhoto(params: {
       updatedAt: new Date().toISOString()
     });
 
-    // 1. Write to every profile picture field in Firestore
+    // 1. Write customPhotoURL + every other photo field in Firestore
     await setDoc(userRef, patch, { merge: true });
 
     // 2. Read the document back from the server to confirm the save
@@ -439,7 +469,7 @@ export async function verifyAndPersistProfilePhoto(params: {
       return {
         status: 'failed',
         message: msg,
-        photoURL: typeof vData.photoURL === 'string' ? vData.photoURL : '',
+        photoURL: typeof vData.customPhotoURL === 'string' ? vData.customPhotoURL : (typeof vData.photoURL === 'string' ? vData.photoURL : ''),
         docData: vData,
         error: msg
       };
@@ -456,7 +486,7 @@ export async function verifyAndPersistProfilePhoto(params: {
 
     return {
       status: 'ok',
-      message: 'Profile picture saved',
+      message: 'Picture saved',
       photoURL: cleanUrl,
       docData: mergedDoc
     };

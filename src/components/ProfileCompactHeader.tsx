@@ -1,5 +1,6 @@
 import React, { ReactNode, useState } from 'react';
 import { ErrorBoundary } from './ErrorBoundary';
+import { getAvatar } from '../firebase';
 import {
   ArrowLeft,
   Award,
@@ -159,9 +160,11 @@ export const ProfileCompactHeader: React.FC<ProfileCompactHeaderProps> = ({
       : `@${rawHandle}`
     : '';
   const displayedBio = (profile?.bio || '').trim();
-  const displayedAvatar =
-    profile?.photoURL ||
-    `https://api.dicebear.com/7.x/shapes/svg?seed=${targetUid || 'user'}`;
+  const displayedAvatar = getAvatar({
+    ...(profile || {}),
+    id: targetUid || profile?.id,
+    displayName: displayedName
+  });
   const countryMeta = getAfricanCountryMeta(profile?.countryCode);
 
   const hasLongBio = displayedBio.length > 48 || displayedBio.includes('\n');

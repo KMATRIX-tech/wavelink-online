@@ -4593,6 +4593,7 @@ Escalation Required: ${
               !isServerGeneratedWaveHandle(existingUsername);
 
             const existingPhotoFields = [
+              existingData?.customPhotoURL,
               existingData?.photoURL,
               existingData?.avatar,
               existingData?.avatarUrl,
@@ -5066,6 +5067,7 @@ Escalation Required: ${
               if (docSnap && docSnap.exists) {
                 const d = docSnap.data() || {};
                 const candidate = [
+                  d.customPhotoURL,
                   d.photoURL,
                   d.avatar,
                   d.avatarUrl,

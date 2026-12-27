@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, getAvatar, isPlaceholderAvatarUrl, handleFirestoreError, OperationType } from '../firebase';
 import { collection, query, orderBy, limit, onSnapshot } from 'firebase/firestore';
 import { Post, Spark } from '../types';
 import { SparkViewerModal } from './SparkViewerModal';
@@ -68,11 +68,11 @@ const YourStoryButton: React.FC<YourStoryButtonProps> = React.memo(
           }`}
         >
           <div className="w-full h-full rounded-full bg-[var(--bg-surface)] flex items-center justify-center overflow-hidden relative">
-            {userProfile?.photoURL || currentUser?.photoURL ? (
+            {!isPlaceholderAvatarUrl(getAvatar(userProfile || currentUser)) ? (
               <>
                 <Avatar
                   uid={currentUser?.uid}
-                  src={userProfile?.photoURL || currentUser?.photoURL || undefined}
+                  src={getAvatar(userProfile || currentUser)}
                   alt="You"
                   fallbackName={userProfile?.displayName || currentUser?.displayName || 'You'}
                   size={52}
@@ -383,11 +383,8 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
                       src={
                         latestSpark.mediaType === 'video'
                           ? latestSpark.thumbnailUrl ||
-                            group.authorPhotoURL ||
-                            `https://api.dicebear.com/7.x/shapes/svg?seed=${group.authorId}`
-                          : group.authorPhotoURL ||
-                            latestSpark.mediaUrl ||
-                            `https://api.dicebear.com/7.x/shapes/svg?seed=${group.authorId}`
+                            getAvatar({ id: group.authorId, displayName: group.authorName, photoURL: group.authorPhotoURL })
+                          : getAvatar({ id: group.authorId, displayName: group.authorName, photoURL: group.authorPhotoURL || latestSpark.mediaUrl })
                       }
                       alt={group.authorName}
                       fallbackName={group.authorName}
@@ -506,10 +503,7 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
                         <div className="w-full h-full rounded-full bg-[var(--bg-surface)] flex items-center justify-center">
                           <Avatar
                             uid={group.authorId}
-                            src={
-                              group.authorPhotoURL ||
-                              `https://api.dicebear.com/7.x/shapes/svg?seed=${group.authorId}`
-                            }
+                            src={getAvatar({ id: group.authorId, displayName: group.authorName, photoURL: group.authorPhotoURL })}
                             alt={group.authorName}
                             fallbackName={group.authorName}
                             size={48}

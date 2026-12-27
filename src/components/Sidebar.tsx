@@ -4,6 +4,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useAfricanRegion, KANGA_PATTERN_FRAMES } from '../utils/africanCultureConfig';
 import { CrystalBadge } from './CrystalBadge';
 import { ActiveTab } from '../types';
+import { getAvatar } from '../firebase';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
   Waves,
@@ -443,11 +444,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Avatar
                 uid={currentUser?.uid}
-                src={
-                  userProfile?.photoURL ||
-                  currentUser?.photoURL ||
-                  `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser?.uid || 'user'}`
-                }
+                src={getAvatar(userProfile || currentUser)}
                 alt="Avatar"
                 fallbackName={userProfile?.displayName || currentUser?.displayName || 'Waver'}
                 size={36}
@@ -479,11 +476,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Avatar
                 uid={currentUser?.uid}
-                src={
-                  userProfile?.photoURL ||
-                  currentUser?.photoURL ||
-                  `https://api.dicebear.com/7.x/shapes/svg?seed=${currentUser?.uid || 'user'}`
-                }
+                src={getAvatar(userProfile || currentUser)}
                 alt="Avatar"
                 fallbackName={userProfile?.displayName || currentUser?.displayName || 'Waver'}
                 size={36}

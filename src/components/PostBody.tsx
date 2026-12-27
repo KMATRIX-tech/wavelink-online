@@ -20,7 +20,7 @@ import {
   UserCheck
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { db } from '../firebase';
+import { db, getAvatar } from '../firebase';
 import {
   doc,
   getDoc,
@@ -1374,10 +1374,7 @@ export const PostBody: React.FC<PostBodyProps> = ({
                 <div className="flex items-center gap-3.5">
                   <Avatar
                     uid={profileModal.user.id}
-                    src={
-                      profileModal.user.photoURL ||
-                      `https://api.dicebear.com/7.x/shapes/svg?seed=${profileModal.user.id}`
-                    }
+                    src={getAvatar(profileModal.user)}
                     alt={profileModal.user.displayName || profileModal.username}
                     fallbackName={profileModal.user.displayName || profileModal.username}
                     size={56}

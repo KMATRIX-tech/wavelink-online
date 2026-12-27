@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   db,
+  getAvatar,
   getCachedUserProfile,
   fetchUserProfileCached,
   sanitizeAvatarUrlForFirestore,
@@ -393,7 +394,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     const authorUsername =
       userProfile?.username || `@${currentUser.email ? currentUser.email.split('@')[0] : 'waver'}`;
     const authorPhotoURL = sanitizeAvatarUrlForFirestore(
-      userProfile?.photoURL || currentUser.photoURL,
+      getAvatar(userProfile || currentUser),
       currentUser.uid
     );
     const nowIso = new Date().toISOString();
@@ -691,10 +692,12 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   const renderCommentItem = (comment: PostComment, isReply = false) => {
     const cachedAuthor = cachedProfiles[comment.authorId] || getCachedUserProfile(comment.authorId);
     const displayName = cachedAuthor?.displayName || comment.authorName || 'Waver';
-    const avatarUrl =
-      cachedAuthor?.photoURL ||
-      comment.authorPhotoURL ||
-      `https://api.dicebear.com/7.x/shapes/svg?seed=${comment.authorId}`;
+    const avatarUrl = getAvatar({
+      ...(cachedAuthor || {}),
+      id: comment.authorId,
+      displayName,
+      photoURL: cachedAuthor?.photoURL || comment.authorPhotoURL
+    });
 
     const isLongText = (comment.content?.length || 0) > 160;
     const isTextExpanded = Boolean(expandedTextIds[comment.id]);

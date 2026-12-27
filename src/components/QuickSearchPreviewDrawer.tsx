@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { db } from '../firebase';
+import { db, getAvatar } from '../firebase';
 import { collection, doc, getDoc, query, where, orderBy, limit, getDocs } from 'firebase/firestore';
 import { UserProfile, Post, ActiveTab } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -335,10 +335,7 @@ export const QuickSearchPreviewDrawer: React.FC<QuickSearchPreviewDrawerProps> =
                 <div className="flex items-start gap-4">
                   <Avatar
                     uid={item.user.id}
-                    src={
-                      item.user.photoURL ||
-                      `https://api.dicebear.com/7.x/shapes/svg?seed=${item.user.id}`
-                    }
+                    src={getAvatar(item.user)}
                     alt={item.user.displayName || item.user.username}
                     fallbackName={item.user.displayName || item.user.username}
                     size={64}

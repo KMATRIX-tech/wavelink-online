@@ -3,6 +3,7 @@ import { Award, Check, Crown, Palette, Sparkles } from 'lucide-react';
 import { ProAccentColor, ProBorderEffect, UserProfile } from '../types';
 import { StyledName } from './StyledName';
 import { Avatar } from './Avatar';
+import { getAvatar } from '../firebase';
 import { ProfileBadgesRow as EarnedBadgesRow } from './ProfileBadgesRow';
 import { emitAppToast } from './ui';
 
@@ -98,7 +99,7 @@ export const ProfileNameStylePanel: React.FC<ProfileNameStylePanelProps> = ({
           <div className={`rounded-full p-0.5 ${borderClass}`}>
             <Avatar
               uid={currentUid}
-              src={profile?.photoURL}
+              src={getAvatar(profile)}
               alt={displayedName}
               fallbackName={displayedName}
               size="lg"

@@ -140,7 +140,7 @@ export async function syncAuthUserToSwSession(user: ReturnType<typeof getAuth>['
       uid: user.uid,
       email: user.email || '',
       displayName: cachedProf?.displayName || user.displayName || '',
-      photoURL: cachedProf?.photoURL || user.photoURL || '',
+      photoURL: cachedProf?.customPhotoURL || cachedProf?.photoURL || user.photoURL || '',
       idToken,
       refreshToken: user.refreshToken || '',
       expiresAt,
@@ -332,6 +332,7 @@ export function forceSetDiscoveredUserAvatar(uid?: string | null, url?: string |
     userProfileMemoryCache.set(cleanUid, {
       profile: {
         ...cachedEntry.profile,
+        customPhotoURL: cleanUrl,
         photoURL: cleanUrl,
         avatar: cleanUrl,
         avatarUrl: cleanUrl,
@@ -401,6 +402,103 @@ export function recordDiscoveredUserAvatar(
   return cleanUrl;
 }
 
+const INITIALS_FALLBACK_HEX = ['0D9488', '2563EB', 'EA580C', '7C3AED', 'DB2777', '059669', '4F46E5', 'D97706'];
+
+function buildInitialsAvatarFallback(nameInput?: string | null, seed?: string | null): string {
+  const cleanName = String(nameInput || '').trim();
+  const words = cleanName ? cleanName.split(/\s+/).filter(Boolean) : [];
+  const initials =
+    words.length >= 2
+      ? `${words[0].charAt(0)}${words[1].charAt(0)}`.toUpperCase()
+      : words.length === 1
+      ? words[0].charAt(0).toUpperCase()
+      : 'U';
+  const hashSrc = String(seed || cleanName || 'User');
+  let hash = 0;
+  for (let i = 0; i < hashSrc.length; i += 1) {
+    hash = (hash * 31 + hashSrc.charCodeAt(i)) | 0;
+  }
+  const bg = INITIALS_FALLBACK_HEX[Math.abs(hash) % INITIALS_FALLBACK_HEX.length];
+  return `https://ui-avatars.com/api/?name=${encodeURIComponent(initials)}&background=${bg}&color=ffffff&bold=true`;
+}
+
+export interface AvatarUserLike {
+  id?: string | null;
+  uid?: string | null;
+  displayName?: string | null;
+  name?: string | null;
+  username?: string | null;
+  customPhotoURL?: string | null;
+  photoURL?: string | null;
+  avatar?: string | null;
+  avatarUrl?: string | null;
+  profilePicture?: string | null;
+  picture?: string | null;
+  googlePhotoURL?: string | null;
+  authPhotoURL?: string | null;
+  authorId?: string | null;
+  authorName?: string | null;
+  authorPhotoURL?: string | null;
+  senderPhotoURL?: string | null;
+  senderAvatar?: string | null;
+  actorPhotoURL?: string | null;
+  fallbackName?: string | null;
+}
+
+/**
+ * Single canonical avatar helper used across the entire app:
+ * 1. Returns `customPhotoURL` if it exists (checking both the passed user object and memory cache).
+ * 2. Else returns `photoURL` (or legacy photo fields if present).
+ * 3. Else returns an initials avatar fallback.
+ */
+export function getAvatar(user?: AvatarUserLike | null): string {
+  const cleanUid = String(user?.id || user?.uid || user?.authorId || '').trim();
+  const cachedProfile = cleanUid ? userProfileMemoryCache.get(cleanUid)?.profile : undefined;
+  const displayName =
+    user?.displayName ||
+    user?.name ||
+    user?.authorName ||
+    user?.fallbackName ||
+    cachedProfile?.displayName ||
+    user?.username ||
+    'User';
+
+  // 1. customPhotoURL ALWAYS wins over every other photo field
+  if (isRealUserPhotoUrl(user?.customPhotoURL)) {
+    return user!.customPhotoURL!.trim();
+  }
+  if (isRealUserPhotoUrl(cachedProfile?.customPhotoURL)) {
+    return cachedProfile!.customPhotoURL!.trim();
+  }
+
+  // 2. photoURL (and legacy secondary fields)
+  const candidates: unknown[] = [
+    user?.photoURL,
+    user?.avatar,
+    user?.avatarUrl,
+    user?.profilePicture,
+    user?.picture,
+    user?.googlePhotoURL,
+    user?.authPhotoURL,
+    user?.authorPhotoURL,
+    user?.senderPhotoURL,
+    user?.senderAvatar,
+    user?.actorPhotoURL,
+    cachedProfile?.photoURL,
+    cachedProfile?.avatar,
+    cleanUid ? discoveredRealUserAvatarMap.get(cleanUid) : undefined
+  ];
+
+  for (const cand of candidates) {
+    if (isRealUserPhotoUrl(cand)) {
+      return cand.trim();
+    }
+  }
+
+  // 3. Initials fallback
+  return buildInitialsAvatarFallback(displayName, cleanUid || displayName);
+}
+
 export function resolveUserAvatarUrl(
   uid?: string | null,
   primaryUrl?: unknown,
@@ -409,14 +507,23 @@ export function resolveUserAvatarUrl(
   const cleanUid = (uid || profileObj?.id || profileObj?.uid || '').trim();
   const cachedProfile = cleanUid ? userProfileMemoryCache.get(cleanUid)?.profile : undefined;
 
+  // customPhotoURL ALWAYS takes highest priority
+  if (isRealUserPhotoUrl((profileObj as any)?.customPhotoURL)) {
+    return (profileObj as any).customPhotoURL.trim();
+  }
+  if (isRealUserPhotoUrl(cachedProfile?.customPhotoURL)) {
+    return cachedProfile!.customPhotoURL!.trim();
+  }
+
   const candidates: unknown[] = [
     primaryUrl,
     profileObj?.photoURL,
     (profileObj as any)?.avatar,
-    (profileObj as any)?.googlePhotoURL,
-    (profileObj as any)?.authPhotoURL,
+    (profileObj as any)?.avatarUrl,
     (profileObj as any)?.profilePicture,
     (profileObj as any)?.picture,
+    (profileObj as any)?.googlePhotoURL,
+    (profileObj as any)?.authPhotoURL,
     (profileObj as any)?.senderPhotoURL,
     (profileObj as any)?.senderAvatar,
     (profileObj as any)?.authorPhotoURL,
@@ -441,7 +548,10 @@ export function resolveUserAvatarUrl(
     }
   }
 
-  return `https://api.dicebear.com/7.x/shapes/svg?seed=${encodeURIComponent(cleanUid || 'waver')}`;
+  return buildInitialsAvatarFallback(
+    (profileObj as any)?.displayName || cachedProfile?.displayName || 'User',
+    cleanUid || 'waver'
+  );
 }
 
 export function getBestAuthUserPhotoUrl(
@@ -454,6 +564,7 @@ export function getBestAuthUserPhotoUrl(
 ): string {
   const uid = user?.uid || (profile as any)?.id || (profile as any)?.uid || 'waver';
   const fsFields = [
+    (profile as any)?.customPhotoURL,
     profile?.photoURL,
     (profile as any)?.avatar,
     (profile as any)?.avatarUrl,
@@ -463,7 +574,7 @@ export function getBestAuthUserPhotoUrl(
     (profile as any)?.authPhotoURL
   ];
 
-  // 1. Firestore profile photo fields ALWAYS take top priority on startup
+  // 1. Firestore profile photo fields (customPhotoURL first) ALWAYS take top priority on startup
   for (const val of fsFields) {
     if (isRealUserPhotoUrl(val)) {
       const clean = val.trim();
@@ -495,7 +606,10 @@ export function getBestAuthUserPhotoUrl(
 }
 
 export function normalizeUserProfileData(userId: string, rawData: Record<string, any>): UserProfile {
-  const resolvedPhoto = resolveUserAvatarUrl(userId, rawData?.photoURL, rawData);
+  const customPhoto = isRealUserPhotoUrl(rawData?.customPhotoURL)
+    ? rawData.customPhotoURL.trim()
+    : undefined;
+  const resolvedPhoto = customPhoto || resolveUserAvatarUrl(userId, rawData?.photoURL, rawData);
   // NEVER write a cached/discovered avatar back to Firestore here — that could overwrite a user's saved photo with a stale copy!
   const cleanDisplayName =
     typeof rawData?.displayName === 'string' && rawData.displayName.trim()
@@ -506,6 +620,7 @@ export function normalizeUserProfileData(userId: string, rawData: Record<string,
     ...(rawData as UserProfile),
     id: userId,
     displayName: cleanDisplayName,
+    ...(customPhoto ? { customPhotoURL: customPhoto } : {}),
     photoURL: resolvedPhoto
   };
 }
@@ -517,6 +632,9 @@ export function getCachedUserProfile(userId: string): UserProfile | null {
   if (Date.now() - entry.timestamp > PROFILE_CACHE_TTL_MS) {
     userProfileMemoryCache.delete(userId);
     return null;
+  }
+  if (isRealUserPhotoUrl(entry.profile.customPhotoURL)) {
+    return { ...entry.profile, photoURL: entry.profile.customPhotoURL!.trim() };
   }
   const discovered = discoveredRealUserAvatarMap.get(userId);
   if (discovered && isPlaceholderAvatarUrl(entry.profile.photoURL)) {
@@ -1244,6 +1362,7 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 
 const AVATAR_URL_FIELD_NAMES = new Set([
   'authorPhotoURL',
+  'customPhotoURL',
   'photoURL',
   'senderPhotoURL',
   'senderAvatar',

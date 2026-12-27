@@ -31,7 +31,7 @@ import {
   setDoc,
   where
 } from 'firebase/firestore';
-import { db, fetchUserProfileCached, getCachedUserProfile } from '../firebase';
+import { db, fetchUserProfileCached, getAvatar, getCachedUserProfile } from '../firebase';
 import { Post, Spark, StoryHighlightItem, UserProfile } from '../types';
 import { CommentsSheet } from './CommentsSheet';
 import { ShareSheet } from './ShareSheet';
@@ -376,10 +376,7 @@ export const FollowersListModal: React.FC<FollowersListModalProps> = ({
                   >
                     <Avatar
                       uid={person.id}
-                      src={
-                        person.photoURL ||
-                        `https://api.dicebear.com/7.x/shapes/svg?seed=${person.id}`
-                      }
+                      src={getAvatar(person)}
                       alt={person.displayName}
                       fallbackName={person.displayName}
                       size={44}
@@ -1038,8 +1035,7 @@ export const StoryHighlightsBar: React.FC<StoryHighlightsBarProps> = ({
       customCoverUrl ||
       activeSparks[0]?.thumbnailUrl ||
       activeSparks[0]?.mediaUrl ||
-      profile?.photoURL ||
-      `https://api.dicebear.com/7.x/shapes/svg?seed=${profile?.id || 'highlight'}`;
+      getAvatar(profile);
 
     const item: StoryHighlightItem = {
       id: `hl_${Date.now()}`,

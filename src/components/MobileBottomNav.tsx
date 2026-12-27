@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { triggerHaptic } from '../utils/haptics';
 import { Avatar } from './Avatar';
+import { getAvatar, isPlaceholderAvatarUrl } from '../firebase';
 import {
   Home,
   Compass,
@@ -229,8 +230,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       shortLabel: language === 'sw' ? 'Wasifu' : 'Profile',
       ariaLabel: t('nav.profile') || 'Profile',
       renderIcon: (active) => {
-        const avatarUrl = userProfile?.photoURL || currentUser?.photoURL;
-        if (avatarUrl) {
+        const avatarUrl = getAvatar(userProfile || currentUser);
+        if (avatarUrl && !isPlaceholderAvatarUrl(avatarUrl)) {
           return (
             <Avatar
               uid={currentUser?.uid}
