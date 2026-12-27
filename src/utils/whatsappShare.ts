@@ -50,7 +50,7 @@ export function buildChallengeEntryWhatsAppUrl(params: {
 }): string {
   const tagLine = params.hashtag ? ` (${params.hashtag})` : '';
   const bodyLines = [
-    `🏆 ${params.challengeTitle}${tagLine} on WaveLink`,
+    `🏆 ${params.challengeTitle}${tagLine} on Kelyx`,
     params.authorName ? `Entry by ${params.authorName}` : '',
     params.excerpt ? `"${params.excerpt.slice(0, 160)}"` : '',
     `Check it out & vote on WaveLink:`

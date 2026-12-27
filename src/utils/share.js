@@ -94,7 +94,7 @@ export async function downloadPost(post) {
   // 2. If no image (or image fetch failed), save the post text as a .txt file
   try {
     const textContent = [
-      `WaveLink Post by ${author}`,
+      `Kelyx Post by ${author}`,
       `Date: ${post.createdAt ? new Date(post.createdAt).toLocaleString() : new Date().toLocaleString()}`,
       `Link: ${APP_URL}/?post=${postId}`,
       '----------------------------------------',
@@ -126,8 +126,8 @@ export async function sharePost(post) {
   const postId = post.id || '';
   const postUrl = `${APP_URL}/?post=${encodeURIComponent(postId)}`;
   const author = post.authorName || 'a creator';
-  const snippet = post.content ? post.content.trim().slice(0, 100) : 'Check out this wave on WaveLink';
-  const shareTitle = `WaveLink Post by ${author}`;
+  const snippet = post.content ? post.content.trim().slice(0, 100) : 'Check out this wave on Kelyx';
+  const shareTitle = `Kelyx Post by ${author}`;
   const shareText = `Check out this post by ${author} on WaveLink:\n"${snippet}"`;
 
   // 1. Try Web Share API first
@@ -181,13 +181,13 @@ export async function inviteFriends(customMessage) {
 
   const defaultMessage =
     customMessage ||
-    `Hey! 🌊 Join me on WaveLink — the modern social platform with Video Reels, 24-hour Sparks, live AI voice talks, and creator tipping. Check it out here: ${inviteUrl}`;
+    `Hey! 🌊 Join me on Kelyx — the modern social platform with Video Reels, 24-hour Sparks, live AI voice talks, and creator tipping. Check it out here: ${inviteUrl}`;
 
   // 1. Try Web Share API first
   if (typeof navigator !== 'undefined' && navigator.share) {
     try {
       await navigator.share({
-        title: 'Join me on WaveLink 🌊',
+        title: 'Join me on Kelyx 🌊',
         text: defaultMessage,
         url: inviteUrl
       });
@@ -252,8 +252,8 @@ export async function sharePostToPlatform(platform, post) {
   }
   const postUrl = getPostShareUrl(post);
   const author = post.authorName || 'a creator';
-  const snippet = post.content ? post.content.trim().slice(0, 100) : 'Check out this wave on WaveLink';
-  const shareTitle = `WaveLink Post by ${author}`;
+  const snippet = post.content ? post.content.trim().slice(0, 100) : 'Check out this wave on Kelyx';
+  const shareTitle = `Kelyx Post by ${author}`;
   const shareText = `Check out this wave by ${author} on WaveLink: "${snippet}"`;
   const combinedText = `${shareText}\n${postUrl}`;
 

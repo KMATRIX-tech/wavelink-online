@@ -199,7 +199,7 @@ export const SongSelectorModal: React.FC<SongSelectorModalProps> = ({
       bpm: 110,
       mood: 'Original',
       genre: 'Original',
-      license: 'Royalty-Free (WaveLink Studio Original)',
+      license: 'Royalty-Free (Kelyx Studio Original)',
     };
 
     setTracks((prev) => [customSong, ...prev]);

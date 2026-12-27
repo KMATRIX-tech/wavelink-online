@@ -233,7 +233,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
     if (!hasViewed) {
       const viewerEntry: SparkViewerEntry = {
         userId: currentUser.uid,
-        name: userProfile?.displayName || currentUser.displayName || 'WaveLink Member',
+        name: userProfile?.displayName || currentUser.displayName || 'Kelyx Member',
         username:
           userProfile?.username ||
           (currentUser.email ? `@${currentUser.email.split('@')[0]}` : '@waver'),
@@ -509,7 +509,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
 
     const likeEntry: SparkLikeEntry = {
       userId: currentUser.uid,
-      name: userProfile?.displayName || currentUser.displayName || 'WaveLink Member',
+      name: userProfile?.displayName || currentUser.displayName || 'Kelyx Member',
       username:
         userProfile?.username ||
         (currentUser.email ? `@${currentUser.email.split('@')[0]}` : '@waver'),
@@ -564,7 +564,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
     setIsSendingReply(true);
     const modCheck = await validateAndModerateText(cleanText, 'message', userProfile);
     if (!modCheck.allowed) {
-      showGlobalToast(modCheck.friendlyMessage || "This message includes language that isn't allowed on WaveLink");
+      showGlobalToast(modCheck.friendlyMessage || "This message includes language that isn't allowed on Kelyx");
       setIsSendingReply(false);
       return;
     }
@@ -858,7 +858,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
       className="fixed left-0 right-0 top-[var(--vv-offset-top,0px)] h-[var(--vv-height,100dvh)] md:inset-0 md:h-[100dvh] z-[70] w-screen flex items-center justify-center bg-[#040D1A] overflow-hidden select-none"
       role="dialog"
       aria-modal="true"
-      aria-label="WaveLink Spark Story Viewer"
+      aria-label="Kelyx Spark Story Viewer"
     >
       {/* Wider-Screen Soft Blurred Copy of Media Filling Empty Space */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
@@ -906,7 +906,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
         />
       )}
 
-      {/* Keyframe Animation for WaveLink Floating Reaction Bubbles */}
+      {/* Keyframe Animation for Kelyx Floating Reaction Bubbles */}
       <style>{`
         @keyframes waveFloatRise {
           0% { transform: translateY(0) scale(0.75); opacity: 0; }
@@ -950,7 +950,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
           <div className="absolute inset-0 bg-[#051020]/45" />
         </div>
 
-        {/* Floating WaveLink Reaction Bubbles */}
+        {/* Floating Kelyx Reaction Bubbles */}
         <div className="absolute inset-0 pointer-events-none overflow-hidden z-40">
           {floatingReactions.map((r) => (
             <div
@@ -978,7 +978,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
           className="relative z-30 w-full px-3.5 pt-3 pb-3 bg-gradient-to-b from-[#040D1A]/90 via-[#040D1A]/55 to-transparent"
           style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top))' }}
         >
-          {/* Thin Segmented Progress Bars in WaveLink's Teal & Blue Wave Colors (Not Plain White) */}
+          {/* Thin Segmented Progress Bars in Kelyx's Teal & Blue Wave Colors (Not Plain White) */}
           <div className="flex items-center gap-1.5 mb-3">
             {sparks.map((spark, idx) => {
               let fillPct = 0;
@@ -1002,7 +1002,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
           {/* Creator Row: Avatar with Wave-Ring Border + Name + 'Posted 3h ago' | Pause, Sound & Three-Dot Menu */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              {/* Creator Avatar with WaveLink Teal/Blue Wave-Ring Border + Realtime Presence */}
+              {/* Creator Avatar with Kelyx Teal/Blue Wave-Ring Border + Realtime Presence */}
               <div className="relative shrink-0 p-[2px] rounded-full bg-gradient-to-tr from-[#0D9488] via-[#06B6D4] to-[#2563EB] shadow-[0_0_12px_rgba(13,148,136,0.45)]">
                 <Avatar
                   uid={currentSpark.authorId}
@@ -1255,7 +1255,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
           ) : (
             <img
               src={currentSpark.mediaUrl}
-              alt={currentSpark.caption || 'WaveLink Spark'}
+              alt={currentSpark.caption || 'Kelyx Spark'}
               loading="lazy"
               className="relative z-10 w-full h-full object-contain pointer-events-none"
             />
@@ -1301,7 +1301,7 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
             </div>
           )}
 
-          {/* WaveLink's Own Quick Reaction Row */}
+          {/* Kelyx's Own Quick Reaction Row */}
           <div className="flex items-center justify-between gap-1.5 px-1">
             {WAVELINK_REACTION_SET.map((item) => (
               <button

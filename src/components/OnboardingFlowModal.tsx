@@ -249,7 +249,7 @@ export const OnboardingFlowModal: React.FC<OnboardingFlowModalProps> = ({
         }).catch(() => {});
       }
       markOnboardingDone(currentUser.uid);
-      emitAppToast('Welcome to WaveLink!', 'success');
+      emitAppToast('Welcome to Kelyx!', 'success');
       onComplete();
     } finally {
       setSavingFinish(false);
@@ -262,7 +262,7 @@ export const OnboardingFlowModal: React.FC<OnboardingFlowModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={handleSkipAll}
-      title="Welcome to WaveLink"
+      title="Welcome to Kelyx"
       description={`Quick setup • Step ${step + 1} of ${stepsCount}`}
       size="md"
     >
@@ -407,7 +407,7 @@ export const OnboardingFlowModal: React.FC<OnboardingFlowModalProps> = ({
               </div>
               <div>
                 <h3 className="text-base font-extrabold text-[var(--text-primary)]">
-                  Follow creators on WaveLink
+                  Follow creators on Kelyx
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
                   Follow a couple of people to make your feed come alive immediately.
@@ -445,7 +445,7 @@ export const OnboardingFlowModal: React.FC<OnboardingFlowModalProps> = ({
                         />
                         <div className="min-w-0">
                           <p className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] truncate">
-                            {person.displayName || 'WaveLink Creator'}
+                            {person.displayName || 'Kelyx Creator'}
                           </p>
                           <p className="text-[11px] text-[var(--text-secondary)] truncate">
                             {person.username || 'Creator'}

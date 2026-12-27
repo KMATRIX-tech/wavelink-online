@@ -253,7 +253,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
           ? 'Hatua Inahitajika: Badilisha nenosiri lako sasa'
           : 'Action Required: Password reset requested after security alert'
         : language === 'sw'
-        ? 'Nenosiri linakidhi vigezo vya usalama vya WaveLink (herufi 8–24)'
+        ? 'Nenosiri linakidhi vigezo vya usalama vya Kelyx (herufi 8–24)'
         : 'Protected with strong 8–24 character alphanumeric credentials',
       actionLabel: onOpenPasswordSection
         ? language === 'sw'
@@ -412,7 +412,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
       const session = await multiFactor(active).getSession();
       const secret = await TotpMultiFactorGenerator.generateSecret(session);
       const accountLabel = active.email || userProfile?.email || userProfile?.username || active.uid;
-      const qrCodeUrl = secret.generateQrCodeUrl(accountLabel, 'WaveLink');
+      const qrCodeUrl = secret.generateQrCodeUrl(accountLabel, 'Kelyx');
       const dataUrl = await QRCode.toDataURL(qrCodeUrl, {
         width: 220,
         margin: 2,
@@ -668,8 +668,8 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
         type: 'success',
         text:
           language === 'sw'
-            ? 'Data yako yote ya WaveLink imepakuliwa kikamilifu (JSON)!'
-            : 'Your complete WaveLink data archive (JSON) has been downloaded!'
+            ? 'Data yako yote ya Kelyx imepakuliwa kikamilifu (JSON)!'
+            : 'Your complete Kelyx data archive (JSON) has been downloaded!'
       });
     } catch (err) {
       setStatusNotice({
@@ -718,7 +718,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-extrabold text-lg text-[var(--text-primary)]">
-                  {language === 'sw' ? 'Kituo cha Usalama (Security Center)' : 'WaveLink Security Center'}
+                  {language === 'sw' ? 'Kituo cha Usalama (Security Center)' : 'Kelyx Security Center'}
                 </h3>
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold border ${
@@ -941,7 +941,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] truncate">
-                        {sess.deviceName || 'WaveLink Device'}
+                        {sess.deviceName || 'Kelyx Device'}
                       </span>
                       {isThisDevice && (
                         <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
@@ -1248,7 +1248,7 @@ export const SecurityCenterPanel: React.FC<SecurityCenterPanelProps> = ({
                 <div className="p-2.5 rounded-2xl bg-white border border-[var(--border-hairline)] shrink-0">
                   <img
                     src={totpQrDataUrl}
-                    alt="QR code for WaveLink authenticator setup"
+                    alt="QR code for Kelyx authenticator setup"
                     loading="lazy"
                     className="w-40 h-40 sm:w-44 sm:h-44 block"
                   />

@@ -195,7 +195,7 @@ if ('serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary
-    pageName="WaveLink App"
+    pageName="Kelyx App"
     onReset={() => {
       clearTemporaryAppStatePreservingAuth();
     }}

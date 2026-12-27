@@ -80,7 +80,7 @@ export const SensitiveMediaGate: React.FC<SensitiveMediaGateProps> = ({
           </span>
           {!compact && (
             <span className="mt-1 max-w-[240px] text-[11px] text-white/75">
-              Flagged by WaveLink safety filter. Tap to reveal or adjust in Settings.
+              Flagged by Kelyx safety filter. Tap to reveal or adjust in Settings.
             </span>
           )}
           <span className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-1.5 text-xs font-semibold text-white border border-white/20">

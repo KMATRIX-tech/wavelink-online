@@ -89,7 +89,7 @@ export const ProfileNameStylePanel: React.FC<ProfileNameStylePanelProps> = ({
               <p className="text-xs text-[var(--text-secondary)]">
                 {isSw
                   ? 'Jinsi jina lako na beji zinavyoonekana kwenye machapisho na maoni'
-                  : 'How your name, badge icon, and aura appear across WaveLink'}
+                  : 'How your name, badge icon, and aura appear across Kelyx'}
               </p>
             </div>
           </div>

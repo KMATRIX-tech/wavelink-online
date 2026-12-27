@@ -4635,7 +4635,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                   targetSummary: `${target.authorName}: ${(target.content || 'Post').slice(0, 80)}`,
                   reason: 'Reported from Explore quick actions'
                 });
-                showGlobalToast('Reported to WaveLink Safety Team.');
+                showGlobalToast('Reported to Kelyx Safety Team.');
               }}
               className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl hover:bg-rose-500/10 flex items-center gap-3 text-sm font-bold text-rose-500 cursor-pointer"
             >

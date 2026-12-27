@@ -135,8 +135,8 @@ export function getSettingsGroupsMeta(isSw: boolean): SettingsGroupMeta[] {
       id: 'about',
       title: isSw ? 'Kuhusu' : 'About',
       subtitle: isSw
-        ? 'Toleo la WaveLink, Miongozo, Masharti na Faragha'
-        : 'WaveLink version, Guidelines, Terms & Privacy Policy',
+        ? 'Toleo la Kelyx, Miongozo, Masharti na Faragha'
+        : 'Kelyx version, Guidelines, Terms & Privacy Policy',
       icon: <Info size={17} />,
       iconBg: 'bg-stone-500/15 text-[var(--text-secondary)]',
     },
@@ -299,7 +299,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         category: feedbackCategory,
         source: 'user_manual',
         userId: currentUserUid,
-        userName: userProfile?.displayName || 'WaveLink Member',
+        userName: userProfile?.displayName || 'Kelyx Member',
         userEmail: currentUserEmail || undefined,
         impactScore: feedbackType === 'bug' ? 'high' : 'medium',
       });
@@ -447,7 +447,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         id: 'online_status_toggle',
         group: 'privacy',
         title: isSw ? 'Kiputo cha Kuwa Mtandaoni (Online Status)' : 'Show Online Status',
-        subtitle: 'Let friends see a green dot when you are active on WaveLink',
+        subtitle: 'Let friends see a green dot when you are active on Kelyx',
         keywords: 'online status active dot presence privacy',
         icon: <CheckCircle2 size={16} />,
         iconBg: 'bg-emerald-500/15 text-emerald-600',
@@ -685,7 +685,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       {
         id: 'install_pwa',
         group: 'data',
-        title: 'Install WaveLink App (PWA)',
+        title: 'Install Kelyx App (PWA)',
         subtitle: isOnline
           ? 'Online — ready for home screen installation'
           : 'Offline — cached app shell active',
@@ -730,7 +730,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         id: 'report_feedback',
         group: 'help',
         title: isSw ? 'Ripoti Tatizo au Tuma Maoni' : 'Report a Problem / Send Feedback',
-        subtitle: 'Share a bug report or feature idea directly with WaveLink admins',
+        subtitle: 'Share a bug report or feature idea directly with Kelyx admins',
         keywords: 'report problem bug feedback suggestion contact admin support',
         icon: <MessageSquarePlus size={16} />,
         iconBg: 'bg-emerald-500/15 text-emerald-600',
@@ -809,7 +809,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         id: 'privacy_policy',
         group: 'about',
         title: 'Privacy Policy',
-        subtitle: 'How WaveLink protects and handles your data',
+        subtitle: 'How Kelyx protects and handles your data',
         keywords: 'privacy policy data legal about',
         icon: <AtSign size={16} />,
         iconBg: 'bg-indigo-500/15 text-indigo-600',
@@ -819,14 +819,14 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       {
         id: 'app_version',
         group: 'about',
-        title: 'WaveLink Version',
+        title: 'Kelyx Version',
         subtitle: `v${APP_VERSION} • Web & Mobile PWA`,
         keywords: 'version about build info',
         icon: <Info size={16} />,
         iconBg: 'bg-stone-500/15 text-[var(--text-secondary)]',
         badge: `v${APP_VERSION}`,
         kind: 'action',
-        onClick: () => emitAppToast(`WaveLink v${APP_VERSION} is up to date`, 'info'),
+        onClick: () => emitAppToast(`Kelyx v${APP_VERSION} is up to date`, 'info'),
       },
 
       // 9. Log Out
@@ -1101,7 +1101,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         description={
           isSw
             ? 'Ujumbe wako unaenda moja kwa moja kwenye dawati la wasimamizi wa WaveLink.'
-            : 'Your report goes straight to the WaveLink Admin Console so we can review and fix it.'
+            : 'Your report goes straight to the Kelyx Admin Console so we can review and fix it.'
         }
         size="md"
       >
@@ -1197,7 +1197,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
       <Modal
         isOpen={isLogoutConfirmOpen}
         onClose={() => setIsLogoutConfirmOpen(false)}
-        title={isSw ? 'Unataka kutoka?' : 'Log out of WaveLink?'}
+        title={isSw ? 'Unataka kutoka?' : 'Log out of Kelyx?'}
         description={
           isSw
             ? 'Unaweza kuingia tena wakati wowote ukitumia akaunti yako.'

@@ -251,7 +251,7 @@ export function createTextPostSparkImage(
   ctx.textAlign = 'center';
   ctx.fillText(vibeTag.toUpperCase(), 360, 315);
 
-  const cleanText = (text || 'Sharing a moment on WaveLink ✨').trim();
+  const cleanText = (text || 'Sharing a moment on Kelyx ✨').trim();
   ctx.fillStyle = '#FFFFFF';
   const fontSize = cleanText.length > 220 ? 34 : cleanText.length > 110 ? 42 : 50;
   ctx.font = `bold ${fontSize}px Inter, system-ui, sans-serif`;
@@ -287,7 +287,7 @@ export function createTextPostSparkImage(
 
   ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
   ctx.font = '600 26px Inter, system-ui, sans-serif';
-  ctx.fillText(`— ${authorName || 'WaveLink Member'}`, 360, 985);
+  ctx.fillText(`— ${authorName || 'Kelyx Member'}`, 360, 985);
 
   return canvas.toDataURL('image/jpeg', 0.86);
 }
@@ -420,7 +420,7 @@ export const MultiSparkPosterModal: React.FC<MultiSparkPosterModalProps> = ({
       };
     }
 
-    const body = (post.content || 'Shared Wave on WaveLink').slice(0, 480);
+    const body = (post.content || 'Shared Wave on Kelyx').slice(0, 480);
     return {
       id: `slide_post_${post.id}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       sourceType: 'text_card',

@@ -98,7 +98,7 @@ export const XP_ACTIONS_CONFIG: Record<XpActionType, XpActionRule> = {
     dailyCap: 1,
     label: 'Daily Check-in',
     labelSw: 'Kuingia Kila Siku',
-    description: 'Open WaveLink and claim your daily check-in.'
+    description: 'Open Kelyx and claim your daily check-in.'
   },
   post_created: {
     action: 'post_created',
@@ -138,7 +138,7 @@ export const XP_ACTIONS_CONFIG: Record<XpActionType, XpActionRule> = {
     dailyCap: 2,
     label: 'Win a Challenge',
     labelSw: 'Shinda Shindano',
-    description: 'Take the crown in a WaveLink weekly challenge.'
+    description: 'Take the crown in a Kelyx weekly challenge.'
   },
   streak_kept: {
     action: 'streak_kept',
@@ -222,8 +222,8 @@ export const ACHIEVEMENT_BADGES: AchievementBadgeDefinition[] = [
     id: 'daily_spark',
     name: '3-Day Spark',
     nameSw: 'Mfululizo wa Siku 3',
-    description: 'Checked in on WaveLink for 3 days in a row.',
-    descriptionSw: 'Umeingia WaveLink siku 3 mfululizo.',
+    description: 'Checked in on Kelyx for 3 days in a row.',
+    descriptionSw: 'Umeingia Kelyx siku 3 mfululizo.',
     lockedHint: 'Keep a 3-day daily check-in streak.',
     lockedHintSw: 'Ingia siku 3 mfululizo bila kukosa.',
     rarity: 'common',
@@ -274,7 +274,7 @@ export const ACHIEVEMENT_BADGES: AchievementBadgeDefinition[] = [
     id: 'challenger',
     name: 'Challenge Starter',
     nameSw: 'Mshiriki wa Shindano',
-    description: 'Joined your first WaveLink Creator Challenge.',
+    description: 'Joined your first Kelyx Creator Challenge.',
     descriptionSw: 'Umeshiriki shindano lako la kwanza la WaveLink.',
     lockedHint: 'Join any active weekly challenge to unlock.',
     lockedHintSw: 'Shiriki shindano lolote la wiki kufungua.',
@@ -339,7 +339,7 @@ export const ACHIEVEMENT_BADGES: AchievementBadgeDefinition[] = [
     id: 'weekly_champion',
     name: 'Weekly Champion',
     nameSw: 'Bingwa wa Wiki',
-    description: 'Won a WaveLink Weekly Creator Challenge.',
+    description: 'Won a Kelyx Weekly Creator Challenge.',
     descriptionSw: 'Umeshinda Shindano la Wiki la WaveLink.',
     lockedHint: 'Finish #1 in a weekly creator challenge.',
     lockedHintSw: 'Shika nafasi ya #1 kwenye shindano la wiki.',
@@ -350,8 +350,8 @@ export const ACHIEVEMENT_BADGES: AchievementBadgeDefinition[] = [
   },
   {
     id: 'wavelink_legend',
-    name: 'WaveLink Legend',
-    nameSw: 'Gwiji wa WaveLink',
+    name: 'Kelyx Legend',
+    nameSw: 'Gwiji wa Kelyx',
     description: 'Reached Level 25 or collected 1,500+ WavePoints.',
     descriptionSw: 'Umefikia Level 25 au WavePoints 1,500+.',
     lockedHint: 'Reach Level 25 or accumulate 1,500 WavePoints.',

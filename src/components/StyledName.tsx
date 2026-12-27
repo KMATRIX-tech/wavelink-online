@@ -131,7 +131,7 @@ export const StyledName: React.FC<StyledNameProps> = ({
 
       {resolvedIsBot ? (
         <span
-          title="Automated WaveLink Assistant"
+          title="Automated Kelyx Assistant"
           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30 shrink-0"
         >
           <Bot size={10} />
@@ -139,7 +139,7 @@ export const StyledName: React.FC<StyledNameProps> = ({
         </span>
       ) : (isSuperAdmin || isModerator) && showAdminTag ? (
         <span
-          title="WaveLink Admin"
+          title="Kelyx Admin"
           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 shrink-0"
         >
           <ShieldCheck size={10} />

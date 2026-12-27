@@ -114,7 +114,7 @@ const DEFAULT_WEEKLY_CHALLENGES: CreatorChallenge[] = [
     entriesCount: 0,
     votesCount: 0,
     createdBy: 'admin',
-    createdByName: 'WaveLink Host',
+    createdByName: 'Kelyx Host',
     createdAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
   },
 ];
@@ -306,7 +306,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
       setChallengesError({
         isQuota: quota,
         message: quota
-          ? 'WaveLink hit its temporary database limit. Wait a moment and tap Retry.'
+          ? 'Kelyx hit its temporary database limit. Wait a moment and tap Retry.'
           : err?.message || 'Could not load weekly challenges.',
       });
     } finally {
@@ -1636,7 +1636,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                                     challengeTitle:
                                       selectedChallenge?.title ||
                                       selectedChallenge?.theme ||
-                                      'WaveLink Challenge',
+                                      'Kelyx Challenge',
                                     hashtag: selectedChallenge?.hashtag,
                                     authorName: entry.authorName,
                                     excerpt: entry.excerpt
@@ -1809,7 +1809,7 @@ export const TrendingChallengesView: React.FC<TrendingChallengesViewProps> = ({
                     <p className="text-sm font-bold mt-0.5">
                       {selectedChallenge.whoCanJoin === 'followers'
                         ? 'Followers of the host'
-                        : 'Everyone on WaveLink'}
+                        : 'Everyone on Kelyx'}
                     </p>
                   </div>
                 </div>

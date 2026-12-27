@@ -294,7 +294,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
 
   const resolvedUserId = propUserId || currentUser?.uid || 'anonymous_user';
   const resolvedUserName =
-    propUserName || userProfile?.displayName || currentUser?.displayName || 'WaveLink Member';
+    propUserName || userProfile?.displayName || currentUser?.displayName || 'Kelyx Member';
   const resolvedUserAvatar =
     sanitizeShortHttpsUrl(propUserAvatar) ||
     sanitizeShortHttpsUrl(userProfile?.photoURL) ||
@@ -332,7 +332,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
   }, [resolvedRecipientId]);
 
   const resolvedRecipientName =
-    peerProfile?.displayName || recipient?.name || contact?.name || 'WaveLink Member';
+    peerProfile?.displayName || recipient?.name || contact?.name || 'Kelyx Member';
   const resolvedRecipientAvatar =
     sanitizeShortHttpsUrl(peerProfile?.photoURL) ||
     sanitizeShortHttpsUrl(recipient?.photoURL) ||
@@ -1040,7 +1040,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
         throw new CallInitError(
           'microphone unavailable',
-          'Browser blocked camera/microphone APIs. Open WaveLink over HTTPS and grant permission.'
+          'Browser blocked camera/microphone APIs. Open Kelyx over HTTPS and grant permission.'
         );
       }
 
@@ -2437,7 +2437,7 @@ export const CallingModal: React.FC<CallingModalProps> = ({
         messages: [
           {
             role: 'user',
-            text: `Summarize this WaveLink call into concise, structured bullet-point meeting notes:\n\n${lines}`,
+            text: `Summarize this Kelyx call into concise, structured bullet-point meeting notes:\n\n${lines}`,
           },
         ],
       });

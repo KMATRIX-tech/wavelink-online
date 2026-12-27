@@ -3,31 +3,31 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-    <title>WaveLink - Connect, Share, and Discover</title>
-    <meta name="description" content="WaveLink is a modern social network featuring real-time feed, Airtel Money & AzamPay mobile payments, creator tipping, post boosting, and native monetization." />
-    <meta name="keywords" content="WaveLink, Social Network, Tanzania, East Africa, Airtel Money, AzamPay, Creator Economy, Reels, Media Studio" />
-    <meta name="author" content="WaveLink" />
+    <title>Kelyx - Connect, Share, and Discover</title>
+    <meta name="description" content="Kelyx is a modern social network featuring real-time feed, Airtel Money & AzamPay mobile payments, creator tipping, post boosting, and native monetization." />
+    <meta name="keywords" content="Kelyx, Social Network, Tanzania, East Africa, Airtel Money, AzamPay, Creator Economy, Reels, Media Studio" />
+    <meta name="author" content="Kelyx" />
 
     <!-- Open Graph (WhatsApp, Facebook, LinkedIn, iMessage) -->
-    <meta property="og:site_name" content="WaveLink" />
+    <meta property="og:site_name" content="Kelyx" />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="WaveLink - Connect, Share, and Discover" />
-    <meta property="og:description" content="WaveLink is a modern social network featuring real-time feed, Airtel Money & AzamPay mobile payments, creator tipping, post boosting, and native monetization." />
+    <meta property="og:title" content="Kelyx - Connect, Share, and Discover" />
+    <meta property="og:description" content="Kelyx is a modern social network featuring real-time feed, Airtel Money & AzamPay mobile payments, creator tipping, post boosting, and native monetization." />
     <meta property="og:image" content="/og-image.png" />
     <meta property="og:image:secure_url" content="/og-image.png" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="WaveLink - Modern Social Network & Creator Platform" />
+    <meta property="og:image:alt" content="Kelyx - Modern Social Network & Creator Platform" />
 
     <!-- Twitter / X Cards -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:site" content="@WaveLinkTZ" />
-    <meta name="twitter:creator" content="@WaveLinkTZ" />
-    <meta name="twitter:title" content="WaveLink - Connect, Share, and Discover" />
-    <meta name="twitter:description" content="WaveLink is a modern social network featuring real-time feed, Airtel Money & AzamPay mobile payments, creator tipping, post boosting, and native monetization." />
+    <meta name="twitter:site" content="@KelyxTZ" />
+    <meta name="twitter:creator" content="@KelyxTZ" />
+    <meta name="twitter:title" content="Kelyx - Connect, Share, and Discover" />
+    <meta name="twitter:description" content="Kelyx is a modern social network featuring real-time feed, Airtel Money & AzamPay mobile payments, creator tipping, post boosting, and native monetization." />
     <meta name="twitter:image" content="/og-image.png" />
-    <meta name="twitter:image:alt" content="WaveLink Social Platform" />
+    <meta name="twitter:image:alt" content="Kelyx Social Platform" />
 
     <!-- Progressive Web App (PWA) & Mobile Meta -->
     <link rel="manifest" href="/manifest.json" />
@@ -35,7 +35,7 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="WaveLink" />
+    <meta name="apple-mobile-web-app-title" content="Kelyx" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
@@ -50,11 +50,11 @@
     {
       "@context": "https://schema.org",
       "@type": "WebApplication",
-      "name": "WaveLink",
-      "alternateName": "WaveLink Social Network",
+      "name": "Kelyx",
+      "alternateName": "Kelyx Social Network",
       "applicationCategory": "SocialNetworkingApplication",
       "operatingSystem": "All",
-      "description": "WaveLink is a modern social network featuring real-time feed, Airtel Money & AzamPay mobile payments, creator tipping, post boosting, and native monetization.",
+      "description": "Kelyx is a modern social network featuring real-time feed, Airtel Money & AzamPay mobile payments, creator tipping, post boosting, and native monetization.",
       "offers": {
         "@type": "Offer",
         "price": "0",
@@ -86,6 +86,12 @@
         root.setAttribute('data-theme-mode', isDark ? 'dark' : 'light');
         if (isDark) root.classList.add('dark');
         else root.classList.remove('dark');
+        var christmasEnd = new Date(2026, 11, 31, 23, 59, 59, 999).getTime();
+        if (Date.now() <= christmasEnd && localStorage.getItem('wavelink_christmas_theme') === 'true') {
+          root.setAttribute('data-christmas', 'true');
+        } else {
+          root.removeAttribute('data-christmas');
+        }
         var baselineHeight = window.innerHeight;
         var rafId = null;
 

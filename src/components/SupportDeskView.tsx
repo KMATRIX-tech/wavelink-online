@@ -53,11 +53,11 @@ import {
 const ONE_TAP_ADMIN_REPLIES: { label: string; text: string }[] = [
   {
     label: '✅ Resolved & Checked',
-    text: 'Hello! A human administrator has reviewed your request and resolved this issue for your account. Thank you for being part of WaveLink!'
+    text: 'Hello! A human administrator has reviewed your request and resolved this issue for your account. Thank you for being part of Kelyx!'
   },
   {
     label: '💳 Payment / Pro Verified',
-    text: 'Habari / Hello! We have verified your Mobile Money transaction reference and updated your WaveLink Pro status. Enjoy your Pro perks!'
+    text: 'Habari / Hello! We have verified your Mobile Money transaction reference and updated your Kelyx Pro status. Enjoy your Pro perks!'
   },
   {
     label: '💰 Refund In Progress',
@@ -107,8 +107,8 @@ export const SupportDeskView: React.FC = () => {
       sender: 'bot',
       text:
         userProfile?.language === 'sw'
-          ? 'Habari! 🤖 Mimi ni WaveLink Support Bot (Msaidizi wa AI). Ninaweza kujibu maswali kuhusu usajili, nenosiri, uthibitisho, machapisho, Sparks, Reels, simu, arifa, malipo ya Pro, usalama na faragha, kukagua hali ya malipo yako, au kukufungulia tiketi ya msaada. Kumbuka: Sitauliza kamwe nenosiri lako, PIN au msimbo wa siri.'
-          : 'Hello! 🤖 I am the official WaveLink Support Bot (AI Assistant). I can answer questions from the WaveLink Knowledge Base, check your own payment status, or open a support ticket for human review. Reminder: I will NEVER ask for your password, Mobile Money PIN, or verification codes.',
+          ? 'Habari! 🤖 Mimi ni Kelyx Support Bot (Msaidizi wa AI). Ninaweza kujibu maswali kuhusu usajili, nenosiri, uthibitisho, machapisho, Sparks, Reels, simu, arifa, malipo ya Pro, usalama na faragha, kukagua hali ya malipo yako, au kukufungulia tiketi ya msaada. Kumbuka: Sitauliza kamwe nenosiri lako, PIN au msimbo wa siri.'
+          : 'Hello! 🤖 I am the official Kelyx Support Bot (AI Assistant). I can answer questions from the Kelyx Knowledge Base, check your own payment status, or open a support ticket for human review. Reminder: I will NEVER ask for your password, Mobile Money PIN, or verification codes.',
       createdAt: new Date().toISOString()
     }
   ]);
@@ -267,7 +267,7 @@ export const SupportDeskView: React.FC = () => {
         headers,
         body: JSON.stringify({
           userId: currentUser.uid,
-          userName: userProfile?.displayName || currentUser.displayName || 'WaveLink Member',
+          userName: userProfile?.displayName || currentUser.displayName || 'Kelyx Member',
           userEmail: currentUser.email || '',
           userText: rawText,
           recentMessages: historyPayload
@@ -284,7 +284,7 @@ export const SupportDeskView: React.FC = () => {
           sender: 'bot',
           text:
             data?.error ||
-            'I am the WaveLink Support Bot. Your daily AI bot limit is reached or the service is busy — you can open a support ticket in the Tickets tab anytime!',
+            'I am the Kelyx Support Bot. Your daily AI bot limit is reached or the service is busy — you can open a support ticket in the Tickets tab anytime!',
           createdAt: new Date().toISOString()
         };
         setBotMessages((prev) => [...prev, fallbackReply]);
@@ -299,7 +299,7 @@ export const SupportDeskView: React.FC = () => {
           id: ticketId,
           userId: currentUser.uid,
           userEmail: currentUser.email || 'user',
-          userName: userProfile?.displayName || currentUser.displayName || 'WaveLink Member',
+          userName: userProfile?.displayName || currentUser.displayName || 'Kelyx Member',
           topic: data.ticketTopic || 'general_support',
           summary: data.ticketSummary || rawText.slice(0, 120),
           subject: data.ticketSummary || rawText.slice(0, 100),
@@ -328,7 +328,7 @@ export const SupportDeskView: React.FC = () => {
         sender: 'bot',
         text:
           data.replyText ||
-          '🤖 WaveLink Support Bot: I have logged your question. Please let me know if you would like me to open a human support ticket.',
+          '🤖 Kelyx Support Bot: I have logged your question. Please let me know if you would like me to open a human support ticket.',
         createdAt: new Date().toISOString(),
         escalatedTicketId
       };
@@ -341,7 +341,7 @@ export const SupportDeskView: React.FC = () => {
           sender: 'bot',
           text: sanitizeUserFacingError(
             err,
-            '🤖 WaveLink Support Bot: Connection interrupted. You can use our Self-Service Tools or submit a Support Ticket.'
+            '🤖 Kelyx Support Bot: Connection interrupted. You can use our Self-Service Tools or submit a Support Ticket.'
           ),
           createdAt: new Date().toISOString()
         }
@@ -565,7 +565,7 @@ export const SupportDeskView: React.FC = () => {
         id: ticketId,
         userId: currentUser.uid,
         userEmail: currentUser.email || 'user',
-        userName: userProfile?.displayName || currentUser.displayName || 'WaveLink Member',
+        userName: userProfile?.displayName || currentUser.displayName || 'Kelyx Member',
         topic: ticketTopic || 'general_support',
         summary: safeSubject,
         subject: safeSubject,
@@ -627,7 +627,7 @@ export const SupportDeskView: React.FC = () => {
       const responderRole = isSupportHelper ? 'support_helper' : isAdmin ? 'admin' : 'moderator';
       const responderName =
         userProfile?.displayName ||
-        (isSupportHelper ? 'WaveLink Support Helper' : 'WaveLink Administration');
+        (isSupportHelper ? 'Kelyx Support Helper' : 'Kelyx Administration');
 
       await updateDoc(doc(db, 'supportTickets', ticket.id), {
         adminReply: safeReply,
@@ -741,8 +741,8 @@ export const SupportDeskView: React.FC = () => {
               <HelpCircle size={13} />
               <span>
                 {helpLang === 'sw'
-                  ? 'Kituo cha Msaada cha WaveLink'
-                  : 'WaveLink Support & Help Center'}
+                  ? 'Kituo cha Msaada cha Kelyx'
+                  : 'Kelyx Support & Help Center'}
               </span>
             </div>
             <h2 className="text-xl sm:text-2xl font-extrabold text-[#1C1917]">
@@ -752,8 +752,8 @@ export const SupportDeskView: React.FC = () => {
             </h2>
             <p className="text-xs sm:text-sm text-[#57534E] mt-1">
               {helpLang === 'sw'
-                ? 'Tafuta mwongozo kwa Kiswahili au Kiingereza, uliza WaveLink Support Bot, tumia zana za kujihudumia au tuma tiketi.'
-                : 'Search guides in Swahili & English, chat with the WaveLink Support Bot, run self-service account tools, or track support tickets.'}
+                ? 'Tafuta mwongozo kwa Kiswahili au Kiingereza, uliza Kelyx Support Bot, tumia zana za kujihudumia au tuma tiketi.'
+                : 'Search guides in Swahili & English, chat with the Kelyx Support Bot, run self-service account tools, or track support tickets.'}
             </p>
           </div>
 
@@ -802,7 +802,7 @@ export const SupportDeskView: React.FC = () => {
             {
               id: 'support_bot' as const,
               icon: <Bot size={15} />,
-              label: helpLang === 'sw' ? 'Support Bot (AI)' : 'WaveLink Support Bot'
+              label: helpLang === 'sw' ? 'Support Bot (AI)' : 'Kelyx Support Bot'
             },
             {
               id: 'self_service' as const,
@@ -976,7 +976,7 @@ export const SupportDeskView: React.FC = () => {
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs sm:text-sm font-extrabold text-[#1C1917]">
-                    WaveLink Support Bot (Official AI Assistant)
+                    Kelyx Support Bot (Official AI Assistant)
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-white text-[#0D9488] border border-teal-300 text-[10px] font-extrabold">
                     Automated Bot
@@ -1001,8 +1001,8 @@ export const SupportDeskView: React.FC = () => {
           <div className="flex items-center gap-2 flex-wrap">
             {[
               helpLang === 'sw'
-                ? 'Kagua hali ya malipo yangu ya WaveLink Pro'
-                : 'Check my WaveLink Pro payment status',
+                ? 'Kagua hali ya malipo yangu ya Kelyx Pro'
+                : 'Check my Kelyx Pro payment status',
               helpLang === 'sw'
                 ? 'Ninawezaje kuwasha uthibitishaji wa hatua 2 kwa Authenticator App?'
                 : 'How do I enable Authenticator App 2-Step Verification?',
@@ -1060,7 +1060,7 @@ export const SupportDeskView: React.FC = () => {
             {isBotThinking && (
               <div className="text-xs font-bold text-[#0D9488] flex items-center gap-2">
                 <Sparkles size={14} className="animate-spin" />
-                <span>WaveLink Support Bot is checking the Knowledge Base...</span>
+                <span>Kelyx Support Bot is checking the Knowledge Base...</span>
               </div>
             )}
           </div>
@@ -1079,8 +1079,8 @@ export const SupportDeskView: React.FC = () => {
               onChange={(e) => setBotInput(e.target.value)}
               placeholder={
                 helpLang === 'sw'
-                  ? 'Uliza swali lolote kuhusu WaveLink au malipo yako...'
-                  : 'Ask the WaveLink Support Bot a question...'
+                  ? 'Uliza swali lolote kuhusu Kelyx au malipo yako...'
+                  : 'Ask the Kelyx Support Bot a question...'
               }
               className="flex-1 px-4 py-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs sm:text-sm text-[#1C1917] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
             />
@@ -1294,8 +1294,8 @@ export const SupportDeskView: React.FC = () => {
                     </h3>
                     <p className="text-[11px] text-[#78716C]">
                       {helpLang === 'sw'
-                        ? 'Angalia hali ya uanachama wako wa WaveLink Pro na miamala yako.'
-                        : 'Verify your own WaveLink Pro subscription status and recent payments.'}
+                        ? 'Angalia hali ya uanachama wako wa Kelyx Pro na miamala yako.'
+                        : 'Verify your own Kelyx Pro subscription status and recent payments.'}
                     </p>
                   </div>
                 </div>
@@ -1313,7 +1313,7 @@ export const SupportDeskView: React.FC = () => {
               {paymentStatusResult && (
                 <div className="p-3.5 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-1.5 text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-[#57534E]">WaveLink Pro Status:</span>
+                    <span className="font-bold text-[#57534E]">Kelyx Pro Status:</span>
                     <span
                       className={`font-extrabold ${
                         paymentStatusResult.isPro ? 'text-[#0D9488]' : 'text-[#1C1917]'
@@ -1409,7 +1409,7 @@ export const SupportDeskView: React.FC = () => {
                   placeholder={
                     helpLang === 'sw'
                       ? 'Eleza kwa ufupi kwa nini maudhui haya au akaunti yako inapaswa kurejeshwa...'
-                      : 'Explain briefly why your content follows WaveLink Community Guidelines...'
+                      : 'Explain briefly why your content follows Kelyx Community Guidelines...'
                   }
                   className="w-full p-3 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)] resize-none"
                 />
@@ -1634,7 +1634,7 @@ export const SupportDeskView: React.FC = () => {
                       {selectedTicket.source === 'support_bot' && (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30">
                           <Bot size={12} />
-                          <span>Escalated by WaveLink Support Bot</span>
+                          <span>Escalated by Kelyx Support Bot</span>
                         </span>
                       )}
                       {selectedTicket.topic && (
@@ -1698,7 +1698,7 @@ export const SupportDeskView: React.FC = () => {
                   <div className="p-4 rounded-2xl bg-blue-500/12 border border-blue-500/30">
                     <div className="flex items-center justify-between mb-1.5 flex-wrap gap-2">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-300">
-                        Official Support Response ({selectedTicket.repliedByName || 'WaveLink Support'}):
+                        Official Support Response ({selectedTicket.repliedByName || 'Kelyx Support'}):
                       </span>
                       <CrystalBadge
                         role={
@@ -1706,7 +1706,7 @@ export const SupportDeskView: React.FC = () => {
                             ? 'sub_admin'
                             : 'super_admin'
                         }
-                        name={selectedTicket.repliedByName || 'WaveLink Support'}
+                        name={selectedTicket.repliedByName || 'Kelyx Support'}
                         size="sm"
                       />
                     </div>

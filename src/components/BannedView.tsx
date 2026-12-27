@@ -108,7 +108,7 @@ export const BannedView: React.FC<BannedViewProps> = ({ onOpenSupport }) => {
             {isTempSuspension ? 'Temporary 7-Day Suspension' : 'Account Suspended'}
           </h2>
           <p className="text-sm text-[#57534E] leading-relaxed">
-            Your WaveLink account (<span className="font-bold text-rose-600">{currentUser?.email}</span>) has been restricted due to community safety guidelines.
+            Your Kelyx account (<span className="font-bold text-rose-600">{currentUser?.email}</span>) has been restricted due to community safety guidelines.
           </p>
           {isTempSuspension && restriction.remainingText && (
             <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-orange-100 px-3 py-1 text-xs font-extrabold text-orange-800">

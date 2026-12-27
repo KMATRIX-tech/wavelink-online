@@ -20,7 +20,7 @@ export default function AdminGuard({ children }: AdminGuardProps) {
     return (
       <div className="text-center p-10 text-slate-900 dark:text-white">
         <h2 className="text-xl font-bold mb-2">403 Forbidden</h2>
-        <p className="mb-4">Access restricted to authorized WaveLink Staff (Owner, Moderator, or Support Helper).</p>
+        <p className="mb-4">Access restricted to authorized Kelyx Staff (Owner, Moderator, or Support Helper).</p>
         <button
           type="button"
           onClick={() => {

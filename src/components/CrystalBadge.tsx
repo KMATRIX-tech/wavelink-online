@@ -93,7 +93,7 @@ export const CrystalBadge: React.FC<CrystalBadgeProps> = ({
           {name}
         </span>
         <span
-          title="Automated WaveLink Support Assistant (No Admin Powers)"
+          title="Automated Kelyx Support Assistant (No Admin Powers)"
           className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide rounded-full bg-teal-500/15 text-[#0D9488] dark:text-teal-300 border border-teal-500/30"
         >
           <Bot size={11} className="text-[#0D9488] dark:text-teal-300" />
@@ -120,7 +120,7 @@ export const CrystalBadge: React.FC<CrystalBadgeProps> = ({
 
       {(isSuperAdmin || isModerator) && showAdminTag && (
         <span
-          title="WaveLink Admin"
+          title="Kelyx Admin"
           className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-500/15 text-[#2563EB] dark:text-blue-300 border border-blue-500/30"
         >
           <ShieldCheck size={11} className="text-[#2563EB] dark:text-blue-300" />

@@ -119,13 +119,13 @@ async function showWaveLinkNotification(payload) {
   const title =
     notif.title ||
     data.title ||
-    (isIncomingCall ? 'Incoming WaveLink Call' : isMissedCall ? 'Missed WaveLink Call' : 'WaveLink');
+    (isIncomingCall ? 'Incoming Kelyx Call' : isMissedCall ? 'Missed Kelyx Call' : 'Kelyx');
   const body =
     notif.body ||
     data.body ||
     (isIncomingCall
       ? 'Tap Answer to join the call or Decline.'
-      : 'Tap to open WaveLink.');
+      : 'Tap to open Kelyx.');
 
   const icon = sanitizeImageOrIconUrl(notif.icon || data.icon || data.actorPhotoURL, '/pwa-192x192.png');
   const image = sanitizeImageOrIconUrl(notif.image || data.image, undefined);
@@ -203,8 +203,8 @@ if (fcmSdkInitialized && fcmMessaging) {
       } catch {
         payload = {
           notification: {
-            title: 'WaveLink',
-            body: event.data.text() || 'You have a new update on WaveLink.'
+            title: 'Kelyx',
+            body: event.data.text() || 'You have a new update on Kelyx.'
           }
         };
       }

@@ -258,7 +258,7 @@ export function sanitizeUserFacingError(
     return raw.slice(0, 260).trim();
   }
   if (lower.includes('quota') || lower.includes('resource-exhausted')) {
-    return 'WaveLink is busy right now. Please wait a moment and tap Try again.';
+    return 'Kelyx is busy right now. Please wait a moment and tap Try again.';
   }
   if (lower.includes('network') || lower.includes('failed to fetch') || lower.includes('offline')) {
     return 'Your internet connection dropped. Please check your Wi-Fi or data and tap Try again.';

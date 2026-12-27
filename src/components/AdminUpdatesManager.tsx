@@ -184,7 +184,7 @@ export const AdminUpdatesManager: React.FC = () => {
             type: (data.type as AdminUpdateType) || 'announcement',
             imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
             authorUid: String(data.authorUid || ''),
-            authorName: String(data.authorName || 'WaveLink Admin'),
+            authorName: String(data.authorName || 'Kelyx Admin'),
             role: data.role === 'subadmin' ? 'subadmin' : 'admin',
             createdAt: String(data.createdAt || ''),
             updatedAt: data.updatedAt ? String(data.updatedAt) : undefined,
@@ -510,7 +510,7 @@ export const AdminUpdatesManager: React.FC = () => {
       const authorName = existingItem
         ? existingItem.authorName
         : sanitizeUserText(
-            userProfile?.displayName || currentUser.displayName || 'WaveLink Admin',
+            userProfile?.displayName || currentUser.displayName || 'Kelyx Admin',
             100
           );
       const roleToStore: 'admin' | 'subadmin' =
@@ -572,7 +572,7 @@ export const AdminUpdatesManager: React.FC = () => {
       showGlobalToast(
         editingUpdateId
           ? 'Announcement updated!'
-          : 'Announcement posted! Every user can now see it inside the WaveLink Assistant.'
+          : 'Announcement posted! Every user can now see it inside the Kelyx Assistant.'
       );
     } catch (err: any) {
       console.error('Failed to post admin update:', err);
@@ -648,7 +648,7 @@ export const AdminUpdatesManager: React.FC = () => {
         uid: targetUser.id,
         role: 'subadmin',
         username: targetUser.username || `@user`,
-        displayName: targetUser.displayName || 'WaveLink Member',
+        displayName: targetUser.displayName || 'Kelyx Member',
         email: targetUser.email || '',
         photoURL:
           targetUser.photoURL && targetUser.photoURL.startsWith('https://')
@@ -768,7 +768,7 @@ export const AdminUpdatesManager: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-[var(--text-secondary,#78716C)] mt-1">
-                Type a few rough words, let AI polish them into a formal announcement, and publish directly to the WaveLink Assistant for every user.
+                Type a few rough words, let AI polish them into a formal announcement, and publish directly to the Kelyx Assistant for every user.
               </p>
             </div>
           </div>
@@ -1066,7 +1066,7 @@ export const AdminUpdatesManager: React.FC = () => {
                     Live Notification Card Preview
                   </h4>
                   <p className="text-xs text-[var(--text-secondary,#78716C)]">
-                    This is the exact card every user will see inside the WaveLink Assistant. You can edit any field before posting.
+                    This is the exact card every user will see inside the Kelyx Assistant. You can edit any field before posting.
                   </p>
                 </div>
 
@@ -1196,7 +1196,7 @@ export const AdminUpdatesManager: React.FC = () => {
                 <div className="mt-4 pt-3 border-t border-[var(--border-hairline,#EFECE6)] flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-extrabold text-[var(--text-primary,#1C1917)]">
-                      {userProfile?.displayName || currentUser.displayName || 'WaveLink Admin'}
+                      {userProfile?.displayName || currentUser.displayName || 'Kelyx Admin'}
                     </span>
                     <span
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
@@ -1558,7 +1558,7 @@ export const AdminUpdatesManager: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <p className="text-xs font-extrabold text-[var(--text-primary,#1C1917)] truncate">
-                            {sa.displayName || 'WaveLink Sub-admin'}
+                            {sa.displayName || 'Kelyx Sub-admin'}
                           </p>
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-teal-500/15 text-teal-600 border border-teal-500/30">
                             Team

@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, cleanFirestoreData } from '../firebase';
+import { isDataSaverEnabled } from '../services/dataSaverService';
 import {
   AppearanceTheme,
   CustomAppBackground,
@@ -81,6 +82,38 @@ const DARK_THEME_KEYWORDS = new Set([
 
 const THEME_STORAGE_KEY = 'wavelink_appearance_theme';
 const MODE_STORAGE_KEY = 'wavelink_theme_mode';
+const CHRISTMAS_STORAGE_KEY = 'wavelink_christmas_theme';
+const CHRISTMAS_SNOW_STORAGE_KEY = 'wavelink_christmas_snow';
+
+// Available until Dec 31, 2026 at 23:59:59.999 in the user's local time (checked on device clock on load, no timer)
+export function checkIsChristmasWindowOpen(): boolean {
+  const endMs = new Date(2026, 11, 31, 23, 59, 59, 999).getTime();
+  return Date.now() <= endMs;
+}
+
+function readInitialChristmasFlag(storageKey: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(storageKey) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function applyChristmasToDocument(enabled: boolean, snowEnabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  const root = window.document.documentElement;
+  if (enabled) {
+    root.setAttribute('data-christmas', 'true');
+  } else {
+    root.removeAttribute('data-christmas');
+  }
+  if (enabled && snowEnabled) {
+    root.setAttribute('data-christmas-snow', 'true');
+  } else {
+    root.removeAttribute('data-christmas-snow');
+  }
+}
 
 export function isDarkAppearanceTheme(theme?: AppearanceTheme | string | null): boolean {
   if (!theme) return false;
@@ -174,6 +207,13 @@ interface ThemeContextType {
   isAutoLowEffectsDetected: boolean;
   setLiteMode: (enabled: boolean) => void;
   toggleLiteMode: () => void;
+  // Limited-time Christmas theme (available until Dec 31, 2026 23:59:59 local time)
+  isChristmasAvailable: boolean;
+  isChristmasTheme: boolean;
+  setChristmasTheme: (enabled: boolean) => Promise<SaveThemeResult>;
+  isFallingSnow: boolean;
+  setFallingSnow: (enabled: boolean) => Promise<SaveThemeResult>;
+  canShowSnow: boolean;
   // Legacy compatibility stubs (app-wide custom UI themes removed; per-chat themes remain in ChatThemePickerModal)
   customBackground: CustomAppBackground | null;
   customBackgroundHistory: CustomBackgroundHistoryItem[];
@@ -248,6 +288,12 @@ const ThemeContext = createContext<ThemeContextType>({
   isAutoLowEffectsDetected: false,
   setLiteMode: noop,
   toggleLiteMode: noop,
+  isChristmasAvailable: false,
+  isChristmasTheme: false,
+  setChristmasTheme: okAsync,
+  isFallingSnow: false,
+  setFallingSnow: okAsync,
+  canShowSnow: false,
   customBackground: null,
   customBackgroundHistory: [],
   activeCustomBackground: null,
@@ -268,6 +314,14 @@ export const useTheme = () => useContext(ThemeContext);
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isAutoLowEffectsDetected] = useState<boolean>(() => detectSlowPhoneForLowEffects());
+  // Checked once on app open using device clock (no timer/interval)
+  const [isChristmasAvailable] = useState<boolean>(() => checkIsChristmasWindowOpen());
+  const [christmasThemePref, setChristmasThemePref] = useState<boolean>(() =>
+    checkIsChristmasWindowOpen() ? readInitialChristmasFlag(CHRISTMAS_STORAGE_KEY) : false
+  );
+  const [fallingSnowPref, setFallingSnowPref] = useState<boolean>(() =>
+    checkIsChristmasWindowOpen() ? readInitialChristmasFlag(CHRISTMAS_SNOW_STORAGE_KEY) : false
+  );
   const [appearanceTheme, setAppearanceThemeState] = useState<AppearanceTheme>(() =>
     readInitialTheme()
   );
@@ -297,32 +351,75 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
   const isDarkTheme = useMemo(() => isDarkAppearanceTheme(activeTheme), [activeTheme]);
 
+  const prefersReducedMotion = useMemo(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    try {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const canShowSnow = useMemo(
+    () => !prefersReducedMotion && !isAutoLowEffectsDetected && !isBatterySaver && !isDataSaverEnabled(),
+    [prefersReducedMotion, isAutoLowEffectsDetected, isBatterySaver]
+  );
+  const isChristmasTheme = isChristmasAvailable && christmasThemePref;
+  const isFallingSnow = isChristmasTheme && fallingSnowPref && canShowSnow;
+
   // Apply light/dark attributes and classes immediately whenever theme changes
   useEffect(() => {
     applyThemeToDocument(activeTheme);
   }, [activeTheme]);
 
-  // Load saved appearanceTheme from signed-in user's profile if local preference wasn't explicitly set yet
+  // Apply/remove Christmas attributes cleanly (and force cleanup if expired)
+  useEffect(() => {
+    if (!isChristmasAvailable && christmasThemePref) {
+      setChristmasThemePref(false);
+      setFallingSnowPref(false);
+      try {
+        localStorage.removeItem(CHRISTMAS_STORAGE_KEY);
+        localStorage.removeItem(CHRISTMAS_SNOW_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    applyChristmasToDocument(isChristmasTheme, isFallingSnow);
+  }, [isChristmasAvailable, isChristmasTheme, isFallingSnow, christmasThemePref]);
+
+  // Load saved appearanceTheme and Christmas preference from signed-in user's profile
   useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged(async (user) => {
       if (!user) return;
       try {
         const hasLocalChoice = Boolean(localStorage.getItem(THEME_STORAGE_KEY));
-        if (hasLocalChoice) return;
+        const hasLocalChristmas = localStorage.getItem(CHRISTMAS_STORAGE_KEY) !== null;
+        if (hasLocalChoice && hasLocalChristmas) return;
         const snap = await getDoc(doc(db, 'users', user.uid));
-        const remoteRaw = snap.data()?.appearanceTheme;
-        if (typeof remoteRaw === 'string' && remoteRaw.trim()) {
-          const normalized = normalizeAppearanceTheme(remoteRaw);
-          setAppearanceThemeState(normalized);
-          localStorage.setItem(THEME_STORAGE_KEY, normalized);
-          localStorage.setItem(MODE_STORAGE_KEY, isDarkAppearanceTheme(normalized) ? 'dark' : 'light');
+        const data = snap.data();
+        if (!hasLocalChoice) {
+          const remoteRaw = data?.appearanceTheme;
+          if (typeof remoteRaw === 'string' && remoteRaw.trim()) {
+            const normalized = normalizeAppearanceTheme(remoteRaw);
+            setAppearanceThemeState(normalized);
+            localStorage.setItem(THEME_STORAGE_KEY, normalized);
+            localStorage.setItem(MODE_STORAGE_KEY, isDarkAppearanceTheme(normalized) ? 'dark' : 'light');
+          }
+        }
+        if (isChristmasAvailable && !hasLocalChristmas && typeof data?.christmasThemeEnabled === 'boolean') {
+          setChristmasThemePref(data.christmasThemeEnabled);
+          localStorage.setItem(CHRISTMAS_STORAGE_KEY, data.christmasThemeEnabled ? 'true' : 'false');
+          if (typeof data?.christmasSnowEnabled === 'boolean') {
+            setFallingSnowPref(data.christmasSnowEnabled);
+            localStorage.setItem(CHRISTMAS_SNOW_STORAGE_KEY, data.christmasSnowEnabled ? 'true' : 'false');
+          }
         }
       } catch {
         // non-fatal
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [isChristmasAvailable]);
 
   useEffect(() => {
     const root = window.document.documentElement;
@@ -440,6 +537,77 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, []);
 
+  const setChristmasTheme = useCallback(
+    async (enabled: boolean): Promise<SaveThemeResult> => {
+      const nextEnabled = isChristmasAvailable && Boolean(enabled);
+      setChristmasThemePref(nextEnabled);
+      if (!nextEnabled) {
+        setFallingSnowPref(false);
+      }
+      try {
+        localStorage.setItem(CHRISTMAS_STORAGE_KEY, nextEnabled ? 'true' : 'false');
+        if (!nextEnabled) {
+          localStorage.setItem(CHRISTMAS_SNOW_STORAGE_KEY, 'false');
+        }
+      } catch {
+        // ignore storage errors
+      }
+      applyChristmasToDocument(nextEnabled, nextEnabled && fallingSnowPref && canShowSnow);
+
+      const user = auth.currentUser;
+      if (!user) return { success: true };
+
+      setIsSavingTheme(true);
+      try {
+        const payload: Record<string, any> = {
+          christmasThemeEnabled: nextEnabled,
+          updatedAt: new Date().toISOString()
+        };
+        if (!nextEnabled) payload.christmasSnowEnabled = false;
+        await setDoc(doc(db, 'users', user.uid), cleanFirestoreData(payload), { merge: true });
+        return { success: true };
+      } catch (err: any) {
+        const msg = err?.message || 'Could not sync theme preference to cloud';
+        setThemeSaveError(msg);
+        return { success: true, error: msg };
+      } finally {
+        setIsSavingTheme(false);
+      }
+    },
+    [isChristmasAvailable, fallingSnowPref, canShowSnow]
+  );
+
+  const setFallingSnow = useCallback(
+    async (enabled: boolean): Promise<SaveThemeResult> => {
+      const nextSnow = isChristmasTheme && canShowSnow && Boolean(enabled);
+      setFallingSnowPref(nextSnow);
+      try {
+        localStorage.setItem(CHRISTMAS_SNOW_STORAGE_KEY, nextSnow ? 'true' : 'false');
+      } catch {
+        // ignore storage errors
+      }
+      applyChristmasToDocument(isChristmasTheme, nextSnow);
+
+      const user = auth.currentUser;
+      if (!user) return { success: true };
+
+      try {
+        await setDoc(
+          doc(db, 'users', user.uid),
+          cleanFirestoreData({
+            christmasSnowEnabled: nextSnow,
+            updatedAt: new Date().toISOString()
+          }),
+          { merge: true }
+        );
+        return { success: true };
+      } catch {
+        return { success: true };
+      }
+    },
+    [isChristmasTheme, canShowSnow]
+  );
+
   const themeContextValue = useMemo<ThemeContextType>(
     () => ({
       theme: isDarkTheme ? 'dark' : 'light',
@@ -462,6 +630,12 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isAutoLowEffectsDetected,
       setLiteMode: setBatterySaver,
       toggleLiteMode: toggleBatterySaver,
+      isChristmasAvailable,
+      isChristmasTheme,
+      setChristmasTheme,
+      isFallingSnow,
+      setFallingSnow,
+      canShowSnow,
       customBackground: null,
       customBackgroundHistory: [],
       activeCustomBackground: null,
@@ -493,7 +667,13 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isBatterySaver,
       isAutoLowEffectsDetected,
       setBatterySaver,
-      toggleBatterySaver
+      toggleBatterySaver,
+      isChristmasAvailable,
+      isChristmasTheme,
+      setChristmasTheme,
+      isFallingSnow,
+      setFallingSnow,
+      canShowSnow
     ]
   );
 

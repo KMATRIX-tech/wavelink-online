@@ -6,7 +6,7 @@ export interface RoyaltyFreeTrack extends OnlineSong {
   bpm: number;
   mood: string;
   genre: string;
-  license: 'Royalty-Free (WaveLink Studio Original)';
+  license: 'Royalty-Free (Kelyx Studio Original)';
 }
 
 // Cache generated WAV data URLs so we only synthesize each track once per session
@@ -152,90 +152,90 @@ export const ROYALTY_FREE_LIBRARY: Omit<RoyaltyFreeTrack, 'previewUrl'>[] = [
   {
     trackId: 'rf_bongo_groove',
     trackName: 'Dar es Salaam Bongo Flava Acoustic',
-    artistName: 'WaveLink East Africa Originals (Royalty-Free)',
+    artistName: 'Kelyx East Africa Originals (Royalty-Free)',
     collectionName: 'Original & Royalty-Free Creator Beats',
     artworkUrl100: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=200&auto=format&fit=crop&q=80',
     bpm: 102,
     mood: 'Warm & Smooth',
     genre: 'Bongo Flava',
-    license: 'Royalty-Free (WaveLink Studio Original)'
+    license: 'Royalty-Free (Kelyx Studio Original)'
   },
   {
     trackId: 'rf_afrobeat_sun',
     trackName: 'Lagos to Nairobi Afrobeats Groove',
-    artistName: 'WaveLink Pan-African Originals (Royalty-Free)',
+    artistName: 'Kelyx Pan-African Originals (Royalty-Free)',
     collectionName: 'Original & Royalty-Free Creator Beats',
     artworkUrl100: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=200&auto=format&fit=crop&q=80',
     bpm: 108,
     mood: 'Upbeat & Sunny',
     genre: 'Afrobeats',
-    license: 'Royalty-Free (WaveLink Studio Original)'
+    license: 'Royalty-Free (Kelyx Studio Original)'
   },
   {
     trackId: 'rf_synth_wave',
     trackName: 'Joburg Sunset Amapiano Log Drum',
-    artistName: 'WaveLink Studio Originals (Royalty-Free)',
+    artistName: 'Kelyx Studio Originals (Royalty-Free)',
     collectionName: 'Original & Royalty-Free Creator Beats',
     artworkUrl100: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=200&auto=format&fit=crop&q=80',
     bpm: 113,
     mood: 'Groovy & Deep',
     genre: 'Amapiano',
-    license: 'Royalty-Free (WaveLink Studio Original)'
+    license: 'Royalty-Free (Kelyx Studio Original)'
   },
   {
     trackId: 'rf_creator_pop',
     trackName: 'Nairobi 254 Gengetone Bounce',
-    artistName: 'WaveLink East Africa Originals (Royalty-Free)',
+    artistName: 'Kelyx East Africa Originals (Royalty-Free)',
     collectionName: 'Original & Royalty-Free Creator Beats',
     artworkUrl100: 'https://images.unsplash.com/photo-1459749411175-04bf5292ceea?w=200&auto=format&fit=crop&q=80',
     bpm: 118,
     mood: 'Energetic & Street',
     genre: 'Gengetone',
-    license: 'Royalty-Free (WaveLink Studio Original)'
+    license: 'Royalty-Free (Kelyx Studio Original)'
   },
   {
     trackId: 'rf_comedy_bounce',
     trackName: 'Mtaa Comedy Skit & Marimba Pluck',
-    artistName: 'WaveLink Studio Originals (Royalty-Free)',
+    artistName: 'Kelyx Studio Originals (Royalty-Free)',
     collectionName: 'Comedy & Sketch Safe Audio',
     artworkUrl100: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=200&auto=format&fit=crop&q=80',
     bpm: 124,
     mood: 'Funny & Playful',
     genre: 'Comedy Skit',
-    license: 'Royalty-Free (WaveLink Studio Original)'
+    license: 'Royalty-Free (Kelyx Studio Original)'
   },
   {
     trackId: 'rf_island_marimba',
     trackName: 'Zanzibar Spice & Coastal Marimba',
-    artistName: 'WaveLink East Africa Originals (Royalty-Free)',
+    artistName: 'Kelyx East Africa Originals (Royalty-Free)',
     collectionName: 'Coastal & Travel Originals',
     artworkUrl100: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=200&auto=format&fit=crop&q=80',
     bpm: 112,
     mood: 'Happy & Coastal',
     genre: 'Acoustic Groove',
-    license: 'Royalty-Free (WaveLink Studio Original)'
+    license: 'Royalty-Free (Kelyx Studio Original)'
   },
   {
     trackId: 'rf_lofi_breeze',
     trackName: 'Kilimanjaro Morning Chill Lo-Fi',
-    artistName: 'WaveLink Studio Originals (Royalty-Free)',
+    artistName: 'Kelyx Studio Originals (Royalty-Free)',
     collectionName: 'Chill Study & Vlog Safe',
     artworkUrl100: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=200&auto=format&fit=crop&q=80',
     bpm: 84,
     mood: 'Calm & Focused',
     genre: 'Lo-Fi Beats',
-    license: 'Royalty-Free (WaveLink Studio Original)'
+    license: 'Royalty-Free (Kelyx Studio Original)'
   },
   {
     trackId: 'rf_cinematic_rise',
     trackName: 'Serengeti Horizon Inspiration',
-    artistName: 'WaveLink Studio Originals (Royalty-Free)',
+    artistName: 'Kelyx Studio Originals (Royalty-Free)',
     collectionName: 'Storyteller & Faith Instrumentals',
     artworkUrl100: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=200&auto=format&fit=crop&q=80',
     bpm: 90,
     mood: 'Inspiring & Uplifting',
     genre: 'Cinematic',
-    license: 'Royalty-Free (WaveLink Studio Original)'
+    license: 'Royalty-Free (Kelyx Studio Original)'
   }
 ];
 

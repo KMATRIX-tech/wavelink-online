@@ -620,7 +620,7 @@ export const ProfileSavedSection: React.FC<ProfileSavedSectionProps> = ({
         message={
           isSw
             ? 'Gusa alama ya hifadhi kwenye chapisho lolote ukipende kuliona hapa.'
-            : 'Tap Save on any post across WaveLink to keep it organized here.'
+            : 'Tap Save on any post across Kelyx to keep it organized here.'
         }
       />
     );

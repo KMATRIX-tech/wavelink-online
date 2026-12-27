@@ -6065,4 +6065,140 @@ html.dark .wavelink-home-dark .wavelink-feed-vivid-bg {
   }
 }
 
+/* ============================================================================
+   LIMITED-TIME CHRISTMAS THEME (Until Dec 31, 2026 23:59:59 local time)
+   Scoped strictly to html[data-christmas="true"] — removing the attribute
+   restores the exact original Light/Dark theme with zero leftover styles.
+   ============================================================================ */
 
+html[data-christmas="true"][data-theme="ocean"],
+html[data-christmas="true"]:not(.dark):not([data-theme="midnight"]) {
+  --bg-canvas: #FCF9F4;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F6EFE6;
+  --text-primary: #1A1412;
+  --text-secondary: #4A3F3A;
+  --border-hairline: rgba(179, 18, 42, 0.16);
+  --accent-primary: #B3122A;
+  --accent-secondary: #14532D;
+  --accent-highlight: #F5C542;
+  --nav-bg: rgba(20, 83, 45, 0.94);
+  --nav-text: #FFFDF9;
+  --theme-bg-image: linear-gradient(160deg, #FFFDF9 0%, #FBF6EE 55%, #F4F9F5 100%);
+}
+
+html[data-christmas="true"].dark,
+html[data-christmas="true"][data-theme="midnight"],
+html[data-christmas="true"][data-theme-mode="dark"] {
+  --bg-canvas: #0D1110;
+  --bg-surface: #151C1A;
+  --bg-subtle: #1D2623;
+  --text-primary: #FAF7F2;
+  --text-secondary: #D4CEC6;
+  --border-hairline: rgba(245, 197, 66, 0.2);
+  --accent-primary: #B3122A;
+  --accent-secondary: #14532D;
+  --accent-highlight: #F5C542;
+  --nav-bg: rgba(13, 17, 16, 0.96);
+  --nav-text: #FAF7F2;
+  --theme-bg-image: linear-gradient(160deg, #0D1110 0%, #101A16 55%, #161113 100%);
+}
+
+/* Header home dark override stays readable while honoring Christmas accents */
+html[data-christmas="true"] .wavelink-header-home-dark {
+  --accent-primary: #B3122A;
+  --accent-secondary: #14532D;
+}
+
+/* Thin repeating CSS Christmas lights strip along bottom edge of top header (zero extra DOM nodes) */
+html[data-christmas="true"] header.christmas-header-lights {
+  position: sticky;
+}
+
+html[data-christmas="true"] header.christmas-header-lights::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 3px;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    90deg,
+    #B3122A 0px,
+    #B3122A 8px,
+    transparent 8px,
+    transparent 16px,
+    #F5C542 16px,
+    #F5C542 24px,
+    transparent 24px,
+    transparent 32px,
+    #14532D 32px,
+    #14532D 40px,
+    transparent 40px,
+    transparent 48px
+  );
+  opacity: 0.92;
+}
+
+/* Compact dismissible Home banner */
+.christmas-home-banner {
+  background-color: #B3122A;
+  border-color: rgba(245, 197, 66, 0.45);
+  color: #FFFDF9;
+}
+
+html[data-christmas="true"].dark .christmas-home-banner,
+html[data-christmas="true"][data-theme="midnight"] .christmas-home-banner {
+  background-color: #14532D;
+  border-color: rgba(245, 197, 66, 0.45);
+  color: #FAF7F2;
+}
+
+/* Story ring festive accent (replaces only unseen ring gradient while Christmas is on) */
+html[data-christmas="true"] .christmas-story-ring {
+  background: linear-gradient(135deg, #B3122A 0%, #F5C542 50%, #14532D 100%) !important;
+}
+
+/* CSS-only optional falling snow (max 20 flakes, zero JS loop, no blur/shadow) */
+@keyframes christmasSnowFall {
+  0% {
+    transform: translate3d(0, -12px, 0);
+  }
+  100% {
+    transform: translate3d(18px, 105vh, 0);
+  }
+}
+
+.christmas-snow-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 4;
+}
+
+.christmas-snowflake {
+  position: absolute;
+  top: -12px;
+  border-radius: 9999px;
+  background-color: #FFFFFF;
+  will-change: transform;
+  animation-name: christmasSnowFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+html[data-theme="ocean"] .christmas-snowflake {
+  background-color: #DCE9F5;
+}
+
+html[data-tab-hidden="true"] .christmas-snowflake {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .christmas-snow-layer {
+    display: none !important;
+  }
+}

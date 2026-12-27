@@ -314,7 +314,7 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
       setPermissionState(res.permission);
       if (res.success) {
         setSavedTokenInDoc(res.subscriptionId || 'onesignal_subscribed');
-        showGlobalToast('Notifications turned on! You will get alerts even when WaveLink is closed.');
+        showGlobalToast('Notifications turned on! You will get alerts even when Kelyx is closed.');
       } else if (res.error) {
         setPopoverError(res.error);
         showGlobalToast(res.error);

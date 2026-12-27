@@ -82,10 +82,10 @@ const VOICE_PERSONAS: { id: WelinkVoicePersona; label: string; desc: string; pit
 ];
 
 const LIVE_VOICE_STARTERS = [
-  'Hey WELINK, I have an upgrade idea for WaveLink',
+  'Hey WELINK, I have an upgrade idea for Kelyx',
   'Hey WELINK, give me 3 viral reel ideas!',
-  'How do I grow my followers on WaveLink?',
-  'Explain WaveLink Pro and Blue Star perks',
+  'How do I grow my followers on Kelyx?',
+  'Explain Kelyx Pro and Blue Star perks',
   'Help me brainstorm a caption for my Spark',
 ];
 
@@ -99,9 +99,9 @@ interface ChatTurn {
 }
 
 const QUICK_PROMPTS = [
-  '💡 I want to suggest an upgrade to improve WaveLink',
+  '💡 I want to suggest an upgrade to improve Kelyx',
   'Give me 5 viral Wave Reel ideas for this week',
-  'How do WaveLink Pro, Blue Star & creator tipping work?',
+  'How do Kelyx Pro, Blue Star & creator tipping work?',
   'Help me write an engaging Notice Board event post',
   'Write 3 catchy captions with hashtags for my next photo',
 ];
@@ -173,7 +173,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
   const getWelcomeTurn = (): ChatTurn => ({
     id: 'welcome',
     role: 'model',
-    text: `Hi **${userProfile?.displayName || currentUser?.displayName || 'Friend'}**! I'm **WELINK**, your WaveLink AI Community Guide.\n\n* Ask me anything about WaveLink features\n* Brainstorm post captions and reel ideas\n* Switch tabs above to create AI images or talk live by voice!`,
+    text: `Hi **${userProfile?.displayName || currentUser?.displayName || 'Friend'}**! I'm **WELINK**, your Kelyx AI Community Guide.\n\n* Ask me anything about Kelyx features\n* Brainstorm post captions and reel ideas\n* Switch tabs above to create AI images or talk live by voice!`,
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   });
 
@@ -438,7 +438,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
         category: detectedUpgrade.category,
         impact: detectedUpgrade.impact,
         userId: currentUser?.uid,
-        userName: userProfile?.displayName || currentUser?.displayName || 'WaveLink Member',
+        userName: userProfile?.displayName || currentUser?.displayName || 'Kelyx Member',
         userEmail: userProfile?.email || currentUser?.email || undefined,
       }).then(() => {
         setUpgradeNotice(`💡 Upgrade suggestion "${detectedUpgrade.title}" captured for Founder Keylan!`);
@@ -753,7 +753,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
         category: detectedUpgrade.category,
         impact: detectedUpgrade.impact,
         userId: currentUser?.uid,
-        userName: userProfile?.displayName || currentUser?.displayName || 'WaveLink Member',
+        userName: userProfile?.displayName || currentUser?.displayName || 'Kelyx Member',
         userEmail: userProfile?.email || currentUser?.email || undefined,
       }).then(() => {
         setUpgradeNotice(`💡 Live voice upgrade "${detectedUpgrade.title}" captured for Founder Keylan!`);
@@ -948,7 +948,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
             // Greet user on initial connection if transcript is empty
             if (voiceTranscriptsRef.current.length === 0) {
               const userName = userProfile?.displayName?.split(' ')[0] || currentUser?.displayName?.split(' ')[0] || 'Friend';
-              const greeting = `Hi ${userName}! I'm WELINK, live and ready to talk. Ask me anything about WaveLink, content ideas, or community growth!`;
+              const greeting = `Hi ${userName}! I'm WELINK, live and ready to talk. Ask me anything about Kelyx, content ideas, or community growth!`;
               setVoiceTranscripts([
                 {
                   role: 'model',
@@ -987,7 +987,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                 category: detectedUpgrade.category,
                 impact: detectedUpgrade.impact,
                 userId: currentUser?.uid,
-                userName: userProfile?.displayName || currentUser?.displayName || 'WaveLink Member',
+                userName: userProfile?.displayName || currentUser?.displayName || 'Kelyx Member',
                 userEmail: userProfile?.email || currentUser?.email || undefined,
               }).then(() => {
                 setUpgradeNotice(`💡 Live voice upgrade "${detectedUpgrade.title}" captured for Founder Keylan!`);
@@ -1141,7 +1141,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
               </div>
               <p className="text-xs text-[var(--text-secondary,#78716C)] mt-0.5 truncate">
                 {topTab === 'updates'
-                  ? 'Official WaveLink Announcements & Releases'
+                  ? 'Official Kelyx Announcements & Releases'
                   : 'Community Guide & Image Studio'}
               </p>
             </div>
@@ -1291,7 +1291,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                 {isUpdatesLoading && adminUpdates.length === 0 && (
                   <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs font-bold text-[var(--text-secondary,#78716C)]">
                     <Loader2 size={22} className="animate-spin text-[var(--accent-primary,#2563EB)]" />
-                    <span>Loading WaveLink updates...</span>
+                    <span>Loading Kelyx updates...</span>
                   </div>
                 )}
 
@@ -1311,7 +1311,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                       No updates yet.
                     </h3>
                     <p className="text-xs text-[var(--text-secondary,#78716C)] max-w-xs mx-auto">
-                      Official announcements, new features, and fixes from the WaveLink team will appear right here.
+                      Official announcements, new features, and fixes from the Kelyx team will appear right here.
                     </p>
                   </div>
                 )}

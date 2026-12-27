@@ -338,8 +338,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
   const [statusBanner, setStatusBanner] = useState<SystemStatusBannerConfig>({
     enabled: false,
     level: 'info',
-    messageEn: 'WaveLink services are currently undergoing scheduled maintenance.',
-    messageSw: 'Huduma za WaveLink ziko kwenye matengenezo ya kawaida kwa sasa.',
+    messageEn: 'Kelyx services are currently undergoing scheduled maintenance.',
+    messageSw: 'Huduma za Kelyx ziko kwenye matengenezo ya kawaida kwa sasa.',
     updatedAt: new Date().toISOString(),
   });
   const [isSavingBanner, setIsSavingBanner] = useState(false);
@@ -390,7 +390,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
     mpesaShortCode: '174379',
     azampayClientId: '25191bc1-e9af-4513-bf7b-f80ebf143141',
     azampaySecret: '',
-    azampayAppName: 'WaveLink',
+    azampayAppName: 'Kelyx',
     azampayApiKey: '36d2031d-9f67-40bc-9767-8e778b81b8c1',
     azampayEnv: 'sandbox',
     clickpesaApiKey: '',
@@ -894,7 +894,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       const res = await apiFetch('/api/azampay/token', { method: 'POST', headers });
       const data = await safeReadApiJson<Record<string, any>>(res);
       if (data.success) {
-        setAzampayTestResult(`Gateway Connected (${data.payee || 'WaveLink'} - ${data.environment || 'sandbox'})`);
+        setAzampayTestResult(`Gateway Connected (${data.payee || 'Kelyx'} - ${data.environment || 'sandbox'})`);
       } else {
         setAzampayTestResult(`Error: ${data.error || 'Authentication failed'}`);
       }
@@ -1333,7 +1333,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       const nowIso = new Date().toISOString();
       if (draft.type === 'weekly_update') {
         const postId = `bot_weekly_${Date.now()}`;
-        const postBody = `📢 [Weekly Community Update — ${draft.title}]\n\n${draft.content}\n\n— Automated post by WaveLink Support 🤖`;
+        const postBody = `📢 [Weekly Community Update — ${draft.title}]\n\n${draft.content}\n\n— Automated post by Kelyx Support 🤖`;
         await setDoc(doc(db, 'posts', postId), {
           id: postId,
           uid: currentUser?.uid || SUPPORT_BOT_ID,
@@ -1392,7 +1392,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
         postedAt: nowIso
       });
       setActionFeedback(
-        `WaveLink Support Bot published ${draft.type === 'weekly_update' ? 'Weekly Community Update' : 'Spark of the Day'}: "${draft.title}"!`
+        `Kelyx Support Bot published ${draft.type === 'weekly_update' ? 'Weekly Community Update' : 'Spark of the Day'}: "${draft.title}"!`
       );
       setTimeout(() => setActionFeedback(null), 4000);
     } catch (err) {
@@ -1460,7 +1460,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
           </h2>
 
           <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mb-4 leading-relaxed">
-            The WaveLink Admin Desk is restricted strictly to Platform Owner{' '}
+            The Kelyx Admin Desk is restricted strictly to Platform Owner{' '}
             <span className="font-semibold text-purple-600 dark:text-purple-400">{ADMIN_EMAIL}</span>{' '}
             and authorized Sub-Administrators.
           </p>
@@ -1661,7 +1661,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       await toggleVerifyUser(targetUser.id, verify, targetUser.email);
       setActionFeedback(
         verify
-          ? `🌟 Verified & granted complimentary WaveLink Pro to ${targetUser.displayName || targetUser.email}!`
+          ? `🌟 Verified & granted complimentary Kelyx Pro to ${targetUser.displayName || targetUser.email}!`
           : `Revoked Admin Verified & Pro status from ${targetUser.displayName || targetUser.email}.`
       );
       setTimeout(() => setActionFeedback(null), 4500);
@@ -1770,7 +1770,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       console.warn('The primary platform administrator cannot be banned.');
       return;
     }
-    const reason = 'Violation of WaveLink community safety policies';
+    const reason = 'Violation of Kelyx community safety policies';
 
     try {
       const nowIso = new Date().toISOString();
@@ -1861,9 +1861,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
         action: 'bot_toggle',
         targetId: SUPPORT_BOT_ID,
         targetLabel: SUPPORT_BOT_EMAIL,
-        details: `Switched WaveLink Support Bot ${nextEnabled ? 'ON' : 'OFF'}`
+        details: `Switched Kelyx Support Bot ${nextEnabled ? 'ON' : 'OFF'}`
       });
-      setActionFeedback(`WaveLink Support Bot is now ${nextEnabled ? 'ENABLED (Active)' : 'DISABLED (Paused)'}.`);
+      setActionFeedback(`Kelyx Support Bot is now ${nextEnabled ? 'ENABLED (Active)' : 'DISABLED (Paused)'}.`);
       setTimeout(() => setActionFeedback(null), 3500);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'supportBotConfig/global');
@@ -1898,7 +1898,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
       setDraftTitle('');
       setDraftContent('');
       setDraftScheduleTime('');
-      setActionFeedback('Bot draft saved! Click "Approve Schedule" or "Publish Now" to let WaveLink Support post it.');
+      setActionFeedback('Bot draft saved! Click "Approve Schedule" or "Publish Now" to let Kelyx Support post it.');
       setTimeout(() => setActionFeedback(null), 4000);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'scheduledBotDrafts');
@@ -1915,7 +1915,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
         approvedBy: currentUser?.email || ADMIN_EMAIL,
         approvedAt: new Date().toISOString()
       });
-      setActionFeedback(`Approved "${draft.title}" for scheduled posting by WaveLink Support Bot.`);
+      setActionFeedback(`Approved "${draft.title}" for scheduled posting by Kelyx Support Bot.`);
       setTimeout(() => setActionFeedback(null), 3500);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `scheduledBotDrafts/${draft.id}`);
@@ -2173,7 +2173,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
 
       setActionFeedback(
         enabledVal
-          ? '📢 Global Service Status Banner is now LIVE at the top of WaveLink!'
+          ? '📢 Global Service Status Banner is now LIVE at the top of Kelyx!'
           : 'Service Status Banner turned OFF.'
       );
       setTimeout(() => setActionFeedback(null), 4000);
@@ -2277,7 +2277,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
         targetLabel: verif.userEmail,
         details: `Approved Mobile Money Txn ${verif.transactionId} (${verif.tierName})`
       });
-      setActionFeedback(`🎉 Approved! ${verif.userName} (${verif.userEmail}) is now WaveLink Pro with Verified Blue Star!`);
+      setActionFeedback(`🎉 Approved! ${verif.userName} (${verif.userEmail}) is now Kelyx Pro with Verified Blue Star!`);
       setTimeout(() => setActionFeedback(null), 5000);
     } catch (err: any) {
       console.error('Failed to approve verification:', err);
@@ -2346,7 +2346,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
         targetLabel: req.userEmail,
         details: `Approved Payment Request Txn ${req.transactionId} (${req.plan})`
       });
-      setActionFeedback(`🎉 1-Click Approved! ${req.userName || 'Subscriber'} is now WaveLink Pro! All ads removed & Verified badge activated.`);
+      setActionFeedback(`🎉 1-Click Approved! ${req.userName || 'Subscriber'} is now Kelyx Pro! All ads removed & Verified badge activated.`);
       setTimeout(() => setActionFeedback(null), 5000);
     } catch (err: any) {
       console.error('Failed to approve payment request:', err);
@@ -2740,14 +2740,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
 
           <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
             {isSuperAdmin
-              ? 'WaveLink Administration & Developer Console'
+              ? 'Kelyx Administration & Developer Console'
               : isSupportHelper
-              ? 'WaveLink Support Helper Desk'
-              : 'WaveLink Community Moderator Desk'}
+              ? 'Kelyx Support Helper Desk'
+              : 'Kelyx Community Moderator Desk'}
           </h2>
           <p className="text-xs sm:text-sm text-purple-200/80 mt-1 max-w-2xl">
             {isSuperAdmin
-              ? 'Strict governance desk for member moderation, roles (Owner, Moderator, Support Helper), WaveLink Support Bot automation, audit logs, payment gateway credentials, Service Status Banner, and System Health.'
+              ? 'Strict governance desk for member moderation, roles (Owner, Moderator, Support Helper), Kelyx Support Bot automation, audit logs, payment gateway credentials, Service Status Banner, and System Health.'
               : isSupportHelper
               ? 'Support Helper workspace: Read and reply to support tickets and hide reported content. User emails, account bans, role changes, and payment data are strictly restricted.'
               : 'Moderator desk for member safety, content appeals, support tickets, and community oversight.'}
@@ -2984,7 +2984,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                 AI Upgrades &amp; Feature Feedback
               </h2>
               <p className="text-xs sm:text-sm text-amber-100/90 mt-1">
-                Real suggestions, requests, and ideas collected autonomously by AI's Live Talks, WELINK AI Assistant, and WaveLink Support Bot. Review ideas, update their status, and add implementation notes as you ship upgrades!
+                Real suggestions, requests, and ideas collected autonomously by AI's Live Talks, WELINK AI Assistant, and Kelyx Support Bot. Review ideas, update their status, and add implementation notes as you ship upgrades!
               </p>
             </div>
 
@@ -3046,7 +3046,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                 {upgradeFeedbacks.filter((u) => u.status === 'implemented').length}
               </div>
               <span className="text-[11px] text-emerald-700 font-semibold">
-                Active in WaveLink
+                Active in Kelyx
               </span>
             </div>
           </div>
@@ -3350,7 +3350,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                   No Upgrade Ideas in Feedback Inbox Yet
                 </h3>
                 <p className="text-xs text-[#57534E] max-w-md mx-auto">
-                  When members talk to WELINK AI, speak in Live Talks voice mode, or ask questions to WaveLink Support Bot, platform upgrade ideas and feature suggestions will appear here automatically!
+                  When members talk to WELINK AI, speak in Live Talks voice mode, or ask questions to Kelyx Support Bot, platform upgrade ideas and feature suggestions will appear here automatically!
                 </p>
                 <button
                   type="button"
@@ -3365,10 +3365,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
         </div>
       )}
 
-      {/* Tab: Support Section (Tickets, WaveLink Support Bot Switch, Scheduled Bot Posts, Bot Conversation Logs) */}
+      {/* Tab: Support Section (Tickets, Kelyx Support Bot Switch, Scheduled Bot Posts, Bot Conversation Logs) */}
       {activeTab === 'complaints' && (
         <div className="space-y-6">
-          {/* 1. WaveLink Support Bot Master Control & Daily Gemini Quota Card */}
+          {/* 1. Kelyx Support Bot Master Control & Daily Gemini Quota Card */}
           <div className="bg-white border border-[#EFECE6] rounded-3xl p-6 shadow-xs space-y-5">
             <div className="flex items-start justify-between flex-wrap gap-4 border-b border-[#EFECE6] pb-4">
               <div className="flex items-center gap-3.5">
@@ -3472,7 +3472,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                 Weekly Community Update &amp; Spark of the Day Drafts
               </h3>
               <p className="text-xs text-[#57534E] mt-0.5">
-                Create and approve drafts for <strong>WaveLink Support</strong> to post on a schedule. Never uses your personal admin account.
+                Create and approve drafts for <strong>Kelyx Support</strong> to post on a schedule. Never uses your personal admin account.
               </p>
             </div>
 
@@ -3602,7 +3602,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
               <div>
                 <h3 className="text-base font-extrabold text-[#1C1917] flex items-center gap-2">
                   <Bot size={18} className="text-[#0D9488]" />
-                  <span>WaveLink Support Bot Conversation Audit Log ({botLogs.length})</span>
+                  <span>Kelyx Support Bot Conversation Audit Log ({botLogs.length})</span>
                 </h3>
                 <p className="text-xs text-[#57534E]">
                   Every automated bot answer is logged here for quality review. User-reported bad replies are highlighted in rose.
@@ -3612,7 +3612,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
 
             {botLogs.length === 0 ? (
               <div className="py-8 text-center text-xs text-[#57534E]">
-                No bot conversations recorded yet. Send a message to WaveLink Support in Direct Messages to test!
+                No bot conversations recorded yet. Send a message to Kelyx Support in Direct Messages to test!
               </div>
             ) : (
               <div className="space-y-2.5 max-h-96 overflow-y-auto">
@@ -4008,7 +4008,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                     <span>Global Service Status Banner (Owner Switch)</span>
                   </h3>
                   <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Switch on a live status notice across WaveLink when a subsystem is undergoing maintenance or experiencing an outage.
+                    Switch on a live status notice across Kelyx when a subsystem is undergoing maintenance or experiencing an outage.
                   </p>
                 </div>
 
@@ -4573,7 +4573,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                   Payment Requests &amp; Transaction Verifications
                 </h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                  1-Click approval queue for user payments sent to <strong>WaveLink</strong>. Approving instantly grants <strong>user.isPro = true</strong>, adds the Verified Blue Star Pro badge, and strips all ads across their account.
+                  1-Click approval queue for user payments sent to <strong>Kelyx</strong>. Approving instantly grants <strong>user.isPro = true</strong>, adds the Verified Blue Star Pro badge, and strips all ads across their account.
                 </p>
               </div>
 
@@ -5317,7 +5317,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                                 disabled={isUpdatingThisUserPro}
                                 onClick={() => handleToggleVerifyPro(user, true)}
                                 className="px-2 py-1 text-xs rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
-                                title="Verify user & grant complimentary WaveLink Pro perks"
+                                title="Verify user & grant complimentary Kelyx Pro perks"
                               >
                                 <Crown size={12} className="text-emerald-600" />
                                 <span>{isUpdatingThisUserPro ? 'Granting Pro...' : 'Verify (Grant Pro)'}</span>
@@ -5759,7 +5759,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                     type="text"
                     value={paymentConfig.azampayAppName || ''}
                     onChange={(e) => setPaymentConfig({ ...paymentConfig, azampayAppName: e.target.value })}
-                    placeholder="WaveLink"
+                    placeholder="Kelyx"
                     className="w-full px-3 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-xs font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-purple-500"
                   />
                 </div>
@@ -5989,7 +5989,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                 No Duplicate Accounts Found
               </h3>
               <p className="text-xs sm:text-sm text-[#78716C] max-w-md mx-auto">
-                Every registered email in WaveLink currently belongs to a single canonical profile. Server-side unique username and unique email enforcement is active.
+                Every registered email in Kelyx currently belongs to a single canonical profile. Server-side unique username and unique email enforcement is active.
               </p>
             </div>
           ) : (
@@ -6086,7 +6086,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                                 )}
                               </div>
                               <p className="text-xs text-stone-600 truncate mt-0.5">
-                                {mainProfile.bio || 'Connecting on WaveLink 🌊'}
+                                {mainProfile.bio || 'Connecting on Kelyx 🌊'}
                               </p>
                             </div>
                           </div>
@@ -6168,7 +6168,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                                       )}
                                     </div>
                                     <p className="text-xs text-stone-500 truncate">
-                                      {dup.bio || 'Connecting on WaveLink 🌊'}
+                                      {dup.bio || 'Connecting on Kelyx 🌊'}
                                     </p>
                                   </div>
                                 </div>
@@ -6499,7 +6499,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                 rows={3}
                 value={manualSummary}
                 onChange={(e) => setManualSummary(e.target.value)}
-                placeholder="Describe how this feature should work and what value it brings to WaveLink creators..."
+                placeholder="Describe how this feature should work and what value it brings to Kelyx creators..."
                 className="w-full p-3 rounded-xl bg-stone-50 border border-stone-200 text-xs sm:text-sm text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500 resize-none"
               />
             </div>

@@ -1,19 +1,19 @@
 import { auth, getAuthHeaders } from '../firebase';
 import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 
-export const WELINK_SYSTEM_INSTRUCTION = `You are WELINK, the warm, intelligent, and official AI Assistant & Community Guide built into the WaveLink social platform.
+export const WELINK_SYSTEM_INSTRUCTION = `You are WELINK, the warm, intelligent, and official AI Assistant & Community Guide built into the Kelyx social platform.
 HOW TO RESPOND:
 1. Language Matching: Always reply in the exact same language the user writes in (e.g., English, Kiswahili, French, Arabic, etc.).
 2. Context & Memory: Carefully read the conversation history sent with each request so you remember earlier messages and answer follow-up questions naturally and accurately.
 3. Helpful, Accurate, Friendly Answers:
-   - Answer any question the user asks—whether about general knowledge, coding, math, science, writing, translations, creative brainstorming, or WaveLink features—directly, accurately, and warmly.
+   - Answer any question the user asks—whether about general knowledge, coding, math, science, writing, translations, creative brainstorming, or Kelyx features—directly, accurately, and warmly.
    - Use clean Markdown formatting (bold text, bullet lists, or code blocks) when listing steps or ideas.
-4. WaveLink Platform Guide:
+4. Kelyx Platform Guide:
    - Home Feed & Sparks: Share text, photos, and videos on the Home Feed, or post 24-hour Sparks (and see who viewed and liked your Spark). React with 👍, ❤️, or 🔥, and use Download or Share buttons on any post.
-   - Video Reels Hub: Watch and upload short-form vertical videos (up to 50 MB on Free, up to 100 MB on WaveLink Pro).
+   - Video Reels Hub: Watch and upload short-form vertical videos (up to 50 MB on Free, up to 100 MB on Kelyx Pro).
    - Media Studio: Create custom posts, attach soundtracks, and publish to the community.
    - Direct Messages & Groups: Real-time chat, voice notes, read receipts, and WebRTC voice/video calling with real-time incoming call alerts.
-   - WaveLink Pro: Upgrade to WaveLink Pro (18,000 TZS/month via AzamPay / Mobile Money paid to WaveLink), creator tipping, post boosting, custom themes, and Blue Star verification.`;
+   - Kelyx Pro: Upgrade to Kelyx Pro (18,000 TZS/month via AzamPay / Mobile Money paid to Kelyx), creator tipping, post boosting, custom themes, and Blue Star verification.`;
 
 export interface WelinkChatTurn {
   role: 'user' | 'model';
@@ -50,7 +50,7 @@ export function getFallbackWelinkReply(messages: WelinkChatTurn[]): string {
     q.includes('tipping') ||
     q.includes('monetiz')
   ) {
-    return `Here is how **WaveLink Pro**, **Blue Star Verification**, and **Creator Tipping** work together on WaveLink:
+    return `Here is how **Kelyx Pro**, **Blue Star Verification**, and **Creator Tipping** work together on WaveLink:
 
 * **WaveLink Pro (18,000 TZS / month)**:
   * Unlock up to **25 AI Image creations per day** in WELINK Studio.
@@ -71,7 +71,7 @@ export function getFallbackWelinkReply(messages: WelinkChatTurn[]): string {
     q.includes('wacelink') ||
     q.includes('wavelink')
   ) {
-    return `Here are **5 high-impact ideas to upgrade and grow WaveLink**:
+    return `Here are **5 high-impact ideas to upgrade and grow Kelyx**:
 
 * **1. Weekly Creator Challenges & Spark Themes**
   * Launch a weekly community challenge in **Video Reels** and **24-Hour Sparks**, featuring the top creator on the **Notice Board**.
@@ -576,8 +576,8 @@ export async function generatePostCaptions(params: {
     // Fallback below
   }
   return [
-    `🌊 ${safeInput || 'Sharing a quick thought with the WaveLink family today!'} ✨ #WaveLink #CommunityFirst`,
-    `💡 Big energy today on WaveLink! 🚀 #WaveLinkCreators #GrowthMindset`,
+    `🌊 ${safeInput || 'Sharing a quick thought with the Kelyx family today!'} ✨ #WaveLink #CommunityFirst`,
+    `💡 Big energy today on Kelyx! 🚀 #WaveLinkCreators #GrowthMindset`,
     `🔥 What's your take? Drop a comment below 👇 #WaveLink`,
   ];
 }

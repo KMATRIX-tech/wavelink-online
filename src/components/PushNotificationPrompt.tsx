@@ -77,7 +77,7 @@ export const PushNotificationPrompt: React.FC = () => {
       const res = await requestOneSignalPushPermission(currentUser.uid);
       if (res.success) {
         setVisible(false);
-        showGlobalToast('Notifications turned on! You will get alerts even when WaveLink is closed.');
+        showGlobalToast('Notifications turned on! You will get alerts even when Kelyx is closed.');
       } else {
         const errMsg = res.error || 'Could not enable notifications on this device.';
         setErrorText(errMsg);
@@ -121,8 +121,8 @@ export const PushNotificationPrompt: React.FC = () => {
 
           <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
             {needsIOSHomeScreen
-              ? 'On iPhone, tap Share then Add to Home Screen first so WaveLink can send you message and call alerts.'
-              : 'Get instant alerts on your phone for new messages, calls, and replies—even when WaveLink is closed.'}
+              ? 'On iPhone, tap Share then Add to Home Screen first so Kelyx can send you message and call alerts.'
+              : 'Get instant alerts on your phone for new messages, calls, and replies—even when Kelyx is closed.'}
           </p>
 
           {needsIOSHomeScreen && (
@@ -133,7 +133,7 @@ export const PushNotificationPrompt: React.FC = () => {
               </div>
               <div className="flex items-center gap-1.5">
                 <PlusSquare size={12} className="text-emerald-600 shrink-0" />
-                <span>2. Tap <strong>Add to Home Screen</strong>, then open WaveLink from your Home Screen</span>
+                <span>2. Tap <strong>Add to Home Screen</strong>, then open Kelyx from your Home Screen</span>
               </div>
             </div>
           )}

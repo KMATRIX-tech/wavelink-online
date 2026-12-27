@@ -645,7 +645,7 @@ export const AdminUsernameRecoveryTool: React.FC<AdminUsernameRecoveryToolProps>
         computedRows.push({
           uid,
           maskedEmail: maskEmailAddress(rawUser.email),
-          displayName: String(rawUser.displayName || 'WaveLink User'),
+          displayName: String(rawUser.displayName || 'Kelyx User'),
           currentUsername: currentUsername || '(empty)',
           usernameIsPlaceholder: flagPlaceholder,
           isMatchedPlaceholderPattern: patternPlaceholder,

@@ -124,7 +124,7 @@ export const PWAUpdateBanner: React.FC = () => {
           New version available
         </p>
         <p className="text-[11px] text-[var(--text-secondary)]">
-          Tap Refresh to load the latest WaveLink update.
+          Tap Refresh to load the latest Kelyx update.
         </p>
       </div>
       <div className="flex items-center gap-1.5 shrink-0">

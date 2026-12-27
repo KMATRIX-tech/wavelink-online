@@ -741,7 +741,7 @@ export const AuthPage: React.FC = () => {
 
     const cleanEmail = emailInput.trim().toLowerCase();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setError('Please enter the email address of your existing WaveLink account.');
+      setError('Please enter the email address of your existing Kelyx account.');
       return;
     }
 
@@ -1061,7 +1061,7 @@ export const AuthPage: React.FC = () => {
       }
 
       if (!isAgeConfirmed) {
-        setError('Please accept WaveLink Community Guidelines, Terms of Service, and Privacy Policy before creating your account.');
+        setError('Please accept Kelyx Community Guidelines, Terms of Service, and Privacy Policy before creating your account.');
         setIsLoading(false);
         return;
       }
@@ -1091,7 +1091,7 @@ export const AuthPage: React.FC = () => {
         uid: activeUser.uid
       });
 
-      setStatusMessage('Completing your verified WaveLink account...');
+      setStatusMessage('Completing your verified Kelyx account...');
 
       try {
         await fbUpdateProfile(activeUser, { displayName: name }).catch(() => {});
@@ -1190,7 +1190,7 @@ export const AuthPage: React.FC = () => {
         }
 
         await completeVerifiedAuthSession(name, claimRes.username);
-        setStatusMessage('Welcome to WaveLink! Opening your feed...');
+        setStatusMessage('Welcome to Kelyx! Opening your feed...');
       } catch (err: any) {
         await logFailureOnServerOnly('signup_complete', err);
         setError(GENERIC_USER_AUTH_ERROR);
@@ -1202,7 +1202,7 @@ export const AuthPage: React.FC = () => {
       // ==========================================
       // SIGN IN: Username (or Email) & Password
       // ==========================================
-      setStatusMessage('Signing in to your WaveLink account...');
+      setStatusMessage('Signing in to your Kelyx account...');
 
       try {
         const resolvedEmail = await resolveAuthEmailFromIdentifier(rawUsername);
@@ -1659,12 +1659,12 @@ export const AuthPage: React.FC = () => {
 
       {/* Centered Authentication Content */}
       <main className="w-full max-w-[22.5rem] mx-auto my-auto flex flex-col items-center">
-        {/* Centered Branding — Tapping the WaveLink Logo 5 times opens Hidden Owner Sign-In */}
+        {/* Centered Branding — Tapping the Kelyx Logo 5 times opens Hidden Owner Sign-In */}
         <div className="flex flex-col items-center text-center mb-8">
           <button
             type="button"
             onClick={handleLogoTap}
-            aria-label="WaveLink"
+            aria-label="Kelyx"
             className="w-12 h-12 rounded-2xl bg-[#0F172A] text-white flex items-center justify-center shadow-xs hover:bg-slate-800 active:scale-95 transition-all duration-200 mb-4 cursor-pointer focus:outline-none"
           >
             <Waves className="w-6 h-6 text-white" />
@@ -1673,7 +1673,7 @@ export const AuthPage: React.FC = () => {
             {authMode === 'existing'
               ? 'Link your account'
               : authStep === 'landing'
-              ? 'Welcome to WaveLink'
+              ? 'Welcome to Kelyx'
               : authStep === 'email'
               ? authMode === 'signup'
                 ? 'Create your account'
@@ -1689,11 +1689,11 @@ export const AuthPage: React.FC = () => {
               ? 'Sign in or create an account to continue'
               : authStep === 'email'
               ? authMode === 'signup'
-                ? 'Enter the email address you want to use on WaveLink'
+                ? 'Enter the email address you want to use on Kelyx'
                 : 'Use your email address or username to continue'
               : authMode === 'signup'
               ? 'Choose a strong password and verify your email'
-              : 'Enter your password to sign in to WaveLink'}
+              : 'Enter your password to sign in to Kelyx'}
           </p>
         </div>
 
@@ -2016,7 +2016,7 @@ export const AuthPage: React.FC = () => {
                     </>
                   ) : (
                     <>
-                      New to WaveLink?{' '}
+                      New to Kelyx?{' '}
                       <button
                         type="button"
                         onClick={() => {
@@ -2348,7 +2348,7 @@ export const AuthPage: React.FC = () => {
                       <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-start gap-2">
                         <AlertCircle size={15} className="shrink-0 mt-0.5" />
                         <span>
-                          Sorry, you must be at least <strong>{MIN_SIGNUP_AGE} years old</strong> to create a WaveLink account.
+                          Sorry, you must be at least <strong>{MIN_SIGNUP_AGE} years old</strong> to create a Kelyx account.
                         </span>
                       </div>
                     )}
@@ -2374,7 +2374,7 @@ export const AuthPage: React.FC = () => {
                       className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#0F172A] focus:ring-[#0F172A]"
                     />
                     <span className="leading-snug">
-                      I confirm my date of birth is accurate, I am <strong>{MIN_SIGNUP_AGE} years or older</strong>, and I agree to WaveLink&apos;s{' '}
+                      I confirm my date of birth is accurate, I am <strong>{MIN_SIGNUP_AGE} years or older</strong>, and I agree to Kelyx&apos;s{' '}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -2469,7 +2469,7 @@ export const AuthPage: React.FC = () => {
       {/* Clean Compact Terms Text at the Bottom */}
       <footer className="w-full max-w-[20rem] mx-auto pt-8 text-center">
         <p className="text-[11px] leading-relaxed text-slate-400 font-normal">
-          By continuing, you agree to WaveLink&apos;s{' '}
+          By continuing, you agree to Kelyx&apos;s{' '}
           <button
             type="button"
             onClick={() => setActiveLegalNotice('terms')}
@@ -2498,7 +2498,7 @@ export const AuthPage: React.FC = () => {
         />
       )}
 
-      {/* Hidden Owner Sign-In Modal (Opened only after tapping WaveLink logo 5 times) */}
+      {/* Hidden Owner Sign-In Modal (Opened only after tapping Kelyx logo 5 times) */}
       {showOwnerModal && (
         <div
           role="dialog"

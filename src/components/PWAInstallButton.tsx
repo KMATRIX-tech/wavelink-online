@@ -15,7 +15,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 's
       return (
         <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-xs text-emerald-700 font-semibold">
           <CheckCircle2 size={14} className="shrink-0 text-emerald-600" />
-          <span>WaveLink App Installed</span>
+          <span>Kelyx App Installed</span>
         </div>
       );
     }
@@ -44,7 +44,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 's
             </div>
             <div className="text-left">
               <div className="leading-tight font-extrabold text-slate-900">
-                Install WaveLink
+                Install Kelyx
               </div>
               <div className="text-[10px] text-slate-500 font-normal">
                 {isIOS ? 'Share → Add to Home Screen' : 'Fast home screen access & alerts'}
@@ -60,10 +60,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 's
           type="button"
           onClick={handleInstallClick}
           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-xs font-bold transition"
-          title="Install WaveLink"
+          title="Install Kelyx"
         >
           <Download size={14} />
-          <span className="hidden sm:inline">Install WaveLink</span>
+          <span className="hidden sm:inline">Install Kelyx</span>
         </button>
       )}
 
@@ -78,7 +78,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 's
                 </div>
                 <div>
                   <h3 className="font-extrabold text-base text-slate-900">
-                    Add WaveLink to Home Screen
+                    Add Kelyx to Home Screen
                   </h3>
                   <p className="text-[11px] text-slate-500">
                     {isIOS ? 'Best experience & push notifications on iPhone' : 'Quick 2-step home screen shortcut'}
@@ -123,7 +123,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 's
                       3
                     </span>
                     <span>
-                      Open <strong>WaveLink</strong> from your Home Screen and tap <strong>Enable Push Notifications</strong>.
+                      Open <strong>Kelyx</strong> from your Home Screen and tap <strong>Enable Push Notifications</strong>.
                     </span>
                   </div>
                 </div>
@@ -131,7 +131,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 's
             ) : (
               <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
                 <p>
-                  Install WaveLink on your phone or computer for instant launch and push notifications:
+                  Install Kelyx on your phone or computer for instant launch and push notifications:
                 </p>
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2.5">
                   <div className="flex items-center gap-2.5">
@@ -216,8 +216,8 @@ export const AddToHomeScreenHintCard: React.FC<{ compact?: boolean }> = ({ compa
           <Smartphone size={14} className="text-[#2563EB] shrink-0" />
           <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
             {isIOS
-              ? 'Add WaveLink to iPhone Home Screen for instant launch & alerts'
-              : 'Install WaveLink on your Home Screen'}
+              ? 'Add Kelyx to iPhone Home Screen for instant launch & alerts'
+              : 'Install Kelyx on your Home Screen'}
           </span>
         </div>
 

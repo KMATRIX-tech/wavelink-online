@@ -94,7 +94,7 @@ export const TRANSLATIONS: Record<string, { en: string; sw: string }> = {
     en: 'Karibu back to your East African & Pan-African creator community.',
     sw: 'Karibu tena kwenye jumuiya yako ya wabunifu wa Afrika Mashariki na Afrika.'
   },
-  'welcome.badge': { en: 'Karibu WaveLink • Built for African Creators', sw: 'Karibu WaveLink • Kwa Wabunifu wa Afrika' },
+  'welcome.badge': { en: 'Karibu Kelyx • Built for African Creators', sw: 'Karibu Kelyx • Kwa Wabunifu wa Afrika' },
   'welcome.title': { en: 'Habari & Karibu Home 🌿', sw: 'Habari na Karibu Nyumbani 🌿' },
   'welcome.subtitle': {
     en: 'Say Habari to fellow creators across East Africa or share your first wave whenever you feel ready.',
@@ -187,7 +187,7 @@ export const TRANSLATIONS: Record<string, { en: string; sw: string }> = {
   'lang.switched_sw': { en: 'Lugha imewekwa kuwa Kiswahili — Karibu!', sw: 'Lugha imewekwa kuwa Kiswahili — Karibu!' },
 
   // Phase 3: Interest Picker (African & East African Categories)
-  'interests.modal_badge': { en: 'Karibu • Personalize Your WaveLink', sw: 'Karibu • Binafsisha WaveLink Yako' },
+  'interests.modal_badge': { en: 'Karibu • Personalize Your Kelyx', sw: 'Karibu • Binafsisha Kelyx Yako' },
   'interests.modal_title': {
     en: 'What African culture & topics do you love?',
     sw: 'Unapenda mada na burudani gani za Kiafrika?'
@@ -238,7 +238,7 @@ export const TRANSLATIONS: Record<string, { en: string; sw: string }> = {
   'spotlight.title': { en: 'Creator Spotlight of the Week', sw: 'Mbunifu Bora wa Wiki (Spotlight)' },
   'spotlight.badge': { en: 'Creator Spotlight', sw: 'Mbunifu Bora' },
   'spotlight.adminPick': { en: 'Admin Pick', sw: 'Chaguo la Msimamizi' },
-  'spotlight.chosen_by_admin': { en: 'Chosen by WaveLink Admin', sw: 'Amechaguliwa na Msimamizi wa WaveLink' },
+  'spotlight.chosen_by_admin': { en: 'Chosen by Kelyx Admin', sw: 'Amechaguliwa na Msimamizi wa Kelyx' },
   'events.title': { en: 'Community Events', sw: 'Matukio ya Jumuiya' },
   'events.subtitle': { en: 'Upcoming gatherings in local time', sw: 'Matukio na mikutano kwa saa za kwetu' },
   'events.localTimeLabel': { en: 'Local Time', sw: 'Saa za Kwetu' },

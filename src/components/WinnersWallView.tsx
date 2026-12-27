@@ -25,7 +25,7 @@ export const WinnersWallView: React.FC<WinnersWallViewProps> = ({
       ? [
           {
             uid: challenge.winnerUserId,
-            displayName: challenge.winnerName || 'WaveLink Creator',
+            displayName: challenge.winnerName || 'Kelyx Creator',
             username: challenge.winnerUsername,
             photoURL: challenge.winnerPhotoURL,
             placement: 1,

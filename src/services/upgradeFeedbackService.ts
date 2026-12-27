@@ -95,7 +95,7 @@ export async function recordUpgradeFeedback(item: {
   const now = new Date().toISOString();
 
   const authorId = item.userId || item.submittedByUserId || 'anonymous_waver';
-  const authorName = item.userName || item.submittedByUserName || 'WaveLink Member';
+  const authorName = item.userName || item.submittedByUserName || 'Kelyx Member';
   const authorEmail = item.userEmail || item.submittedByUserEmail || undefined;
   const rating = item.impact || item.impactScore || 'medium';
 

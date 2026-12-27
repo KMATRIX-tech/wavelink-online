@@ -46,7 +46,7 @@ export type ProfileSectionId =
 
 /* ============================================================================
    SCOPED ERROR BOUNDARY FOR PROFILE & SETTINGS SECTIONS
-   Delegates to WaveLink's ErrorBoundary so any crash stays isolated and
+   Delegates to Kelyx's ErrorBoundary so any crash stays isolated and
    provides Details, Copy details, Try again (remount), Back, and Reset.
 ============================================================================ */
 interface ProfileErrorBoundaryProps {
@@ -152,7 +152,7 @@ export const ProfileCompactHeader: React.FC<ProfileCompactHeaderProps> = ({
   const isSw = language === 'sw';
 
   const displayedName =
-    profile?.displayName || profile?.username?.replace(/^@/, '') || 'WaveLink Member';
+    profile?.displayName || profile?.username?.replace(/^@/, '') || 'Kelyx Member';
   const rawHandle = profile?.username || '';
   const displayedUsername = rawHandle
     ? rawHandle.startsWith('@')

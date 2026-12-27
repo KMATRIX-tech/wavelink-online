@@ -117,9 +117,9 @@ export async function approveVerification(
     sendNotification({
       recipientId: verification.userId,
       actorId: 'admin',
-      actorName: 'WaveLink Team',
+      actorName: 'Kelyx Team',
       type: 'system',
-      title: '🌟 WaveLink Pro Activated!',
+      title: '🌟 Kelyx Pro Activated!',
       body: `Your payment (${verification.carrier.toUpperCase()} ${verification.transactionId}) has been approved! Enjoy your Verified Blue Star, 500MB uploads, and Pro privileges!`,
       entityId: verification.id,
       actionUrl: 'feed'
@@ -148,7 +148,7 @@ export async function rejectVerification(
     sendNotification({
       recipientId: userId,
       actorId: 'admin',
-      actorName: 'WaveLink Team',
+      actorName: 'Kelyx Team',
       type: 'system',
       title: 'Pro Verification Update',
       body: `Your manual payment verification could not be approved: ${reason}. Please contact support or re-check your SMS Txn ID.`,
@@ -257,9 +257,9 @@ export async function approvePaymentRequest(
     sendNotification({
       recipientId: request.userId,
       actorId: 'admin',
-      actorName: 'WaveLink Team',
+      actorName: 'Kelyx Team',
       type: 'system',
-      title: '🌟 WaveLink Pro Activated!',
+      title: '🌟 Kelyx Pro Activated!',
       body: `Your payment (Txn ${request.transactionId}) has been approved! Pro privileges are active and all advertisements are removed!`,
       entityId: request.id,
       actionUrl: 'feed'
@@ -288,7 +288,7 @@ export async function rejectPaymentRequest(
     sendNotification({
       recipientId: userId,
       actorId: 'admin',
-      actorName: 'WaveLink Team',
+      actorName: 'Kelyx Team',
       type: 'system',
       title: 'Payment Request Update',
       body: `Your payment notification could not be approved: ${reason}. Please verify your Transaction ID and paid amount.`,

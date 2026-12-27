@@ -62,7 +62,7 @@ export const RichEventCard: React.FC<RichEventCardProps> = ({
 
   const handleShare = async () => {
     const shareUrl = window.location.href;
-    const shareTitle = `${announcement.title} - WaveLink Notice Board`;
+    const shareTitle = `${announcement.title} - Kelyx Notice Board`;
     const shareText = `${announcement.title}\n${announcement.eventLocation || ''} • ${announcement.eventDate || ''}`;
 
     if (navigator?.share) {

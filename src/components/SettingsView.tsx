@@ -293,19 +293,19 @@ const AGREEMENT_SECTIONS: {
     id: 'terms',
     title: '1. Standard Terms of Service Agreement',
     badge: 'Core Platform Agreement',
-    summary: 'Governs your WaveLink account, content ownership, and use of social features.',
+    summary: 'Governs your Kelyx account, content ownership, and use of social features.',
     clauses: [
       {
         heading: 'Account Eligibility & Responsibility',
-        body: 'By creating and using a WaveLink account, you confirm that the profile details you provide are accurate and that you are responsible for safeguarding your account password and session security.'
+        body: 'By creating and using a Kelyx account, you confirm that the profile details you provide are accurate and that you are responsible for safeguarding your account password and session security.'
       },
       {
         heading: 'Content Ownership & License',
-        body: 'You retain full ownership of all photos, Video Reels, 24-hour Sparks, audio mixes, and posts you publish on WaveLink. By posting publicly, you grant WaveLink a non-exclusive license to display and distribute your content within the platform.'
+        body: 'You retain full ownership of all photos, Video Reels, 24-hour Sparks, audio mixes, and posts you publish on WaveLink. By posting publicly, you grant Kelyx a non-exclusive license to display and distribute your content within the platform.'
       },
       {
         heading: 'Service Availability & Updates',
-        body: 'WaveLink continually improves features including WELINK AI Guide, Live Voice talking, and real-time messaging. Features may be updated or refined to maintain community safety and performance.'
+        body: 'Kelyx continually improves features including WELINK AI Guide, Live Voice talking, and real-time messaging. Features may be updated or refined to maintain community safety and performance.'
       }
     ]
   },
@@ -317,7 +317,7 @@ const AGREEMENT_SECTIONS: {
     clauses: [
       {
         heading: 'Respectful & Welcoming Environment',
-        body: 'WaveLink is built for positive creative expression. Harassment, hate speech, threats, impersonation of other members, or non-consensual sharing of private media is strictly prohibited.'
+        body: 'Kelyx is built for positive creative expression. Harassment, hate speech, threats, impersonation of other members, or non-consensual sharing of private media is strictly prohibited.'
       },
       {
         heading: 'Authentic Engagement',
@@ -333,11 +333,11 @@ const AGREEMENT_SECTIONS: {
     id: 'creator_monetization',
     title: '3. Creator Monetization, Tipping & AzamPay Terms',
     badge: 'Payments & Pro',
-    summary: 'Rules for WaveLink Pro memberships (18,000 TZS/mo), Post Boosting, and Creator Tipping.',
+    summary: 'Rules for Kelyx Pro memberships (18,000 TZS/mo), Post Boosting, and Creator Tipping.',
     clauses: [
       {
-        heading: 'WaveLink Pro Membership',
-        body: 'WaveLink Pro unlocks 25 daily AI image creations, all light appearance themes, Blue Star verification eligibility, and ad-free browsing. Payments are explained in TZS, KES, and UGX via M-Pesa, Mixx by Yas (Tigo Pesa), and Airtel Money.'
+        heading: 'Kelyx Pro Membership',
+        body: 'Kelyx Pro unlocks 25 daily AI image creations, all light appearance themes, Blue Star verification eligibility, and ad-free browsing. Payments are explained in TZS, KES, and UGX via M-Pesa, Mixx by Yas (Tigo Pesa), and Airtel Money.'
       },
       {
         heading: 'Creator Tipping & Transparent Fees',
@@ -353,11 +353,11 @@ const AGREEMENT_SECTIONS: {
     id: 'data_protection',
     title: '4. Data Protection & Privacy Agreement',
     badge: 'Privacy & Security',
-    summary: 'How WaveLink protects your personal data, private chats, and privacy choices.',
+    summary: 'How Kelyx protects your personal data, private chats, and privacy choices.',
     clauses: [
       {
         heading: 'Zero Sale of Personal Data',
-        body: 'WaveLink never sells or rents your personal information, email address, or phone number to third-party data brokers or external advertisers.'
+        body: 'Kelyx never sells or rents your personal information, email address, or phone number to third-party data brokers or external advertisers.'
       },
       {
         heading: 'Private Messaging, Calls & Presence',
@@ -407,7 +407,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     signOut,
     reauthenticateSession
   } = useAuth();
-  const { appearanceTheme, activeTheme, isDarkTheme, saveAppearanceTheme } = useTheme();
+  const {
+    appearanceTheme,
+    activeTheme,
+    isDarkTheme,
+    saveAppearanceTheme,
+    isChristmasAvailable,
+    isChristmasTheme,
+    setChristmasTheme,
+    isFallingSnow,
+    setFallingSnow,
+    canShowSnow
+  } = useTheme();
   const { language, setLanguage, t } = useLanguage();
   const { isSimpleMode, toggleSimpleMode } = useSimpleMode();
   const { enabled: isDataSaverOn, setEnabled: setDataSaverOn, formattedSaved } = useDataSaver();
@@ -1435,7 +1446,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         category: newUpgradeCategory,
         impact: 'high',
         userId: currentUser?.uid,
-        userName: userProfile?.displayName || currentUser?.displayName || 'WaveLink Member',
+        userName: userProfile?.displayName || currentUser?.displayName || 'Kelyx Member',
         userEmail: currentUser?.email || undefined
       });
       setNewUpgradeTitle('');
@@ -1478,14 +1489,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Derived profile display values (supports both Own Profile and Viewed Other User Profile)
   const displayedName = isOwnProfile
     ? userProfile?.displayName || displayName || currentUser?.displayName || 'Waver'
-    : activeProfile?.displayName || 'WaveLink Member';
+    : activeProfile?.displayName || 'Kelyx Member';
   const rawHandle = isOwnProfile
     ? userProfile?.username || username || '@waver'
     : activeProfile?.username || '@waver';
   const displayedUsername = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`;
   const displayedBio = isOwnProfile
-    ? userProfile?.bio || bio || 'Connecting on WaveLink 🌊'
-    : activeProfile?.bio || 'Connecting on WaveLink 🌊';
+    ? userProfile?.bio || bio || 'Connecting on Kelyx 🌊'
+    : activeProfile?.bio || 'Connecting on Kelyx 🌊';
   const displayedAvatar = isOwnProfile
     ? getAvatar({
         ...(userProfile || {}),
@@ -1629,7 +1640,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         : 'https://wavelink.app';
     try {
       const res = await sharePost({
-        title: `${displayedName} (${displayedUsername}) on WaveLink`,
+        title: `${displayedName} (${displayedUsername}) on Kelyx`,
         text: `${displayedName} (${displayedUsername}) — ${displayedBio}`,
         url: profileUrl
       });
@@ -2097,7 +2108,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="flex items-center gap-2 mb-2">
               <span className="p-1 rounded-lg bg-white/20 text-white text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 px-2.5">
                 <Lightbulb size={13} />
-                WaveLink Upgrade Feedback
+                Kelyx Upgrade Feedback
               </span>
               <span className="text-xs text-amber-100 font-medium">
                 Autonomous AI Idea Collector
@@ -2107,7 +2118,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Platform Upgrades &amp; Feature Feedback
             </h2>
             <p className="text-xs sm:text-sm text-amber-100/90 mt-1 max-w-2xl">
-              Ideas, requests, and platform improvements collected across WELINK AI Chat, Live Talk voice sessions, and WaveLink Support Bot.
+              Ideas, requests, and platform improvements collected across WELINK AI Chat, Live Talk voice sessions, and Kelyx Support Bot.
               {isAdmin && " You can also access full roadmap controls in the Admin Panel!"}
             </p>
           </div>
@@ -2135,7 +2146,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
                 <Sparkles size={18} />
                 <h3 className="font-extrabold text-sm text-[var(--text-primary)]">
-                  Have an Idea to Improve WaveLink?
+                  Have an Idea to Improve Kelyx?
                 </h3>
               </div>
               <span className="text-[11px] text-[var(--text-secondary)]">
@@ -2304,7 +2315,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {privacySavedBanner && (
             <div className="p-3.5 rounded-2xl bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-2">
               <CheckCircle2 size={16} className="text-[#0D9488] shrink-0" />
-              <span>Your privacy settings have been saved to your WaveLink profile!</span>
+              <span>Your privacy settings have been saved to your Kelyx profile!</span>
             </div>
           )}
 
@@ -2321,7 +2332,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {
                       id: 'public',
                       label: 'Public Community',
-                      desc: 'Everyone on WaveLink can view your posts'
+                      desc: 'Everyone on Kelyx can view your posts'
                     },
                     {
                       id: 'followers',
@@ -2402,7 +2413,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
                 >
-                  <option value="everyone">Everyone on WaveLink</option>
+                  <option value="everyone">Everyone on Kelyx</option>
                   <option value="followers">Followers Only</option>
                   <option value="none">No One (Calls Off)</option>
                 </select>
@@ -2423,7 +2434,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-bold text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
                 >
-                  <option value="everyone">Everyone on WaveLink</option>
+                  <option value="everyone">Everyone on Kelyx</option>
                   <option value="followers">Mutual Friends Only</option>
                   <option value="none">No New Followers</option>
                 </select>
@@ -2989,7 +3000,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* Dedicated Log Out Card */}
           <div className="bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl p-6 shadow-xs flex items-center justify-between gap-4 flex-wrap">
             <div>
-              <h4 className="font-extrabold text-base text-[var(--text-primary)]">Sign Out of WaveLink</h4>
+              <h4 className="font-extrabold text-base text-[var(--text-primary)]">Sign Out of Kelyx</h4>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                 Safely log out of your account ({currentUser?.email || userProfile?.username || 'current session'}) on this device.
               </p>
@@ -3014,7 +3025,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <span>Delete My Account &amp; Data</span>
                 </h4>
                 <p className="text-xs text-[var(--text-secondary)] mt-0.5 max-w-xl">
-                  Permanently delete your WaveLink profile, published waves, 24-hour Sparks, and account credentials. This action cannot be undone.
+                  Permanently delete your Kelyx profile, published waves, 24-hour Sparks, and account credentials. This action cannot be undone.
                 </p>
               </div>
               {!showDeleteAccountConfirm && (
@@ -3035,7 +3046,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 space-y-3"
               >
                 <p className="text-xs font-bold text-rose-600 dark:text-rose-300">
-                  Are you sure you want to permanently erase your WaveLink account and data?
+                  Are you sure you want to permanently erase your Kelyx account and data?
                 </p>
                 {deleteAccountError && (
                   <div className="p-3 rounded-xl bg-[var(--bg-surface)] border border-rose-500/40 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center justify-between gap-2.5 flex-wrap">
@@ -3207,7 +3218,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="mt-0.5 w-4 h-4 rounded text-[#0D9488] focus:ring-[#0D9488]"
               />
               <span className="text-xs text-[var(--text-primary)] font-semibold leading-relaxed">
-                I have read and agree to the <strong>WaveLink Terms of Service Agreement</strong> and{' '}
+                I have read and agree to the <strong>Kelyx Terms of Service Agreement</strong> and{' '}
                 <strong>Data Protection Policy</strong>.
               </span>
             </label>
@@ -3225,7 +3236,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="mt-0.5 w-4 h-4 rounded text-[#0D9488] focus:ring-[#0D9488]"
               />
               <span className="text-xs text-[var(--text-primary)] font-semibold leading-relaxed">
-                I agree to follow the <strong>WaveLink Community Code of Conduct</strong> and keep interactions welcoming and respectful.
+                I agree to follow the <strong>Kelyx Community Code of Conduct</strong> and keep interactions welcoming and respectful.
               </span>
             </label>
 
@@ -3271,7 +3282,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className={`grid grid-cols-1 ${isChristmasAvailable ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
               {APPEARANCE_THEMES.map((themeItem) => {
                 const isSelected = activeTheme === themeItem.id;
                 return (
@@ -3311,7 +3322,85 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </button>
                 );
               })}
+
+              {isChristmasAvailable && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void setChristmasTheme(!isChristmasTheme);
+                  }}
+                  aria-pressed={isChristmasTheme}
+                  className={`p-4 rounded-2xl border text-left transition flex items-start gap-3 cursor-pointer ${
+                    isChristmasTheme
+                      ? 'border-[#B3122A] bg-[#B3122A]/10 ring-2 ring-[#F5C542]/50'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:border-[#B3122A]/50'
+                  }`}
+                >
+                  <div
+                    className="w-12 h-12 rounded-xl border border-[#F5C542]/50 shadow-xs flex items-center justify-center text-xl shrink-0"
+                    style={{ background: 'linear-gradient(135deg, #B3122A 0%, #14532D 100%)' }}
+                  >
+                    🎄
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-sm font-extrabold text-[var(--text-primary)]">
+                        Christmas (until Dec 31)
+                      </span>
+                      {isChristmasTheme && (
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#F5C542] text-[#1A1412]">
+                          {language === 'sw' ? 'Imewashwa' : 'On'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[var(--text-secondary)] mt-1 leading-snug">
+                      {language === 'sw'
+                        ? 'Rangi za Krismasi juu ya Mwanga au Giza. Itazima yenyewe baada ya Des 31.'
+                        : 'Festive red, pine green & gold accents on top of Light or Dark mode.'}
+                    </p>
+                  </div>
+                </button>
+              )}
             </div>
+
+            {isChristmasAvailable && isChristmasTheme && (
+              <div className="flex items-center justify-between gap-3 pt-3 border-t border-[var(--border-hairline)]">
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold text-[var(--text-primary)]">
+                    Falling snow
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {!canShowSnow || isDataSaverOn
+                      ? 'Automatically off (Data Saver, reduced motion, or low-end phone detected).'
+                      : 'Gentle CSS-only snow (off by default, pauses when tab is hidden).'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isFallingSnow && canShowSnow && !isDataSaverOn}
+                  disabled={!canShowSnow || isDataSaverOn}
+                  onClick={() => {
+                    void setFallingSnow(!isFallingSnow);
+                  }}
+                  className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+                    !canShowSnow || isDataSaverOn
+                      ? 'bg-slate-300 dark:bg-slate-700 opacity-50 cursor-not-allowed'
+                      : isFallingSnow
+                      ? 'bg-[#B3122A] cursor-pointer'
+                      : 'bg-slate-300 dark:bg-slate-600 cursor-pointer'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                      isFallingSnow && canShowSnow && !isDataSaverOn
+                        ? 'translate-x-6'
+                        : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Pan-African Languages, Country & Region Picker, Local Money, and Kanga/Kitenge Culture Card */}
@@ -3748,14 +3837,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <BookOpen size={15} className="text-[var(--accent-primary)]" />
                   <span className="font-extrabold text-[var(--text-primary)] text-xs">
                     {language === 'sw'
-                      ? 'Miongozo ya Jamii na Sheria za WaveLink'
+                      ? 'Miongozo ya Jamii na Sheria za Kelyx'
                       : 'Community Guidelines & Safety Policies'}
                   </span>
                 </div>
                 <p className="text-[11px] text-[var(--text-secondary)] mt-1">
                   {language === 'sw'
                     ? 'Soma sheria za lugha salama, maonyo (strikes), na jinsi ya kukata rufaa.'
-                    : 'Read what is allowed on WaveLink, our 4-layer safety rules, strikes, and appeals.'}
+                    : 'Read what is allowed on Kelyx, our 4-layer safety rules, strikes, and appeals.'}
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap shrink-0">
@@ -4694,7 +4783,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           className="pt-4 pb-24 lg:pb-6 text-center text-xs font-bold text-[var(--text-secondary)]"
           style={{ paddingBottom: 'max(6rem, calc(4.5rem + env(safe-area-inset-bottom, 0px)))' }}
         >
-          WaveLink • {t('footer.tagline')}
+          Kelyx • {t('footer.tagline')}
         </div>
       )}
     </div>

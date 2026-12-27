@@ -277,7 +277,7 @@ async function sendInlineReplyFromSw(notifData, replyText) {
   const senderDisplayName =
     String(session.displayName || '').trim() ||
     (session.email ? String(session.email).split('@')[0] : '') ||
-    'WaveLink Member';
+    'Kelyx Member';
   const senderPhotoUrl =
     typeof session.photoURL === 'string' && session.photoURL.startsWith('https://')
       ? session.photoURL
@@ -670,8 +670,8 @@ async function showNotificationSafely(title, options) {
 
 self.addEventListener('push', (event) => {
   let data = {
-    title: 'WaveLink',
-    body: 'New message or update on WaveLink',
+    title: 'Kelyx',
+    body: 'New message or update on Kelyx',
     url: '/',
     icon: '/wavelink-logo.png',
     badge: '/wavelink-logo.png',
@@ -699,7 +699,7 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const title = String(data.title || 'WaveLink');
+  const title = String(data.title || 'Kelyx');
   const rawUrl = String(data.url || (data.data && data.data.url) || '/');
   const chatId = String(
     data.chatId || (data.data && (data.data.chatId || data.data.conversationId)) || ''
@@ -741,7 +741,7 @@ self.addEventListener('push', (event) => {
     notifData.soundAndVibration === 'false';
 
   const options = {
-    body: String(data.body || 'New message or update on WaveLink'),
+    body: String(data.body || 'New message or update on Kelyx'),
     icon: '/wavelink-logo.png',
     badge: '/wavelink-logo.png',
     tag: uniqueTag,

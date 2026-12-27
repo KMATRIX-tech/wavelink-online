@@ -593,7 +593,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                 Notice Board
               </button>
             </div>
-            <p className="text-[10px] text-[var(--text-secondary)]">WaveLink © 2026. Empowering African Creators.</p>
+            <p className="text-[10px] text-[var(--text-secondary)]">Kelyx © 2026. Empowering African Creators.</p>
           </div>
         </div>
       )}

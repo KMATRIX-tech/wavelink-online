@@ -340,7 +340,7 @@ export async function submitContentReport(params: {
     reportCount: Number(data.reportCount || 1),
     message:
       data.message ||
-      'Thank you for helping keep WaveLink safe. Our moderation team will review this.',
+      'Thank you for helping keep Kelyx safe. Our moderation team will review this.',
   };
 }
 

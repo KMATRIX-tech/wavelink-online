@@ -103,8 +103,8 @@ export const ModerationQueuePanel: React.FC<ModerationQueuePanelProps> = ({
         status,
         resolutionNote:
           status === 'approved'
-            ? 'Reviewed and restored by WaveLink Moderation.'
-            : 'Reviewed and upheld under WaveLink Community Guidelines.',
+            ? 'Reviewed and restored by Kelyx Moderation.'
+            : 'Reviewed and upheld under Kelyx Community Guidelines.',
       });
       onToast?.(res.message);
       await loadQueue();

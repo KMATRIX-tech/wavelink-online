@@ -30,10 +30,10 @@ import {
 } from './profanityList';
 
 export const MODERATION_FRIENDLY_BLOCK_MESSAGE =
-  "This message includes language that isn't allowed on WaveLink";
+  "This message includes language that isn't allowed on Kelyx";
 
 export const MODERATION_FRIENDLY_BLOCK_MESSAGE_SW =
-  'Ujumbe huu una lugha isiyoruhusiwa kwenye WaveLink';
+  'Ujumbe huu una lugha isiyoruhusiwa kwenye Kelyx';
 
 export interface NormalizedModerationText {
   original: string;

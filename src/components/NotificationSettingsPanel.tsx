@@ -119,7 +119,7 @@ export const NotificationSettingsPanel: React.FC = () => {
           ) {
             setStatusFeedback({
               type: 'success',
-              text: 'All 5 Notification Doctor checks are green! Ready to receive pushes even when WaveLink is closed.'
+              text: 'All 5 Notification Doctor checks are green! Ready to receive pushes even when Kelyx is closed.'
             });
           } else if (!health.reachable) {
             setStatusFeedback({
@@ -272,7 +272,7 @@ export const NotificationSettingsPanel: React.FC = () => {
   const pushStatusLine = (() => {
     if (diagnostics.permission === 'unsupported') {
       return diagnostics.isIOS && !diagnostics.isStandalonePWA
-        ? 'Push: OFF — Install WaveLink to iPhone Home Screen first'
+        ? 'Push: OFF — Install Kelyx to iPhone Home Screen first'
         : 'Push: OFF — Not supported in this browser';
     }
     if (diagnostics.permission === 'denied') {
@@ -412,7 +412,7 @@ export const NotificationSettingsPanel: React.FC = () => {
       label: language === 'sw' ? 'Wafuasi Wapya (New followers)' : 'New followers',
       desc:
         language === 'sw'
-          ? 'Mtu anapoanza kukufuata kwenye WaveLink'
+          ? 'Mtu anapoanza kukufuata kwenye Kelyx'
           : 'When someone starts following your profile',
       checked: settings.followers !== false,
       icon: <UserPlus size={16} className="text-purple-600" />,
@@ -470,8 +470,8 @@ export const NotificationSettingsPanel: React.FC = () => {
       label: language === 'sw' ? 'Matangazo (Announcements)' : 'Announcements',
       desc:
         language === 'sw'
-          ? 'Taarifa muhimu za WaveLink na maboresho mapya'
-          : 'Important WaveLink updates and community notices',
+          ? 'Taarifa muhimu za Kelyx na maboresho mapya'
+          : 'Important Kelyx updates and community notices',
       checked: settings.announcements !== false,
       icon: <Megaphone size={16} className="text-indigo-600" />,
       bg: 'bg-indigo-50'
@@ -491,7 +491,7 @@ export const NotificationSettingsPanel: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Install WaveLink & iPhone Home Screen Prompt */}
+      {/* Install Kelyx & iPhone Home Screen Prompt */}
       <div className="space-y-2.5">
         <PWAInstallButton variant="full" />
         <AddToHomeScreenHintCard />
@@ -544,7 +544,7 @@ export const NotificationSettingsPanel: React.FC = () => {
                 {t('notif.kind_explanation')}
               </p>
               <p className="text-[11px] text-[var(--text-secondary)] mt-1.5 font-medium">
-                Powered by <strong>Native Web Push</strong> • Delivers messages, calls &amp; alerts to all your saved devices even when WaveLink is closed.
+                Powered by <strong>Native Web Push</strong> • Delivers messages, calls &amp; alerts to all your saved devices even when Kelyx is closed.
               </p>
               <p
                 className={`text-xs mt-1.5 font-bold break-words ${
@@ -723,7 +723,7 @@ export const NotificationSettingsPanel: React.FC = () => {
           </p>
           <ol className="list-decimal pl-4 space-y-1 text-[11px] text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
             <li>
-              Open Android <strong>Settings → Apps → Chrome</strong> (and <strong>WaveLink</strong> if installed).
+              Open Android <strong>Settings → Apps → Chrome</strong> (and <strong>Kelyx</strong> if installed).
             </li>
             <li>
               Tap <strong>Battery</strong> (or <strong>App battery usage</strong>).
@@ -740,19 +740,19 @@ export const NotificationSettingsPanel: React.FC = () => {
             <span>iPhone &amp; iPad note (iOS 16.4 or newer)</span>
           </div>
           <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
-            Apple only allows Web Push notifications on iPhone when WaveLink is installed to your <strong>Home Screen</strong> on <strong>iOS 16.4 or newer</strong>:
+            Apple only allows Web Push notifications on iPhone when Kelyx is installed to your <strong>Home Screen</strong> on <strong>iOS 16.4 or newer</strong>:
           </p>
           <ol className="list-decimal pl-4 space-y-1 text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
             <li className="flex items-center gap-1.5">
               <Share size={12} className="shrink-0 text-amber-600 dark:text-amber-300" />
               <span>
-                Open WaveLink in <strong>Safari</strong> and tap the <strong>Share</strong> button.
+                Open Kelyx in <strong>Safari</strong> and tap the <strong>Share</strong> button.
               </span>
             </li>
             <li className="flex items-center gap-1.5">
               <PlusSquare size={12} className="shrink-0 text-amber-600 dark:text-amber-300" />
               <span>
-                Tap <strong>Add to Home Screen</strong>, then open WaveLink from that Home Screen icon and tap <strong>Turn on notifications</strong>.
+                Tap <strong>Add to Home Screen</strong>, then open Kelyx from that Home Screen icon and tap <strong>Turn on notifications</strong>.
               </span>
             </li>
           </ol>
@@ -825,7 +825,7 @@ export const NotificationSettingsPanel: React.FC = () => {
           <p className="text-xs text-[var(--text-secondary)] mt-0.5">
             {language === 'sw'
               ? 'Chagua ni arifa zipi ungependa kupokea kutoka kwenye seva ya WaveLink.'
-              : 'Choose which alerts WaveLink sends to your phone and computer.'}
+              : 'Choose which alerts Kelyx sends to your phone and computer.'}
           </p>
         </div>
 

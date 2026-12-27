@@ -460,7 +460,7 @@ export const AnnouncementsView: React.FC = () => {
                     Post Community Event or Notice
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Published immediately to the WaveLink Notice Board
+                    Published immediately to the Kelyx Notice Board
                   </p>
                 </div>
               </div>

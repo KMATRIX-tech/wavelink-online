@@ -168,9 +168,9 @@ export const PARENTAL_PRIVACY_NOTICE = {
   signupShortEn: `We ask for your date of birth only to confirm you meet the minimum age (${MIN_SIGNUP_AGE}+) and to turn on age-appropriate teen safety protections for accounts under ${ADULT_AGE_THRESHOLD}. Your birthday is never shown publicly.`,
   signupShortSw: `Tunauliza tarehe yako ya kuzaliwa ili kuthibitisha umri wa kujiunga (${MIN_SIGNUP_AGE}+) na kuwasha ulinzi wa usalama kwa akaunti za vijana chini ya miaka ${ADULT_AGE_THRESHOLD}. Tarehe yako haionyeshwi hadharani.`,
   teenTransparencyEn:
-    'Your parent or guardian can see your daily time spent on WaveLink, number of posts, who you follow and who follows you, challenges joined, and safety alerts. They CANNOT read your private chat messages.',
+    'Your parent or guardian can see your daily time spent on Kelyx, number of posts, who you follow and who follows you, challenges joined, and safety alerts. They CANNOT read your private chat messages.',
   teenTransparencySw:
-    'Mzazi au mlezi wako anaweza kuona muda wako wa kila siku kwenye WaveLink, idadi ya machapisho, unaowafuata na wanaokufuata, changamoto ulizoshiriki, na arifa za usalama. HAWEZI kusoma ujumbe wako wa faragha.',
+    'Mzazi au mlezi wako anaweza kuona muda wako wa kila siku kwenye Kelyx, idadi ya machapisho, unaowafuata na wanaokufuata, changamoto ulizoshiriki, na arifa za usalama. HAWEZI kusoma ujumbe wako wa faragha.',
   parentConsentEn:
-    'By confirming this link, you verify that you are the parent or legal guardian of this teen account. WaveLink stores only minimal age data and never shares private message contents in the Parent Dashboard.'
+    'By confirming this link, you verify that you are the parent or legal guardian of this teen account. Kelyx stores only minimal age data and never shares private message contents in the Parent Dashboard.'
 };

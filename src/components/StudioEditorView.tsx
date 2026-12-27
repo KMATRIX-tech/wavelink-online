@@ -956,10 +956,10 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
       const fallback =
         seed.length > 0
           ? `${seed} ✨ #WaveLink #Creators`
-          : `New ${kind === 'spark' ? '24h Spark' : kind === 'reel' ? 'Reel' : 'post'} on WaveLink ✨ #WaveLink #Vibes`;
+          : `New ${kind === 'spark' ? '24h Spark' : kind === 'reel' ? 'Reel' : 'post'} on Kelyx ✨ #WaveLink #Vibes`;
       setCaption(fallback);
     } catch {
-      const fallback = `Sharing a new moment on WaveLink ✨ #WaveLink #Creators`;
+      const fallback = `Sharing a new moment on Kelyx ✨ #WaveLink #Creators`;
       setCaption(fallback);
     } finally {
       setIsGeneratingSmartCaption(false);
@@ -1115,7 +1115,7 @@ export const StudioEditorView: React.FC<StudioEditorViewProps> = ({ onNavigateTo
 
       const cachedProfile = getCachedUserProfile(currentUser.uid);
       const authorName =
-        cachedProfile?.displayName || currentUser.displayName || 'WaveLink Creator';
+        cachedProfile?.displayName || currentUser.displayName || 'Kelyx Creator';
       const authorUsername =
         cachedProfile?.username ||
         `@${(currentUser.email || 'creator').split('@')[0].replace(/[^a-zA-Z0-9_]/g, '')}`;

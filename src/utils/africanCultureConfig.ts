@@ -227,7 +227,7 @@ export const PAN_AFRICAN_LANGUAGES: PanAfricanLanguageOption[] = [
     nativeName: 'Kiswahili',
     flag: '🇹🇿🇰🇪',
     regionHint: 'East & Central Africa',
-    greeting: 'Habari! Karibu WaveLink',
+    greeting: 'Habari! Karibu Kelyx',
     welcomeSub: 'Nyumbani kwa wabunifu wa Afrika Mashariki na Afrika nzima.',
     statusBadge: 'Full',
     fullUiSupport: true
@@ -239,7 +239,7 @@ export const PAN_AFRICAN_LANGUAGES: PanAfricanLanguageOption[] = [
     nativeName: 'English',
     flag: '🌍',
     regionHint: 'Pan-African & Global',
-    greeting: 'Habari & Welcome to WaveLink',
+    greeting: 'Habari & Welcome to Kelyx',
     welcomeSub: 'Built for East African and Pan-African creators.',
     statusBadge: 'Full',
     fullUiSupport: true
@@ -251,7 +251,7 @@ export const PAN_AFRICAN_LANGUAGES: PanAfricanLanguageOption[] = [
     nativeName: 'Français',
     flag: '🇨🇩🇧🇮',
     regionHint: 'DRC, Burundi, Rwanda & West Africa',
-    greeting: 'Bonjour & Karibu sur WaveLink',
+    greeting: 'Bonjour & Karibu sur Kelyx',
     welcomeSub: 'Espace créatif pour l’Afrique de l’Est et toute l’Afrique.',
     statusBadge: 'Pan-African Ready',
     fullUiSupport: false
@@ -263,7 +263,7 @@ export const PAN_AFRICAN_LANGUAGES: PanAfricanLanguageOption[] = [
     nativeName: 'Ikinyarwanda',
     flag: '🇷🇼',
     regionHint: 'Rwanda & Great Lakes',
-    greeting: 'Muraho & Murakaza neza kuri WaveLink',
+    greeting: 'Muraho & Murakaza neza kuri Kelyx',
     welcomeSub: 'Urubuga rw’abahanga n’abahanzi bo muri Afurika y’Iburasirazuba.',
     statusBadge: 'Pan-African Ready',
     fullUiSupport: false
@@ -275,7 +275,7 @@ export const PAN_AFRICAN_LANGUAGES: PanAfricanLanguageOption[] = [
     nativeName: 'Oluganda',
     flag: '🇺🇬',
     regionHint: 'Uganda (Buganda & Kampala)',
-    greeting: 'Oli Otya & Tukusanyukidde ku WaveLink',
+    greeting: 'Oli Otya & Tukusanyukidde ku Kelyx',
     welcomeSub: 'Ekifo ky’abayiiya mu Buvanjuba bwa Afirika.',
     statusBadge: 'Pan-African Ready',
     fullUiSupport: false
@@ -287,7 +287,7 @@ export const PAN_AFRICAN_LANGUAGES: PanAfricanLanguageOption[] = [
     nativeName: 'አማርኛ (Amharic)',
     flag: '🇪🇹',
     regionHint: 'Ethiopia',
-    greeting: 'ሰላም (Selam) — እንኳን ደህና መጡ ወደ WaveLink',
+    greeting: 'ሰላም (Selam) — እንኳን ደህና መጡ ወደ Kelyx',
     welcomeSub: 'ለምስራቅ አፍሪካ እና ለመላው አፍሪካ ፈጣሪዎች የተዘጋጀ።',
     statusBadge: 'Pan-African Ready',
     fullUiSupport: false
@@ -461,11 +461,11 @@ export const COMMUNITY_REPORT_CATEGORIES: CommunityReportCategory[] = [
     descEn: 'Insults, targeted harassment, tribalism, or threatening another community member.',
     descSw: 'Matusi, kudhalilisha, ukabila au kumtishia mwanachama mwingine wa jumuiya.',
     moderationAckEn:
-      'Thank you for keeping WaveLink welcoming. Our moderators will review this Bullying report promptly.',
+      'Thank you for keeping Kelyx welcoming. Our moderators will review this Bullying report promptly.',
     moderationAckSw:
       'Asante kwa kulinda heshima ndani ya WaveLink. Wasimamizi wetu watakagua ripoti hii ya unyanyasaji haraka.',
     moderationNoticeEn:
-      'Thank you for keeping WaveLink welcoming. Our moderators will review this Bullying report promptly.',
+      'Thank you for keeping Kelyx welcoming. Our moderators will review this Bullying report promptly.',
     moderationNoticeSw:
       'Asante kwa kulinda heshima ndani ya WaveLink. Wasimamizi wetu watakagua ripoti hii ya unyanyasaji haraka.'
   },

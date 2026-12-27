@@ -77,6 +77,8 @@ import { getMediaSafetyVisibility } from '../utils/contentModeration';
 import { resolveMediaDisplayUrl } from '../utils/mediaUrl';
 import { SongPlayerCard } from './SongPlayerCard';
 import { SparkTray } from './SparkTray';
+import { useTheme } from '../context/ThemeContext';
+import { ChristmasBanner, ChristmasTreeIcon } from './ChristmasDecorations';
 import { RichEventCard } from './RichEventCard';
 import { ImageLightboxModal, LightboxState } from './ImageLightboxModal';
 import { useBottomSheetLock } from '../utils/sheetLock';
@@ -334,6 +336,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const isProTier = true;
   const isProUser = true;
   const { t, language, setLanguage } = useLanguage();
+  const { isChristmasTheme } = useTheme();
   const {
     countryCode,
     countryMeta,
@@ -609,8 +612,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
         : 'community wave';
     const prompt =
       language === 'sw'
-        ? `Fupisha kwa sentensi 2 fupi na za kirafiki kuhusu ${mediaKind} hii iliyochapishwa na ${post.authorName}${post.locationTag ? ` (${post.locationTag})` : ''}: "${rawCaption || 'Chapisho la video/picha kwenye WaveLink'}".`
-        : `Give a warm, concise 2-sentence summary and cultural context for this ${mediaKind} by ${post.authorName}${post.locationTag ? ` (${post.locationTag})` : ''}: "${rawCaption || 'Visual wave shared on WaveLink'}".`;
+        ? `Fupisha kwa sentensi 2 fupi na za kirafiki kuhusu ${mediaKind} hii iliyochapishwa na ${post.authorName}${post.locationTag ? ` (${post.locationTag})` : ''}: "${rawCaption || 'Chapisho la video/picha kwenye Kelyx'}".`
+        : `Give a warm, concise 2-sentence summary and cultural context for this ${mediaKind} by ${post.authorName}${post.locationTag ? ` (${post.locationTag})` : ''}: "${rawCaption || 'Visual wave shared on Kelyx'}".`;
 
     try {
       const res = await sendWelinkChatMessage({
@@ -619,8 +622,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
       const cleanText =
         res?.reply?.trim() ||
         (language === 'sw'
-          ? `${post.authorName} ameshiriki ${mediaKind} kwenye WaveLink${rawCaption ? `: "${rawCaption.slice(0, 140)}"` : '.'}`
-          : `${post.authorName} shared a ${mediaKind} on WaveLink${rawCaption ? `: "${rawCaption.slice(0, 140)}"` : '.'}`);
+          ? `${post.authorName} ameshiriki ${mediaKind} kwenye Kelyx${rawCaption ? `: "${rawCaption.slice(0, 140)}"` : '.'}`
+          : `${post.authorName} shared a ${mediaKind} on Kelyx${rawCaption ? `: "${rawCaption.slice(0, 140)}"` : '.'}`);
       await setCachedWelinkResponse({
         key: cacheKey,
         userScope: currentUser?.uid || userProfile?.id || 'guest',
@@ -635,8 +638,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
     } catch {
       const fallbackText =
         language === 'sw'
-          ? `${post.authorName} ameshiriki ${mediaKind} kwenye WaveLink${rawCaption ? `: "${rawCaption.slice(0, 140)}"` : '.'}`
-          : `${post.authorName} shared a ${mediaKind} on WaveLink${rawCaption ? `: "${rawCaption.slice(0, 140)}"` : '.'}`;
+          ? `${post.authorName} ameshiriki ${mediaKind} kwenye Kelyx${rawCaption ? `: "${rawCaption.slice(0, 140)}"` : '.'}`
+          : `${post.authorName} shared a ${mediaKind} on Kelyx${rawCaption ? `: "${rawCaption.slice(0, 140)}"` : '.'}`;
       setAiInfoSummaryMap((prev) => ({
         ...prev,
         [post.id]: { loading: false, text: fallbackText, tags: extractedTags },
@@ -951,7 +954,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       setFeedLoadError({
         isQuota: quota,
         message: quota
-          ? 'WaveLink hit its temporary database limit. Wait a moment and tap Retry.'
+          ? 'Kelyx hit its temporary database limit. Wait a moment and tap Retry.'
           : typeof navigator !== 'undefined' && !navigator.onLine
           ? 'You are offline right now. Reconnect and tap Retry.'
           : error?.message || 'Could not load posts right now.',
@@ -1139,7 +1142,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
         setFeedLoadError({
           isQuota: quota,
           message: quota
-            ? 'WaveLink hit its temporary database limit. Wait a moment and tap Retry.'
+            ? 'Kelyx hit its temporary database limit. Wait a moment and tap Retry.'
             : typeof navigator !== 'undefined' && !navigator.onLine
             ? 'You are offline right now. Reconnect and tap Retry.'
             : (error as Error)?.message || 'Could not load posts right now.',
@@ -2483,6 +2486,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
           ) : (
             <>
           {/* 1. STORIES / SPARK BAR RIGHT AT THE TOP OF HOME FEED */}
+          <ChristmasBanner language={language} />
           <VideoUploadProgressChip variant="feed-inline" />
 
           <div className="w-full max-w-full overflow-hidden">
@@ -2921,10 +2925,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
               />
             ) : filteredSortedPosts.length === 0 ? (
               <EmptyState
-                icon={<Waves size={28} />}
+                icon={isChristmasTheme ? <ChristmasTreeIcon size={32} /> : <Waves size={28} />}
                 title={
                   feedSearchQuery.trim()
                     ? `No posts matching "${feedSearchQuery.trim()}"`
+                    : isChristmasTheme
+                    ? 'Merry Christmas from Kelyx'
                     : language === 'sw'
                     ? 'Hakuna machapisho bado. Kuwa wa kwanza kuchapisha.'
                     : 'No posts yet. Be the first to post.'

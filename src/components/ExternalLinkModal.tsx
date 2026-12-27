@@ -234,7 +234,7 @@ export const ExternalLinkInterceptorModal: React.FC = () => {
               <ShieldAlert className="w-6 h-6" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-white">Leaving WaveLink</h3>
+              <h3 className="text-base font-bold text-white">Leaving Kelyx</h3>
               <p className="text-xs text-zinc-400">External link safety warning • Tahadhari ya kiungo cha nje</p>
             </div>
           </div>
@@ -248,7 +248,7 @@ export const ExternalLinkInterceptorModal: React.FC = () => {
 
         <div className="text-xs text-zinc-300 space-y-2 leading-relaxed">
           <p>
-            You are about to open an external website outside of WaveLink. Never enter your WaveLink password or 2-step verification codes on external sites.
+            You are about to open an external website outside of WaveLink. Never enter your Kelyx password or 2-step verification codes on external sites.
           </p>
           <div className="p-3 rounded-xl bg-black/50 border border-white/10 font-mono text-xs text-amber-300 break-all">
             {pendingUrl}

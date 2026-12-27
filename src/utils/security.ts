@@ -3,7 +3,7 @@ import { UserProfile } from '../types';
 export const SUPPORT_BOT_ID = 'wavelink_support_bot';
 export const SUPPORT_BOT_EMAIL = 'support-bot@wavelink.system';
 export const SUPPORT_BOT_USERNAME = '@wavelink_support';
-export const SUPPORT_BOT_NAME = 'WaveLink Support';
+export const SUPPORT_BOT_NAME = 'Kelyx Support';
 export const SUPPORT_BOT_AVATAR =
   'https://api.dicebear.com/7.x/bottts/svg?seed=wavelink_support_bot&backgroundColor=dbeafe';
 
@@ -13,7 +13,7 @@ export const SUPPORT_BOT_PROFILE: UserProfile = {
   username: SUPPORT_BOT_USERNAME,
   displayName: SUPPORT_BOT_NAME,
   photoURL: SUPPORT_BOT_AVATAR,
-  bio: 'Automated WaveLink Support Assistant (Bot). Here to help with features, Sparks, Reels, Pro & safety tips in English & Swahili. Never asks for passwords or PINs.',
+  bio: 'Automated Kelyx Support Assistant (Bot). Here to help with features, Sparks, Reels, Pro & safety tips in English & Swahili. Never asks for passwords or PINs.',
   status: 'active',
   isBanned: false,
   role: 'bot',

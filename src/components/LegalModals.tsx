@@ -41,7 +41,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="WaveLink Legal and Security Center"
+        aria-label="Kelyx Legal and Security Center"
         className="relative w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl bg-white border border-[var(--border-subtle)] text-[#1C1917] shadow-2xl overflow-hidden"
       >
         {/* Modal Header */}
@@ -51,7 +51,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
               <Waves size={20} />
             </div>
             <div>
-              <h2 className="font-extrabold text-base sm:text-lg text-[#1C1917]">WaveLink Legal &amp; Security Center</h2>
+              <h2 className="font-extrabold text-base sm:text-lg text-[#1C1917]">Kelyx Legal &amp; Security Center</h2>
               <p className="text-xs text-[#57534E] font-medium">Plain, Friendly Privacy, Terms &amp; Account Safety</p>
             </div>
           </div>
@@ -130,7 +130,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
             <div className="space-y-4">
               <div className="p-3.5 rounded-2xl bg-[#F0FDFA] border border-[#0D9488]/25 text-[#0F766E] text-xs font-medium flex items-center gap-2.5">
                 <HeartHandshake size={16} className="text-[#0D9488] shrink-0" />
-                <span>WaveLink is built to be respectful, creative, and safe for every age across every language.</span>
+                <span>Kelyx is built to be respectful, creative, and safe for every age across every language.</span>
               </div>
 
               <section className="space-y-2">
@@ -139,7 +139,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   1. Zero Tolerance for Abuse, Hate, Sexual Content &amp; Profanity
                 </h3>
                 <p>
-                  Abusive language, hate speech, slurs, harassment, threats, sexual/explicit content, scams, and severe profanity are not allowed anywhere on WaveLink — including posts, comments, replies, chat messages, group names, usernames, bios, hashtags, Sparks, and challenge entries, in any language.
+                  Abusive language, hate speech, slurs, harassment, threats, sexual/explicit content, scams, and severe profanity are not allowed anywhere on Kelyx — including posts, comments, replies, chat messages, group names, usernames, bios, hashtags, Sparks, and challenge entries, in any language.
                 </p>
               </section>
 
@@ -149,7 +149,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   2. Four-Layer Safety Protection
                 </h3>
                 <p>
-                  Because no single automated filter is perfect, WaveLink combines four layers: (1) instant on-device multilingual filtering, (2) server-side verification and AI review for borderline text, (3) one-time image and video thumbnail safety screening at upload, and (4) community reporting, blocking, muting, and human moderator review.
+                  Because no single automated filter is perfect, Kelyx combines four layers: (1) instant on-device multilingual filtering, (2) server-side verification and AI review for borderline text, (3) one-time image and video thumbnail safety screening at upload, and (4) community reporting, blocking, muting, and human moderator review.
                 </p>
               </section>
 
@@ -188,7 +188,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   1. Information We Collect
                 </h3>
                 <p>
-                  When you register and use WaveLink, we store your profile information (display name, email address, profile photo), published content (waves, comments, Sparks, video reels), and transaction reference IDs for Mobile Money upgrades.
+                  When you register and use Kelyx, we store your profile information (display name, email address, profile photo), published content (waves, comments, Sparks, video reels), and transaction reference IDs for Mobile Money upgrades.
                 </p>
               </section>
 
@@ -198,7 +198,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   2. Online / Offline Presence &amp; Typing Indicators
                 </h3>
                 <p>
-                  To show whether friends are available to chat, WaveLink stores a minimal real-time presence flag (<code>online</code> or <code>offline</code> plus <code>lastChanged</code> timestamp) and temporary chat typing indicators in Firebase Realtime Database. We <strong>never</strong> collect or attach GPS location, IP addresses, or device telemetry to your online status. You can turn off <strong>Show my online status</strong> or <strong>Show last seen</strong>, or limit visibility to <strong>Close Friends Only</strong> or <strong>Nobody</strong> in Settings → Privacy &amp; Security.
+                  To show whether friends are available to chat, Kelyx stores a minimal real-time presence flag (<code>online</code> or <code>offline</code> plus <code>lastChanged</code> timestamp) and temporary chat typing indicators in Firebase Realtime Database. We <strong>never</strong> collect or attach GPS location, IP addresses, or device telemetry to your online status. You can turn off <strong>Show my online status</strong> or <strong>Show last seen</strong>, or limit visibility to <strong>Close Friends Only</strong> or <strong>Nobody</strong> in Settings → Privacy &amp; Security.
                 </p>
               </section>
 
@@ -218,7 +218,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   4. Zero Sale of Personal Information
                 </h3>
                 <p>
-                  WaveLink never sells, rents, or shares your personal data with data brokers or advertisers.
+                  Kelyx never sells, rents, or shares your personal data with data brokers or advertisers.
                 </p>
               </section>
 
@@ -251,7 +251,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
             <div className="space-y-4">
               <div className="p-3.5 rounded-2xl bg-[#F0FDFA] border border-[#0D9488]/20 text-[#0F766E] text-xs font-medium flex items-center gap-2.5">
                 <FileText size={16} className="text-[#0D9488] shrink-0" />
-                <span>Effective Date: 2026. Friendly rules that keep WaveLink welcoming for everyone.</span>
+                <span>Effective Date: 2026. Friendly rules that keep Kelyx welcoming for everyone.</span>
               </div>
 
               <section className="space-y-2">
@@ -260,7 +260,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   1. Community Standards &amp; Acceptable Use
                 </h3>
                 <p>
-                  WaveLink is dedicated to positive creative expression. Harassment, hate speech, impersonation, or scams are not allowed. You can report or block any user or post with one tap.
+                  Kelyx is dedicated to positive creative expression. Harassment, hate speech, impersonation, or scams are not allowed. You can report or block any user or post with one tap.
                 </p>
               </section>
 
@@ -270,7 +270,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   2. Content Ownership &amp; Intellectual Property
                 </h3>
                 <p>
-                  You own the photos, videos, Sparks, and music mixes you create and share on WaveLink. By posting publicly, you allow WaveLink to display your content in the community feed and reels.
+                  You own the photos, videos, Sparks, and music mixes you create and share on WaveLink. By posting publicly, you allow Kelyx to display your content in the community feed and reels.
                 </p>
               </section>
 
@@ -300,7 +300,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
             <div className="space-y-4">
               <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-[#1E40AF] text-xs font-medium flex items-center gap-2.5">
                 <ShieldCheck size={16} className="text-[#2563EB] shrink-0" />
-                <span>How we protect your WaveLink account, chats, and payments every day.</span>
+                <span>How we protect your Kelyx account, chats, and payments every day.</span>
               </div>
 
               <section className="space-y-2">
@@ -309,7 +309,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   1. Never Share Your Password, PIN, or OTP
                 </h3>
                 <p>
-                  WaveLink admins and our automated <strong>WaveLink Support</strong> bot will <strong>NEVER</strong> ask for your password, Mobile Money PIN, OTP code, or card details.
+                  Kelyx admins and our automated <strong>Kelyx Support</strong> bot will <strong>NEVER</strong> ask for your password, Mobile Money PIN, OTP code, or card details.
                 </p>
               </section>
 
@@ -355,7 +355,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
               <section className="space-y-2">
                 <h3 className="font-extrabold text-[#1C1917] text-sm sm:text-base flex items-center gap-2">
                   <CheckCircle2 size={16} className="text-emerald-600" />
-                  1. WaveLink Pro Subscriptions (18,000 TZS / KES 900 / UGX 25,000 per mo)
+                  1. Kelyx Pro Subscriptions (18,000 TZS / KES 900 / UGX 25,000 per mo)
                 </h3>
                 <p>
                   Pro memberships unlock 100MB video uploads (compared to 0 KB – 4 MB on Free), 1080p WebRTC calling, and an ad-free experience. Payments are explained for M-Pesa, Mixx by Yas (Tigo Pesa), and Airtel Money. If your wallet was charged multiple times due to a network glitch, or if features failed to activate, we issue a 100% refund within 48 business hours upon verification.
@@ -388,7 +388,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   4. How to Request a Refund
                 </h3>
                 <p>
-                  Message our <strong>WaveLink Support</strong> bot in Direct Messages or submit a ticket in the Support Desk with your M-Pesa, Mixx by Yas, or Airtel Money transaction reference ID. A human administrator will follow up within 24 hours.
+                  Message our <strong>Kelyx Support</strong> bot in Direct Messages or submit a ticket in the Support Desk with your M-Pesa, Mixx by Yas, or Airtel Money transaction reference ID. A human administrator will follow up within 24 hours.
                 </p>
               </section>
             </div>
@@ -397,7 +397,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
 
         {/* Modal Footer */}
         <div className="p-4 border-t border-[var(--border-subtle)] bg-[#FAF7F2] flex items-center justify-between">
-          <span className="text-xs font-medium text-[#57534E]">Questions? Message WaveLink Support in Chats</span>
+          <span className="text-xs font-medium text-[#57534E]">Questions? Message Kelyx Support in Chats</span>
           <button
             onClick={onClose}
             className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0D9488] hover:opacity-95 text-white font-bold text-xs transition"
@@ -428,7 +428,7 @@ export const LegalFooter: React.FC<{ className?: string }> = ({ className = '' }
             <div className="p-1 rounded-lg bg-gradient-to-tr from-[#2563EB] to-[#0D9488] text-white">
               <Waves size={14} />
             </div>
-            <span className="font-bold text-[#1C1917]">WaveLink</span>
+            <span className="font-bold text-[#1C1917]">Kelyx</span>
             <span className="text-[11px] font-bold text-[#57534E]">• Empowering African Creators</span>
           </div>
 

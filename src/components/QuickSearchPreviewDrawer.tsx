@@ -669,7 +669,7 @@ export const QuickSearchPreviewDrawer: React.FC<QuickSearchPreviewDrawerProps> =
                         {item.tag.startsWith('#') ? item.tag : `#${item.tag}`}
                       </h2>
                       <span className="text-xs text-slate-500">
-                        Trending topic on WaveLink
+                        Trending topic on Kelyx
                       </span>
                     </div>
                   </div>
@@ -753,7 +753,7 @@ export const QuickSearchPreviewDrawer: React.FC<QuickSearchPreviewDrawerProps> =
           {/* Drawer Footer */}
           <div className="p-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
             <span>Press <kbd className="px-1.5 py-0.5 bg-white border border-slate-200 rounded font-mono text-[10px] text-slate-600">Esc</kbd> to close</span>
-            <span>WaveLink Quick Preview</span>
+            <span>Kelyx Quick Preview</span>
           </div>
         </div>
       </div>

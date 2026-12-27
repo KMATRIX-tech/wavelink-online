@@ -286,7 +286,7 @@ export async function submitDailyWaveAnswer(params: {
     }
     const mod = await validateAndModerateText(cleanText, 'comment');
     if (!mod.allowed) {
-      throw new Error(mod.friendlyMessage || 'Your answer was blocked by WaveLink community safety filters.');
+      throw new Error(mod.friendlyMessage || 'Your answer was blocked by Kelyx community safety filters.');
     }
   }
 

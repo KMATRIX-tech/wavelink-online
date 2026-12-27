@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { ActiveTab } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { useTheme } from '../context/ThemeContext';
+import { GoldStarIcon } from './ChristmasDecorations';
 import { triggerHaptic } from '../utils/haptics';
 import { Avatar } from './Avatar';
 import { getAvatar, isPlaceholderAvatarUrl } from '../firebase';
@@ -30,6 +32,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 }) => {
   const { userProfile, currentUser } = useAuth();
   const { t, language } = useLanguage();
+  const { isChristmasTheme } = useTheme();
   const [liveUnreadChat, setLiveUnreadChat] = useState<number>(unreadChatCount);
   const [isTypingInChat, setIsTypingInChat] = useState<boolean>(false);
   const [isBottomSheetOpen, setIsBottomSheetOpen] = useState<boolean>(false);
@@ -307,9 +310,13 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               {/* Active item expands into a white pill with icon + 1 short label; Center Create is a vibrant gradient button */}
               <span
                 aria-hidden="true"
-                className={`flex items-center justify-center rounded-full transition-all duration-200 ease-out ${
+                className={`relative flex items-center justify-center rounded-full transition-all duration-200 ease-out ${
                   isCreate
-                    ? `w-12 h-12 bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316] text-white ${
+                    ? `w-12 h-12 ${
+                        isChristmasTheme
+                          ? 'bg-[#B3122A]'
+                          : 'bg-gradient-to-tr from-[#A855F7] via-[#EC4899] to-[#F97316]'
+                      } text-white ${
                         isActive ? 'scale-105 ring-2 ring-white' : 'hover:scale-105'
                       }`
                     : isActive
@@ -318,6 +325,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                 }`}
               >
                 {item.renderIcon(isActive)}
+                {isCreate && isChristmasTheme && (
+                  <GoldStarIcon size={11} className="absolute -top-0.5 -right-0.5" />
+                )}
                 {!isCreate && isActive && (
                   <span className="text-xs font-extrabold tracking-tight whitespace-nowrap">
                     {item.shortLabel}

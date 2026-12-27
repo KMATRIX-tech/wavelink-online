@@ -52,13 +52,13 @@ function normalizeAdminUpdateDoc(id: string, data: Record<string, any>): AdminUp
 
   return {
     id,
-    title: String(data.title || 'WaveLink Update').slice(0, 60),
+    title: String(data.title || 'Kelyx Update').slice(0, 60),
     message: String(data.message || ''),
     messageSw: data.messageSw ? String(data.messageSw) : undefined,
     type,
     imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
     authorUid: String(data.authorUid || ''),
-    authorName: String(data.authorName || 'WaveLink Admin'),
+    authorName: String(data.authorName || 'Kelyx Admin'),
     role,
     createdAt: String(data.createdAt || new Date().toISOString()),
     updatedAt: data.updatedAt ? String(data.updatedAt) : undefined,

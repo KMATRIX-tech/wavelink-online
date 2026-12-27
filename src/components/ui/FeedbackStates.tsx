@@ -1,6 +1,8 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, Gauge } from 'lucide-react';
 import { Button } from './Button';
+import { useTheme } from '../../context/ThemeContext';
+import { ChristmasTreeIcon } from '../ChristmasDecorations';
 
 /* ============================================================================
    BASE SKELETON PRIMITIVES
@@ -250,6 +252,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   compact = false,
   className = ''
 }) => {
+  const { isChristmasTheme } = useTheme();
   const resolvedMessage = message || description || '';
   return (
   <div
@@ -261,7 +264,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
       className="w-12 h-12 rounded-[var(--radius-lg)] bg-[var(--bg-subtle)] text-[var(--accent-primary,#2563EB)] flex items-center justify-center"
       aria-hidden="true"
     >
-      {icon}
+      {isChristmasTheme ? <ChristmasTreeIcon size={28} /> : icon}
     </div>
     {title && (
       <h3 className="text-base font-extrabold text-[var(--text-primary)] tracking-tight">
@@ -270,6 +273,11 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
     )}
     {resolvedMessage && (
       <p className="text-sm text-[var(--text-secondary)] max-w-sm leading-relaxed">{resolvedMessage}</p>
+    )}
+    {isChristmasTheme && title !== 'Merry Christmas from Kelyx' && (
+      <p className="text-xs font-bold text-[#B3122A] dark:text-[#F5C542]">
+        Merry Christmas from Kelyx
+      </p>
     )}
     {(actionLabel || secondaryActionLabel) && (
       <div className="flex items-center justify-center gap-2.5 flex-wrap pt-1">
@@ -320,7 +328,7 @@ export const ErrorState: React.FC<ErrorStateProps> = ({
     message ||
     description ||
     (isQuotaExceeded
-      ? 'WaveLink is busy right now due to Firestore quota limits. Cached content stays available—please try again shortly.'
+      ? 'Kelyx is busy right now due to Firestore quota limits. Cached content stays available—please try again shortly.'
       : 'We could not load this content right now. Check your connection and try again.');
 
   return (

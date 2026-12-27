@@ -462,7 +462,7 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
                     <div className="p-2 text-xs border-t border-slate-100">
                       <div className="flex items-center gap-1.5 text-emerald-700 font-bold uppercase tracking-wider text-[10px] mb-2">
                         <TrendingUp size={13} className="text-emerald-600" />
-                        <span>Trending on WaveLink</span>
+                        <span>Trending on Kelyx</span>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {DEFAULT_TRENDING_TAGS.map((tag) => (

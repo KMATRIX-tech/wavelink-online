@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { SantaHatIcon } from './ChristmasDecorations';
 import { useDataSaver } from '../services/dataSaverService';
 import { useAfricanRegion, AFRICAN_COUNTRIES, KANGA_PATTERN_FRAMES } from '../utils/africanCultureConfig';
 import {
@@ -155,6 +156,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const isChallengesActive = activeTab === 'trending';
   const isHomeDark = activeTab === 'feed';
   const isSw = language === 'sw';
+  const { isChristmasTheme } = useTheme();
 
   return (
     <>
@@ -163,7 +165,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           isHomeDark
             ? 'wavelink-header-home-dark bg-[#090B10] border-white/10 text-white'
             : 'bg-[var(--bg-surface)] border-[var(--border-hairline)]'
-        }`}
+        } ${isChristmasTheme ? 'christmas-header-lights' : ''}`}
       >
         <div className="w-full max-w-7xl mx-auto px-3 md:px-6 lg:px-8">
           {/* ONE clean row: 56px (h-14) on mobile, 64px (h-16) on desktop */}
@@ -176,17 +178,37 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 onNavigateTab?.('feed');
               }}
               className="flex items-center gap-2 cursor-pointer select-none shrink-0 min-h-[44px] pr-1 rounded-xl focus-visible:outline-2"
-              aria-label="WaveLink Home"
+              aria-label="Kelyx Home"
             >
               <span
                 className={`w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0 ${
-                  isHomeDark ? 'bg-[#F97316]' : 'bg-[#2563EB] shadow-xs'
+                  isChristmasTheme
+                    ? 'bg-[#B3122A]'
+                    : isHomeDark
+                    ? 'bg-[#F97316]'
+                    : 'bg-[#2563EB] shadow-xs'
                 }`}
               >
                 <Waves size={18} />
               </span>
-              <span className="font-extrabold text-base md:text-lg tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0">
-                Wave<span className={isHomeDark ? 'text-[#FB923C]' : 'text-[#2563EB]'}>Link</span>
+              <span className="font-extrabold text-base md:text-lg tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0 flex items-center">
+                <span className="relative inline-block">
+                  {isChristmasTheme && (
+                    <SantaHatIcon className="absolute -top-2.5 -left-1.5 -rotate-12" />
+                  )}
+                  Ke
+                </span>
+                <span
+                  className={
+                    isChristmasTheme
+                      ? 'text-[#F5C542]'
+                      : isHomeDark
+                      ? 'text-[#FB923C]'
+                      : 'text-[#2563EB]'
+                  }
+                >
+                  lyx
+                </span>
               </span>
             </button>
 

@@ -350,7 +350,7 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
             <span>Community Directory</span>
           </div>
           <h2 className="text-2xl font-extrabold text-[var(--text-primary)] flex items-center gap-2">
-            <span>WaveLink Members</span>
+            <span>Kelyx Members</span>
             {isLoading ? (
               <span className="inline-block h-6 w-12 rounded-lg bg-stone-200" />
             ) : (
@@ -385,7 +385,7 @@ export const UserDirectoryView: React.FC<UserDirectoryViewProps> = ({ onStartCha
         <EmptyState
           icon={<Users size={24} />}
           title="No members found yet"
-          message="Members who join WaveLink will appear here."
+          message="Members who join Kelyx will appear here."
           actionLabel="Refresh"
           onAction={() => loadDirectoryUsers(true)}
         />

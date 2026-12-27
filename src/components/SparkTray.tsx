@@ -25,6 +25,8 @@ import {
   Flame
 } from 'lucide-react';
 import { Avatar } from './Avatar';
+import { useTheme } from '../context/ThemeContext';
+import { HollyIcon } from './ChristmasDecorations';
 
 export const WEEKLY_SPARK_THEMES = [
   'Share a quiet moment of gratitude today 🌿',
@@ -54,6 +56,7 @@ interface YourStoryButtonProps {
 const YourStoryButton: React.FC<YourStoryButtonProps> = React.memo(
   ({ currentUser, userProfile, language, onOpenPoster, variant = 'default' }) => {
     const { isUploadingAny, overallProgress } = useSparkUploadQueue();
+    const { isChristmasTheme } = useTheme();
     const isHomeDark = variant === 'home-dark';
     return (
       <button
@@ -64,9 +67,14 @@ const YourStoryButton: React.FC<YourStoryButtonProps> = React.memo(
       >
         <div
           className={`relative w-15 h-15 rounded-full p-[2.5px] bg-gradient-to-tr from-[#F97316] via-[#FB7185] to-[#EC4899] ${
+            isChristmasTheme ? 'christmas-story-ring' : ''
+          } ${
             isUploadingAny ? 'ring-2 ring-[var(--accent-primary)] ring-offset-1' : ''
           }`}
         >
+          {isChristmasTheme && (
+            <HollyIcon size={14} className="absolute -top-1 -left-1 z-20" />
+          )}
           <div className="w-full h-full rounded-full bg-[var(--bg-surface)] flex items-center justify-center overflow-hidden relative">
             {!isPlaceholderAvatarUrl(getAvatar(userProfile || currentUser)) ? (
               <>
@@ -128,6 +136,7 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
   const isHomeDark = variant === 'home-dark';
   const { currentUser, userProfile } = useAuth();
   const { language } = useLanguage();
+  const { isChristmasTheme } = useTheme();
   const [activeSparks, setActiveSparks] = useState<Spark[]>([]);
   const [viewingGroup, setViewingGroup] = useState<UserSparkGroup | null>(null);
   const [isMultiPosterOpen, setIsMultiPosterOpen] = useState(false);
@@ -374,9 +383,14 @@ export const SparkTray: React.FC<SparkTrayProps> = ({
                       ? isHomeDark
                         ? 'bg-white/20'
                         : 'bg-slate-300 dark:bg-slate-600'
+                      : isChristmasTheme
+                      ? 'christmas-story-ring'
                       : 'bg-gradient-to-tr from-[#F97316] via-[#FB7185] to-[#EC4899]'
                   }`}
                 >
+                  {isChristmasTheme && !seen && (
+                    <HollyIcon size={14} className="absolute -top-1 -left-1 z-20" />
+                  )}
                   <div className="w-full h-full rounded-full bg-[var(--bg-surface)] p-[1.5px] relative flex items-center justify-center">
                     <Avatar
                       uid={group.authorId}

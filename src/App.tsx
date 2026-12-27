@@ -53,6 +53,7 @@ import type { WelinkMode } from './components/WelinkAssistantDrawer';
 import { useAdminUpdates } from './services/adminUpdatesService';
 import { SparkUploadQueueBanner } from './components/SparkUploadQueueBanner';
 import { VideoUploadProgressChip } from './components/VideoUploadProgressChip';
+import { ChristmasSnowOverlay, ChristmasTreeIcon } from './components/ChristmasDecorations';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { validateFrontendEnvironment } from './utils/envValidation';
 import { setDataSaverPreference } from './services/dataSaverService';
@@ -892,8 +893,8 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                 return;
               }
               void showForegroundSystemNotification({
-                title: String(data.title || data.actorName || 'WaveLink'),
-                body: String(data.body || 'You have a new notification on WaveLink'),
+                title: String(data.title || data.actorName || 'Kelyx'),
+                body: String(data.body || 'You have a new notification on Kelyx'),
                 url: targetUrl,
                 silent: ns?.soundAndVibration === false,
                 data: {
@@ -1066,8 +1067,8 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
     if (typeof document !== 'undefined') {
       document.title =
         totalBadgeCount > 0
-          ? `(${totalBadgeCount}) WaveLink`
-          : 'WaveLink - Connect, Share, and Discover';
+          ? `(${totalBadgeCount}) Kelyx`
+          : 'Kelyx - Connect, Share, and Discover';
     }
 
     if (typeof navigator !== 'undefined') {
@@ -1623,7 +1624,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             newestRinging = {
               callId,
               callerId: resolvedCallerId,
-              callerName: cachedCaller?.displayName || data.callerName || 'WaveLink Member',
+              callerName: cachedCaller?.displayName || data.callerName || 'Kelyx Member',
               callerPhotoURL: sanitizeShortHttpsUrl(cachedCaller?.photoURL) || undefined,
               callType: (data.type || data.callType) === 'voice' ? 'voice' : 'video',
               offer: data.offer || undefined,
@@ -1869,7 +1870,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                 setIncomingCall((prev) => ({
                   callId: data.callId,
                   callerId,
-                  callerName: cachedCaller?.displayName || data.fromName || data.senderName || prev?.callerName || 'WaveLink Member',
+                  callerName: cachedCaller?.displayName || data.fromName || data.senderName || prev?.callerName || 'Kelyx Member',
                   callerPhotoURL: sanitizeShortHttpsUrl(cachedCaller?.photoURL) || prev?.callerPhotoURL,
                   callType: data.callType || prev?.callType || 'video',
                   offer: data.signalData || data.sdp || prev?.offer
@@ -2171,7 +2172,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             type: (callData?.type || callData?.callType || callType) === 'voice' ? 'voice' : 'video',
             recipient: {
               id: resolvedCallerId,
-              name: callerProfile?.displayName || callData?.callerName || callerName || 'WaveLink Member',
+              name: callerProfile?.displayName || callData?.callerName || callerName || 'Kelyx Member',
               photoURL: sanitizeShortHttpsUrl(callerProfile?.photoURL) || undefined
             },
             isInitiator: false,
@@ -2184,7 +2185,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             type: callType === 'voice' ? 'voice' : 'video',
             recipient: {
               id: callerId || '',
-              name: cachedCaller?.displayName || callerName || 'WaveLink Member',
+              name: cachedCaller?.displayName || callerName || 'Kelyx Member',
               photoURL: sanitizeShortHttpsUrl(cachedCaller?.photoURL) || undefined
             },
             isInitiator: false,
@@ -2330,8 +2331,8 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
           const bannerId = `fg_sw_${Date.now()}`;
           setForegroundBanner({
             id: bannerId,
-            title: data.title || 'WaveLink',
-            body: data.body || 'You have a new update on WaveLink',
+            title: data.title || 'Kelyx',
+            body: data.body || 'You have a new update on Kelyx',
             icon: data.icon,
             data: data.data
           });
@@ -2438,6 +2439,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
       </ErrorBoundary>
 
       {/* Top Header Bar */}
+      <ChristmasSnowOverlay />
       <ErrorBoundary
         compact
         pageName="Top Header"
@@ -2939,7 +2941,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
                 <div className="flex items-center gap-1.5">
                   <span className="inline-flex h-2 w-2 rounded-full bg-sky-400 shrink-0" />
                   <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--accent-primary,#38BDF8)] truncate">
-                    New update from WaveLink
+                    New update from Kelyx
                   </span>
                 </div>
                 <p className="text-xs font-extrabold text-[var(--text-primary,#1C1917)] truncate mt-0.5">
@@ -3398,6 +3400,7 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
 function RootAppContent() {
   const envValidation = validateFrontendEnvironment();
   const { currentUser, isLoading } = useAuth();
+  const { isChristmasTheme } = useTheme();
   const [authScreenRetryToken, setAuthScreenRetryToken] = useState(0);
 
   // 1. Build & Runtime Environment Check
@@ -3408,9 +3411,9 @@ function RootAppContent() {
           <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center mx-auto mb-4">
             <AlertTriangle size={30} />
           </div>
-          <h2 className="text-xl font-bold text-slate-900 mb-2">Getting WaveLink ready</h2>
+          <h2 className="text-xl font-bold text-slate-900 mb-2">Getting Kelyx ready</h2>
           <p className="text-sm text-slate-600 mb-4 leading-relaxed">
-            WaveLink could not finish loading its connection settings. Check your internet connection and tap Try again.
+            Kelyx could not finish loading its connection settings. Check your internet connection and tap Try again.
           </p>
           <button
             type="button"
@@ -3428,12 +3431,20 @@ function RootAppContent() {
   // 2. Plain Loading Screen until sign-in state is known (no code reads user, admin or settings before they exist)
   if (isLoading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F8FAFC] text-[#0F172A] px-4 font-sans select-none">
-        <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-teal-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 mb-4">
-          <Waves size={36} />
-        </div>
-        <h2 className="text-xl font-bold tracking-tight text-[#0F172A]">WaveLink</h2>
-        <p className="text-sm text-[#64748B] mt-2 font-medium">Loading WaveLink...</p>
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--bg-canvas,#F8FAFC)] text-[var(--text-primary,#0F172A)] px-4 font-sans select-none">
+        {isChristmasTheme ? (
+          <div className="w-16 h-16 rounded-2xl bg-[#B3122A] flex items-center justify-center text-white shadow-sm mb-4">
+            <ChristmasTreeIcon size={36} />
+          </div>
+        ) : (
+          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-teal-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 mb-4">
+            <Waves size={36} />
+          </div>
+        )}
+        <h2 className="text-xl font-bold tracking-tight text-[var(--text-primary,#0F172A)]">Kelyx</h2>
+        <p className="text-sm text-[var(--text-secondary,#64748B)] mt-2 font-medium">
+          {isChristmasTheme ? 'Merry Christmas from Kelyx' : 'Loading Kelyx...'}
+        </p>
       </div>
     );
   }
@@ -3473,7 +3484,7 @@ export default function App() {
 
   return (
     <ErrorBoundary
-      pageName="WaveLink"
+      pageName="Kelyx"
       resetKey={`root_${rootResetEpoch}`}
       onReset={handleRootBoundaryReset}
     >

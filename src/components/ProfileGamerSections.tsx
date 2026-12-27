@@ -43,11 +43,11 @@ import { onLevelUp, LevelUpEventDetail } from '../services/progressionService';
 
 export function formatJoinedMonthYear(isoDate?: string, language: 'en' | 'sw' = 'en'): string {
   if (!isoDate) {
-    return language === 'sw' ? 'Alijiunga WaveLink' : 'Joined WaveLink';
+    return language === 'sw' ? 'Alijiunga Kelyx' : 'Joined Kelyx';
   }
   const d = new Date(isoDate);
   if (Number.isNaN(d.getTime())) {
-    return language === 'sw' ? 'Alijiunga WaveLink' : 'Joined WaveLink';
+    return language === 'sw' ? 'Alijiunga Kelyx' : 'Joined Kelyx';
   }
   const formatted = d.toLocaleDateString(language === 'sw' ? 'sw-TZ' : 'en-US', {
     month: 'long',

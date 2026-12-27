@@ -173,7 +173,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
 
     return [
-      `WaveLink Error Report`,
+      `Kelyx Error Report`,
       `Page: ${pageContext}`,
       `URL: ${currentUrl}`,
       `Time: ${new Date().toISOString()}`,
@@ -302,13 +302,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           } w-full flex flex-col items-center justify-center bg-[#F8FAFC] dark:bg-slate-950 text-[#0F172A] dark:text-slate-100 p-4 sm:p-6 font-sans`}
         >
           <div className="max-w-[28rem] w-full bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 text-center flex flex-col items-center">
-            {/* WaveLink Logo & Icon */}
+            {/* Kelyx Logo & Icon */}
             <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-teal-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 mb-4">
               <Waves size={32} />
             </div>
 
             <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight mb-2">
-              WaveLink
+              Kelyx
             </h1>
 
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold mb-3">
@@ -393,7 +393,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             )}
           </div>
 
-          <p className="mt-4 text-xs text-slate-400 font-medium">WaveLink</p>
+          <p className="mt-4 text-xs text-slate-400 font-medium">Kelyx</p>
         </div>
       );
     }

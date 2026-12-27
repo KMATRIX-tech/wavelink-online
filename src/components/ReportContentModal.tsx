@@ -39,7 +39,7 @@ const REPORT_REASONS: Array<{
   { id: 'sexual', label: 'Sexual or explicit content', description: 'Nudity, adult content, or unwanted sexual remarks' },
   { id: 'hate', label: 'Hate speech or slurs', description: 'Attacks based on race, religion, gender, or identity' },
   { id: 'spam', label: 'Spam or scam', description: 'Fake giveaways, phishing links, or repetitive spam' },
-  { id: 'other', label: 'Other guideline issue', description: 'Something else that feels unsafe on WaveLink' },
+  { id: 'other', label: 'Other guideline issue', description: 'Something else that feels unsafe on Kelyx' },
 ];
 
 export const ReportContentModal: React.FC<ReportContentModalProps> = ({
@@ -168,7 +168,7 @@ export const ReportContentModal: React.FC<ReportContentModalProps> = ({
                 Report {target.targetType === 'user' ? 'Profile' : target.targetType}
               </h3>
               <p className="text-xs text-slate-400">
-                Help keep WaveLink respectful and safe for everyone.
+                Help keep Kelyx respectful and safe for everyone.
               </p>
             </div>
           </div>

@@ -114,7 +114,7 @@ export const QuotaExceededBanner: React.FC<QuotaExceededBannerProps> = ({
             <p className="text-xs text-stone-700 leading-relaxed max-w-2xl">
               {isSw
                 ? 'Seva ina shughuli nyingi sasa hivi. Bado unaweza kusoma machapisho na jumbe zako zilizohifadhiwa. Gusa Jaribu tena kupata mapya.'
-                : 'WaveLink is busy right now. You can still read your saved posts and chats. Tap Try again to check for new updates.'}
+                : 'Kelyx is busy right now. You can still read your saved posts and chats. Tap Try again to check for new updates.'}
             </p>
           </div>
         </div>
