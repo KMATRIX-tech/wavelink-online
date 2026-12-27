@@ -79,6 +79,12 @@ import { SongPlayerCard } from './SongPlayerCard';
 import { SparkTray } from './SparkTray';
 import { useTheme } from '../context/ThemeContext';
 import { ChristmasBanner, ChristmasTreeIcon } from './ChristmasDecorations';
+import { KelyxLogo } from './KelyxLogo';
+import {
+  DoubleTapBurstLayer,
+  useDoubleTapBurst,
+  isInteractiveTapTarget
+} from './DoubleTapBurst';
 import { RichEventCard } from './RichEventCard';
 import { ImageLightboxModal, LightboxState } from './ImageLightboxModal';
 import { useBottomSheetLock } from '../utils/sheetLock';
@@ -505,7 +511,30 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [feedMediaNaturalSizes, setFeedMediaNaturalSizes] = useState<
     Record<string, { width: number; height: number }>
   >({});
-  const [doubleTapHeartPostId, setDoubleTapHeartPostId] = useState<string | null>(null);
+  const {
+    bursts: doubleTapBursts,
+    triggerBurst: triggerDoubleTapBurst,
+    registerTapAndCheckDouble: checkDoubleTap
+  } = useDoubleTapBurst();
+  const handleDoubleTapLikePost = (post: Post, isCurrentlyHearted?: boolean) => {
+    const livePost = postsRef.current.find((p) => p.id === post.id) || post;
+    const alreadyLiked = isCurrentlyHearted ?? getReactionData(livePost).active.heart;
+    const liveAlreadyLiked = getReactionData(livePost).active.heart;
+    if (!alreadyLiked && !liveAlreadyLiked) {
+      void handleToggleReaction(livePost, 'heart');
+    }
+  };
+  const handlePostCardClick = (
+    e: React.MouseEvent<HTMLElement>,
+    post: Post,
+    isCurrentlyHearted: boolean
+  ) => {
+    if (isInteractiveTapTarget(e.target)) return;
+    if (checkDoubleTap(post.id, e.clientX, e.clientY)) {
+      triggerDoubleTapBurst(e.clientX, e.clientY, e.currentTarget, post.id);
+      handleDoubleTapLikePost(post, isCurrentlyHearted);
+    }
+  };
   const [speakingPostId, setSpeakingPostId] = useState<string | null>(null);
   const [pendingLikeIds, setPendingLikeIds] = useState<Record<string, boolean>>({});
   const [pendingSaveIds, setPendingSaveIds] = useState<Record<string, boolean>>({});
@@ -2335,10 +2364,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
     if (activeGridActionPostId === post.id) return;
     const now = Date.now();
     const lastTap = lastTapTimeRef.current[post.id] || 0;
-    if (now - lastTap < 300) {
-      // Double tap to like!
+    if (now - lastTap <= 300) {
+      // Double tap to like only (never unlike)
       lastTapTimeRef.current[post.id] = 0;
-      void handleToggleReaction(post, 'heart');
+      if (!getReactionData(post).active.heart) {
+        void handleToggleReaction(post, 'heart');
+      }
       return;
     }
     lastTapTimeRef.current[post.id] = now;
@@ -2925,7 +2956,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
               />
             ) : filteredSortedPosts.length === 0 ? (
               <EmptyState
-                icon={isChristmasTheme ? <ChristmasTreeIcon size={32} /> : <Waves size={28} />}
+                icon={isChristmasTheme ? <ChristmasTreeIcon size={32} /> : <KelyxLogo size={32} />}
                 title={
                   feedSearchQuery.trim()
                     ? `No posts matching "${feedSearchQuery.trim()}"`
@@ -3056,15 +3087,17 @@ export const FeedView: React.FC<FeedViewProps> = ({
                           key={post.id}
                           data-wave-feed-item="true"
                           data-post-id={post.id}
+                          onClick={(e) => handlePostCardClick(e, post, isHearted)}
                           style={{
                             backgroundColor: pickDeterministicColor(post.id, TEXT_POST_BG_COLORS)
                           }}
-                          className={`rounded-[28px] p-5 border text-white flex flex-col justify-between gap-4 min-h-[210px] ${
+                          className={`relative rounded-[28px] p-5 border text-white flex flex-col justify-between gap-4 min-h-[210px] overflow-hidden ${
                             highlightedPostId === post.id
                               ? 'border-[#F97316] ring-2 ring-[#F97316]'
                               : 'border-white/10'
                           }`}
                         >
+                          <DoubleTapBurstLayer bursts={doubleTapBursts} filterKeyId={post.id} />
                           {/* Top Row: Author + Time + Follow + More */}
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -3265,6 +3298,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     return (
                       <div key={post.id} data-wave-feed-item="true" data-post-id={post.id} className="space-y-2">
                         <article
+                          onClick={(e) => {
+                            if (isVideoPost) {
+                              handlePostCardClick(e, post, isHearted);
+                            }
+                          }}
                           className={`relative w-full ${
                             isWideFeedVideo ? 'aspect-video' : 'aspect-[4/5]'
                           } rounded-[28px] overflow-hidden bg-[#0B101B] border ${
@@ -3273,6 +3311,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                               : 'border-white/10'
                           }`}
                         >
+                          <DoubleTapBurstLayer bursts={doubleTapBursts} filterKeyId={post.id} />
                           {/* Full-bleed Photo or Video Media in Fixed 4:5 (tall) or 16:9 (wide) Aspect Ratio */}
                           {isVideoPost && (
                             <SensitiveMediaGate
@@ -3313,30 +3352,27 @@ export const FeedView: React.FC<FeedViewProps> = ({
                               className="w-full h-full"
                             >
                               <div
-                                onClick={() => {
-                                  const now = Date.now();
-                                  const lastTap = lastTapTimeRef.current[post.id] || 0;
-                                  if (now - lastTap < 280) {
-                                    lastTapTimeRef.current[post.id] = 0;
-                                    setDoubleTapHeartPostId(post.id);
-                                    window.setTimeout(() => {
-                                      setDoubleTapHeartPostId((prev) =>
-                                        prev === post.id ? null : prev
-                                      );
-                                    }, 650);
-                                    if (!isHearted) {
-                                      void handleToggleReaction(post, 'heart');
-                                    }
+                                onClick={(e) => {
+                                  if (checkDoubleTap(post.id, e.clientX, e.clientY)) {
+                                    triggerDoubleTapBurst(
+                                      e.clientX,
+                                      e.clientY,
+                                      e.currentTarget,
+                                      post.id
+                                    );
+                                    handleDoubleTapLikePost(post, isHearted);
                                     return;
                                   }
-                                  lastTapTimeRef.current[post.id] = now;
                                   setLightboxState({
                                     images: photoList,
                                     initialIndex: activeCarouselIdx,
                                     caption: cleanedText,
                                     authorName: authorDisplayName,
                                     authorUsername: post.authorUsername,
-                                    authorPhotoURL: authorDisplayPhoto
+                                    authorPhotoURL: authorDisplayPhoto,
+                                    postId: post.id,
+                                    isLiked: isHearted,
+                                    onDoubleTapLike: () => handleDoubleTapLikePost(post)
                                   });
                                 }}
                                 className="relative w-full h-full bg-[#13161F] overflow-hidden select-none cursor-pointer"
@@ -3348,16 +3384,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
                                   decoding="async"
                                   className="w-full h-full object-cover block"
                                 />
-
-                                {/* Double-tap heart confirmation */}
-                                {doubleTapHeartPostId === post.id && (
-                                  <div
-                                    aria-hidden="true"
-                                    className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none"
-                                  >
-                                    <Heart size={72} className="text-[#F43F5E] fill-[#F43F5E]" />
-                                  </div>
-                                )}
 
                                 {/* Multi-Photo Carousel Controls */}
                                 {photoList.length > 1 && (

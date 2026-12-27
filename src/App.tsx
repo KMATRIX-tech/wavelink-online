@@ -54,6 +54,7 @@ import { useAdminUpdates } from './services/adminUpdatesService';
 import { SparkUploadQueueBanner } from './components/SparkUploadQueueBanner';
 import { VideoUploadProgressChip } from './components/VideoUploadProgressChip';
 import { ChristmasSnowOverlay, ChristmasTreeIcon } from './components/ChristmasDecorations';
+import { KelyxLogo } from './components/KelyxLogo';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { validateFrontendEnvironment } from './utils/envValidation';
 import { setDataSaverPreference } from './services/dataSaverService';
@@ -3420,7 +3421,7 @@ function RootAppContent() {
             onClick={() => window.location.reload()}
             className="mt-3 w-full min-h-[2.75rem] py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition cursor-pointer flex items-center justify-center gap-2"
           >
-            <Waves size={14} />
+            <KelyxLogo size={18} />
             <span>Try again</span>
           </button>
         </div>
@@ -3433,12 +3434,13 @@ function RootAppContent() {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--bg-canvas,#F8FAFC)] text-[var(--text-primary,#0F172A)] px-4 font-sans select-none">
         {isChristmasTheme ? (
-          <div className="w-16 h-16 rounded-2xl bg-[#B3122A] flex items-center justify-center text-white shadow-sm mb-4">
-            <ChristmasTreeIcon size={36} />
+          <div className="flex flex-col items-center gap-3 mb-4">
+            <KelyxLogo size={64} showSantaHat />
+            <ChristmasTreeIcon size={28} />
           </div>
         ) : (
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-teal-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 mb-4">
-            <Waves size={36} />
+          <div className="mb-4">
+            <KelyxLogo size={64} />
           </div>
         )}
         <h2 className="text-xl font-bold tracking-tight text-[var(--text-primary,#0F172A)]">Kelyx</h2>

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { ShieldCheck, FileText, RefreshCw, X, HelpCircle, CheckCircle2, Waves, Lock, HeartHandshake } from 'lucide-react';
+import { ShieldCheck, FileText, RefreshCw, X, HelpCircle, CheckCircle2, Lock, HeartHandshake } from 'lucide-react';
+import { KelyxLogo } from './KelyxLogo';
 
 export type LegalDocType = 'guidelines' | 'privacy' | 'terms' | 'refund' | 'security';
 
@@ -47,9 +48,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
         {/* Modal Header */}
         <div className="p-5 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[#FAF7F2]">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-[#2563EB]/10 text-[#2563EB]">
-              <Waves size={20} />
-            </div>
+            <KelyxLogo size={36} showSantaHat />
             <div>
               <h2 className="font-extrabold text-base sm:text-lg text-[#1C1917]">Kelyx Legal &amp; Security Center</h2>
               <p className="text-xs text-[#57534E] font-medium">Plain, Friendly Privacy, Terms &amp; Account Safety</p>
@@ -425,9 +424,7 @@ export const LegalFooter: React.FC<{ className?: string }> = ({ className = '' }
       <footer className={`w-full py-6 px-4 border-t border-[var(--border-subtle)] text-xs text-[#57534E] transition-colors ${className}`}>
         <div className="max-w-4xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-2">
-            <div className="p-1 rounded-lg bg-gradient-to-tr from-[#2563EB] to-[#0D9488] text-white">
-              <Waves size={14} />
-            </div>
+            <KelyxLogo size={24} />
             <span className="font-bold text-[#1C1917]">Kelyx</span>
             <span className="text-[11px] font-bold text-[#57534E]">• Empowering African Creators</span>
           </div>

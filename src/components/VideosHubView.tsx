@@ -19,6 +19,7 @@ import {
 } from '../firebase';
 import { getUserRestrictionStatus } from '../utils/contentModeration';
 import { validateAndModerateText } from '../services/moderationService';
+import { DoubleTapBurstLayer, useDoubleTapBurst } from './DoubleTapBurst';
 import {
   collection,
   query,
@@ -439,7 +440,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   const [progressPct, setProgressPct] = useState<number>(0);
   const [captionExpanded, setCaptionExpanded] = useState<boolean>(false);
   const [tapFlash, setTapFlash] = useState<{ key: number; mode: 'play' | 'pause' } | null>(null);
-  const [heartBursts, setHeartBursts] = useState<Array<{ id: number; x: number; y: number }>>([]);
+  const { bursts: heartBursts, triggerBurst: triggerDoubleTapBurst } = useDoubleTapBurst();
   const [userInitiatedPlay, setUserInitiatedPlay] = useState<boolean>(false);
   const [vidDimensions, setVidDimensions] = useState<{ width: number; height: number }>(() => ({
     width: post.videoWidth || 0,
@@ -451,6 +452,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   const slideStageRef = useRef<HTMLDivElement | null>(null);
   const userPausedRef = useRef<boolean>(false);
   const lastTapTimeRef = useRef<number>(0);
+  const lastTapPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const singleTapTimerRef = useRef<number | null>(null);
   const autoSkippedOnErrorRef = useRef<boolean>(false);
 
@@ -705,14 +707,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   }, [isActive, registerActiveTogglePlay, toggleActivePlayPause]);
 
   const triggerHeartBurst = (clientX: number, clientY: number, containerEl: HTMLElement) => {
-    const rect = containerEl.getBoundingClientRect();
-    const x = Math.max(48, Math.min(rect.width - 48, clientX - rect.left));
-    const y = Math.max(80, Math.min(rect.height - 120, clientY - rect.top));
-    const id = Date.now() + Math.random();
-    setHeartBursts((prev) => [...prev.slice(-3), { id, x, y }]);
-    window.setTimeout(() => {
-      setHeartBursts((prev) => prev.filter((h) => h.id !== id));
-    }, 800);
+    triggerDoubleTapBurst(clientX, clientY, containerEl, post.id);
   };
 
   const handleRetryFailedVideo = (e: React.MouseEvent) => {
@@ -762,8 +757,9 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     const tapX = e.clientX;
     const tapY = e.clientY;
 
-    if (elapsed > 0 && elapsed < 270) {
-      // Double tap -> Like with big heart burst (cancel pending single tap)
+    const dist = Math.hypot(tapX - lastTapPosRef.current.x, tapY - lastTapPosRef.current.y);
+    if (elapsed > 0 && elapsed <= 300 && dist <= 30) {
+      // Double tap -> Like only with big heart/star burst (cancel pending single tap)
       if (singleTapTimerRef.current !== null) {
         window.clearTimeout(singleTapTimerRef.current);
         singleTapTimerRef.current = null;
@@ -775,6 +771,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     }
 
     lastTapTimeRef.current = now;
+    lastTapPosRef.current = { x: tapX, y: tapY };
     if (singleTapTimerRef.current !== null) {
       window.clearTimeout(singleTapTimerRef.current);
     }
@@ -782,7 +779,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     singleTapTimerRef.current = window.setTimeout(() => {
       singleTapTimerRef.current = null;
       toggleActivePlayPause();
-    }, 240);
+    }, 260);
   };
 
   const handleLoadedMetadata = () => {
@@ -1096,17 +1093,8 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             </div>
           )}
 
-          {/* Double-Tap Heart Burst Overlay */}
-          {heartBursts.map((burst) => (
-            <div
-              key={burst.id}
-              aria-hidden="true"
-              style={{ left: `${burst.x}px`, top: `${burst.y}px` }}
-              className="wavelink-reel-heart-burst absolute z-30 pointer-events-none"
-            >
-              <Heart size={88} className="text-[#F43F5E] fill-[#F43F5E]" />
-            </div>
-          ))}
+          {/* Double-Tap Heart / Christmas Gold Star Burst Overlay */}
+          <DoubleTapBurstLayer bursts={heartBursts} filterKeyId={post.id} />
 
           {/* Single-Tap Brief Play/Pause Icon Flash */}
           {tapFlash && (
@@ -3688,7 +3676,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
               onOpenVideoInReels={handleOpenVideoInReels}
               onOpenPostDetail={(post) => setSelectedDetailPost(post)}
               onToggleLike={handleToggleLike}
-              onDoubleTapLike={handleToggleLike}
+              onDoubleTapLike={handleDoubleTapLikeReel}
               onLongPressQuickActions={(post) => setQuickActionPost(post)}
             />
           </div>
@@ -3742,7 +3730,7 @@ export const VideosHubView: React.FC<VideosHubViewProps> = ({
                   onOpenVideoInReels={handleOpenVideoInReels}
                   onOpenPostDetail={(target) => setSelectedDetailPost(target)}
                   onToggleLike={handleToggleLike}
-                  onDoubleTapLike={handleToggleLike}
+                  onDoubleTapLike={handleDoubleTapLikeReel}
                   onLongPressQuickActions={(target) => setQuickActionPost(target)}
                 />
               );

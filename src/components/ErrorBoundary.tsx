@@ -9,6 +9,7 @@ import {
   Copy,
   Check
 } from 'lucide-react';
+import { KelyxLogo } from './KelyxLogo';
 import {
   CHUNK_RELOAD_SESSION_KEY,
   clearOutdatedBrowserCaches,
@@ -303,8 +304,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         >
           <div className="max-w-[28rem] w-full bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 text-center flex flex-col items-center">
             {/* Kelyx Logo & Icon */}
-            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-teal-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 mb-4">
-              <Waves size={32} />
+            <div className="mb-4 flex items-center justify-center">
+              <KelyxLogo size={56} showSantaHat />
             </div>
 
             <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight mb-2">

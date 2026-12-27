@@ -16,6 +16,7 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import { Spark, SparkViewerEntry, SparkLikeEntry } from '../types';
+import { DoubleTapBurstLayer, useDoubleTapBurst } from './DoubleTapBurst';
 import { CrystalBadge } from './CrystalBadge';
 import { Avatar } from './Avatar';
 import { sendNotification, toggleFollowUser } from '../services/notificationService';
@@ -164,6 +165,11 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
   const progressIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const likeCooldownRef = useRef<number>(0);
   const notifiedSparkLikesRef = useRef<Set<string>>(new Set());
+  const {
+    bursts: storyHeartBursts,
+    triggerBurst: triggerStoryBurst,
+    registerTapAndCheckDouble: checkStoryDoubleTap
+  } = useDoubleTapBurst();
 
   // Touch & pointer gesture refs (tap left/right, press-and-hold pause, swipe down to close, swipe up for replies)
   const pointerStartRef = useRef<{
@@ -806,8 +812,13 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
       return;
     }
 
-    // Short tap (< 220ms and minimal movement): left side for previous, right side for next
+    // Short tap (< 220ms and minimal movement): double-tap likes (never unlikes); single tap navigates prev/next
     if (!start.wasHold && absX < 18 && absY < 18) {
+      if (checkStoryDoubleTap(currentSpark.id, e.clientX, e.clientY)) {
+        triggerStoryBurst(e.clientX, e.clientY, e.currentTarget, currentSpark.id);
+        void handleQuickReaction('❤️', 'Love');
+        return;
+      }
       const rect = e.currentTarget.getBoundingClientRect();
       const relativeX = e.clientX - rect.left;
       if (relativeX < rect.width * 0.36) {
@@ -1260,6 +1271,8 @@ export const SparkViewerModal: React.FC<SparkViewerModalProps> = ({
               className="relative z-10 w-full h-full object-contain pointer-events-none"
             />
           )}
+
+          <DoubleTapBurstLayer bursts={storyHeartBursts} filterKeyId={currentSpark.id} />
 
           {/* Hold-to-Pause Indicator Pill */}
           {isPaused && !isVideoBuffering && !isOverlayOpen && (

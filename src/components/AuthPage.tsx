@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { KelyxLogo } from './KelyxLogo';
 import {
   GoogleAuthProvider,
   EmailAuthProvider,
@@ -1665,9 +1666,9 @@ export const AuthPage: React.FC = () => {
             type="button"
             onClick={handleLogoTap}
             aria-label="Kelyx"
-            className="w-12 h-12 rounded-2xl bg-[#0F172A] text-white flex items-center justify-center shadow-xs hover:bg-slate-800 active:scale-95 transition-all duration-200 mb-4 cursor-pointer focus:outline-none"
+            className="w-12 h-12 rounded-2xl flex items-center justify-center active:scale-95 transition-transform duration-200 mb-4 cursor-pointer focus:outline-none"
           >
-            <Waves className="w-6 h-6 text-white" />
+            <KelyxLogo size={48} showSantaHat />
           </button>
           <h1 className="text-2xl sm:text-[1.625rem] font-semibold tracking-tight text-[#0F172A]">
             {authMode === 'existing'

@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { SantaHatIcon } from './ChristmasDecorations';
+import { KelyxLogo } from './KelyxLogo';
 import { useDataSaver } from '../services/dataSaverService';
 import { useAfricanRegion, AFRICAN_COUNTRIES, KANGA_PATTERN_FRAMES } from '../utils/africanCultureConfig';
 import {
@@ -180,24 +181,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               className="flex items-center gap-2 cursor-pointer select-none shrink-0 min-h-[44px] pr-1 rounded-xl focus-visible:outline-2"
               aria-label="Kelyx Home"
             >
-              <span
-                className={`w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0 ${
-                  isChristmasTheme
-                    ? 'bg-[#B3122A]'
-                    : isHomeDark
-                    ? 'bg-[#F97316]'
-                    : 'bg-[#2563EB] shadow-xs'
-                }`}
-              >
-                <Waves size={18} />
-              </span>
+              <KelyxLogo size={32} showSantaHat />
               <span className="font-extrabold text-base md:text-lg tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0 flex items-center">
-                <span className="relative inline-block">
-                  {isChristmasTheme && (
-                    <SantaHatIcon className="absolute -top-2.5 -left-1.5 -rotate-12" />
-                  )}
-                  Ke
-                </span>
+                <span>Ke</span>
                 <span
                   className={
                     isChristmasTheme

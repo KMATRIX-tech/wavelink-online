@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { SantaHatIcon } from './ChristmasDecorations';
+import { KelyxLogo } from './KelyxLogo';
 import { useAfricanRegion, KANGA_PATTERN_FRAMES } from '../utils/africanCultureConfig';
 import { CrystalBadge } from './CrystalBadge';
 import { ActiveTab } from '../types';
@@ -182,25 +183,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             collapsedMode ? 'justify-center' : 'gap-3'
           }`}
         >
-          <div
-            className="p-2.5 rounded-2xl text-white shadow-sm group-hover:scale-105 transition-transform shrink-0"
-            style={{
-              background: isChristmasTheme
-                ? 'linear-gradient(135deg, #B3122A, #14532D)'
-                : 'linear-gradient(135deg, var(--accent-primary), var(--accent-secondary))'
-            }}
-          >
-            <Waves size={20} />
-          </div>
+          <KelyxLogo
+            size={40}
+            showSantaHat
+            className="group-hover:scale-105 transition-transform shrink-0"
+          />
           {!collapsedMode && (
             <div className="flex flex-col min-w-0">
               <span className="font-extrabold text-lg tracking-tight text-[var(--text-primary)] truncate flex items-center">
-                <span className="relative inline-block">
-                  {isChristmasTheme && (
-                    <SantaHatIcon className="absolute -top-2.5 -left-1.5 -rotate-12" />
-                  )}
-                  Ke
-                </span>
+                <span>Ke</span>
                 <span style={{ color: isChristmasTheme ? '#F5C542' : 'var(--accent-primary)' }}>
                   lyx
                 </span>

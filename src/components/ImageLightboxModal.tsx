@@ -9,6 +9,7 @@ import {
   Download,
   Maximize2
 } from 'lucide-react';
+import { DoubleTapBurstLayer, useDoubleTapBurst } from './DoubleTapBurst';
 
 export interface LightboxState {
   images: string[];
@@ -17,6 +18,9 @@ export interface LightboxState {
   authorName?: string;
   authorUsername?: string;
   authorPhotoURL?: string;
+  postId?: string;
+  isLiked?: boolean;
+  onDoubleTapLike?: () => void;
 }
 
 interface ImageLightboxModalProps {
@@ -37,6 +41,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
   const [scale, setScale] = useState<number>(1);
   const [translate, setTranslate] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState<boolean>(false);
+  const { bursts, triggerBurst, registerTapAndCheckDouble } = useDoubleTapBurst();
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; startX: number; startY: number } | null>(
@@ -343,6 +348,19 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
       }
       swipeStartRef.current = null;
 
+      if (!didMoveRef.current && scale <= 1.05 && lightbox?.onDoubleTapLike) {
+        const endTouch = e.changedTouches[0];
+        if (
+          endTouch &&
+          registerTapAndCheckDouble('lightbox', endTouch.clientX, endTouch.clientY)
+        ) {
+          triggerBurst(endTouch.clientX, endTouch.clientY, containerRef.current, 'lightbox');
+          lightbox.onDoubleTapLike();
+          swipeStartRef.current = null;
+          return;
+        }
+      }
+
       if (scale < 1.02) {
         resetTransform();
       }
@@ -395,6 +413,11 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     e.stopPropagation();
+    if (lightbox?.onDoubleTapLike && scale <= 1.05) {
+      triggerBurst(e.clientX, e.clientY, containerRef.current, 'lightbox');
+      lightbox.onDoubleTapLike();
+      return;
+    }
     if (scale > 1.05) {
       resetTransform();
     } else {
@@ -571,6 +594,7 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
             willChange: 'transform'
           }}
         />
+        <DoubleTapBurstLayer bursts={bursts} filterKeyId="lightbox" />
 
         {/* Prev / Next Navigation Buttons for Multi-Photo Posts */}
         {images.length > 1 && (
