@@ -57,6 +57,7 @@ import { ChristmasSnowOverlay, ChristmasTreeIcon } from './components/ChristmasD
 import { KelyxLogo } from './components/KelyxLogo';
 import { InstallPage } from './components/InstallPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ProfilePhotoViewerProvider } from './components/ProfilePhotoViewer';
 import { validateFrontendEnvironment } from './utils/envValidation';
 import { setDataSaverPreference } from './services/dataSaverService';
 import { triggerOneSignalNotifyNonBlocking } from './services/oneSignalService';
@@ -2972,11 +2973,11 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
             onClick={() =>
               handleOpenWelink(unseenAdminUpdatesCount > 0 ? 'updates' : 'chat')
             }
-            aria-label="Open WELINK AI Assistant"
+            aria-label="Open Lyx"
             title={
               unseenAdminUpdatesCount > 0
-                ? `WELINK AI Assistant (${unseenAdminUpdatesCount} new updates)`
-                : 'WELINK AI Assistant'
+                ? `Lyx (${unseenAdminUpdatesCount} new updates)`
+                : 'Lyx'
             }
             className="wavelink-floating-ai-btn fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-40 h-12 w-12 rounded-full bg-gradient-to-tr from-[#2563EB] to-[#0D9488] text-white flex items-center justify-center shadow-lg hover:shadow-xl hover:scale-105 transition-all duration-200 active:scale-95 cursor-pointer group"
           >
@@ -2990,9 +2991,9 @@ function AuthenticatedApp({ currentUser }: AuthenticatedAppProps) {
         </>
       )}
 
-      {/* WELINK AI Assistant Drawer (lazy-loaded only when opened) */}
+      {/* Lyx Drawer (lazy-loaded only when opened) */}
       {isWelinkOpen && !activeCall && (
-        <ErrorBoundary compact pageName="WELINK Assistant" onReset={() => setIsWelinkOpen(false)}>
+        <ErrorBoundary compact pageName="Lyx" onReset={() => setIsWelinkOpen(false)}>
           <Suspense fallback={null}>
             <WelinkAssistantDrawer
               isOpen={true}
@@ -3484,6 +3485,17 @@ function RootAppContent() {
   return <AuthenticatedApp currentUser={currentUser} />;
 }
 
+function AppPhotoViewerBridge({ children }: { children: React.ReactNode }) {
+  const { userProfile, currentUser } = useAuth();
+  const viewerUsername =
+    userProfile?.username || userProfile?.displayName || currentUser?.displayName || 'kelyx';
+  return (
+    <ProfilePhotoViewerProvider viewerUsername={viewerUsername}>
+      {children}
+    </ProfilePhotoViewerProvider>
+  );
+}
+
 export default function App() {
   const [rootResetEpoch, setRootResetEpoch] = useState(0);
 
@@ -3504,7 +3516,9 @@ export default function App() {
             <ThemeProvider>
               <SimpleModeProvider>
                 <ProfileSheetProvider>
-                  <RootAppContent key={`root_content_${rootResetEpoch}`} />
+                  <AppPhotoViewerBridge>
+                    <RootAppContent key={`root_content_${rootResetEpoch}`} />
+                  </AppPhotoViewerBridge>
                 </ProfileSheetProvider>
               </SimpleModeProvider>
             </ThemeProvider>

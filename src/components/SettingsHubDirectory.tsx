@@ -763,7 +763,7 @@ export const SettingsHubDirectory: React.FC<SettingsHubDirectoryProps> = ({
         id: 'quick_tour',
         group: 'help',
         title: isSw ? 'Mwongozo wa Haraka (Tour)' : 'Quick Tour',
-        subtitle: 'Walk through Home, WELINK Assistant, Challenges & Create',
+        subtitle: 'Walk through Home, Lyx, Challenges & Create',
         keywords: 'tour onboarding guide tutorial help beginner',
         icon: <Compass size={16} />,
         iconBg: 'bg-indigo-500/15 text-indigo-600',

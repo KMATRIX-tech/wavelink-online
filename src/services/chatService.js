@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   setDoc,
+  getDoc,
   getDocs,
   writeBatch,
   query,
@@ -12,7 +13,8 @@ import {
   onSnapshot,
   serverTimestamp,
   increment,
-  arrayUnion
+  arrayUnion,
+  arrayRemove
 } from 'firebase/firestore';
 import { db, cleanFirestoreData, normalizeFirestoreTimestamp } from '../firebase';
 
@@ -20,11 +22,22 @@ import { db, cleanFirestoreData, normalizeFirestoreTimestamp } from '../firebase
  * Extracts the canonical sorted pair of UIDs from either two UIDs or an existing
  * conversation ID (`<uidA>_<uidB>` or `dm_<uidA>_<uidB>`).
  */
+export function isGroupChatId(chatId) {
+  return String(chatId || '').trim().startsWith('group_');
+}
+
 export function resolveOtherParticipantId(chatOrId, myUid) {
   const cleanMyUid = String(myUid || '').trim();
   if (!cleanMyUid) return '';
 
   if (chatOrId && typeof chatOrId === 'object') {
+    if (
+      chatOrId.isGroup === true ||
+      chatOrId.type === 'group' ||
+      isGroupChatId(chatOrId.id)
+    ) {
+      return '';
+    }
     const list = Array.isArray(chatOrId.members)
       ? chatOrId.members
       : Array.isArray(chatOrId.participants)
@@ -41,7 +54,7 @@ export function resolveOtherParticipantId(chatOrId, myUid) {
   }
 
   const raw = String(chatOrId || '').trim();
-  if (!raw) return '';
+  if (!raw || isGroupChatId(raw)) return '';
 
   const body = raw.startsWith('dm_') ? raw.slice(3) : raw;
   if (body === cleanMyUid) return '';
@@ -60,8 +73,8 @@ export function resolveOtherParticipantId(chatOrId, myUid) {
 }
 
 /**
- * Generates a deterministic chat ID by sorting the two user UIDs alphabetically
- * and joining them with "_". Safely handles `dm_` prefixed or existing compound IDs.
+ * Generates a deterministic chat ID for DMs by sorting the two user UIDs alphabetically
+ * and joining them with "_". Returns group IDs (`group_*`) unchanged.
  * @param {string} a
  * @param {string} b
  * @returns {string}
@@ -69,6 +82,8 @@ export function resolveOtherParticipantId(chatOrId, myUid) {
 export function getChatId(a, b) {
   const uidA = String(a || '').trim();
   const rawB = String(b || '').trim();
+  if (isGroupChatId(rawB)) return rawB;
+  if (isGroupChatId(uidA)) return uidA;
   if (!uidA || !rawB) return '';
   const uidB = resolveOtherParticipantId(rawB, uidA);
   if (!uidB) return '';
@@ -85,7 +100,8 @@ export function getMessagePreviewText(text, extraFields = {}) {
   const trimmedText = typeof text === 'string' ? text.trim() : '';
   if (trimmedText) return trimmedText;
   if (extraFields?.lastMessagePreview) return String(extraFields.lastMessagePreview).trim();
-  const mediaType = String(extraFields?.mediaType || '').toLowerCase();
+  const mediaType = String(extraFields?.mediaType || extraFields?.type || '').toLowerCase();
+  if (mediaType === 'sticker' || extraFields?.stickerId || extraFields?.stickerUrl) return 'Sticker';
   if (mediaType === 'audio' || extraFields?.audioUrl) return 'Voice note';
   if (mediaType === 'video') return 'Video';
   if (mediaType === 'image' || (Array.isArray(extraFields?.mediaUrls) && extraFields.mediaUrls.length > 0)) return 'Photo';
@@ -115,6 +131,9 @@ export async function sendMessage(fromUid, toUidOrChatId, text, extraFields = {}
       (extraFields.mediaUrl ||
         extraFields.audioUrl ||
         extraFields.gifUrl ||
+        extraFields.type === 'sticker' ||
+        extraFields.stickerId ||
+        extraFields.stickerUrl ||
         (Array.isArray(extraFields.mediaUrls) && extraFields.mediaUrls.length > 0))
   );
 
@@ -138,12 +157,18 @@ export async function sendMessage(fromUid, toUidOrChatId, text, extraFields = {}
     ...messageExtra
   } = extraFields || {};
 
+  const expiresAtMs =
+    typeof messageExtra?.expiresAtMs === 'number' && Number.isFinite(messageExtra.expiresAtMs)
+      ? messageExtra.expiresAtMs
+      : null;
+
   const chatDocData = cleanFirestoreData({
     id: chatId,
     members,
     participants: members,
     lastMessage: previewText,
     lastMessageText: previewText,
+    lastMessageExpiresAtMs: expiresAtMs,
     lastMessageAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
     lastSenderId: cleanFrom,
@@ -506,3 +531,587 @@ export async function deleteMessageForEveryone(
 
   await batch.commit();
 }
+
+/**
+ * Writes a system event message into a group chat and updates its inbox preview.
+ */
+async function appendGroupSystemMessage(batch, groupId, actorUid, text, extraMeta = {}) {
+  const msgRef = doc(collection(db, 'chats', groupId, 'messages'));
+  batch.set(
+    msgRef,
+    cleanFirestoreData({
+      id: msgRef.id,
+      chatId: groupId,
+      senderId: actorUid,
+      senderName: 'System',
+      text,
+      isSystem: true,
+      createdAt: serverTimestamp(),
+      timestamp: serverTimestamp(),
+      ...extraMeta
+    })
+  );
+  batch.set(
+    doc(db, 'chats', groupId),
+    cleanFirestoreData({
+      lastMessage: text,
+      lastMessageText: text,
+      lastSenderId: actorUid,
+      lastMessageAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    }),
+    { merge: true }
+  );
+}
+
+/**
+ * Creates a new group chat in `chats/{groupId}` with an initial creation system message.
+ */
+export async function createGroupChat({
+  creatorUid,
+  creatorName,
+  groupName,
+  memberUids = [],
+  photoURL = ''
+}) {
+  const cleanCreator = String(creatorUid || '').trim();
+  const cleanName = String(groupName || '').trim().slice(0, 80);
+  const safeCreatorName = String(creatorName || 'Someone').trim() || 'Someone';
+
+  if (!cleanCreator) throw new Error('You must be signed in to create a group.');
+  if (!cleanName) throw new Error('Please enter a group name.');
+
+  const uniqueMembers = Array.from(
+    new Set([
+      cleanCreator,
+      ...(Array.isArray(memberUids) ? memberUids.map((u) => String(u || '').trim()).filter(Boolean) : [])
+    ])
+  );
+  if (uniqueMembers.length < 2) {
+    throw new Error('Please pick at least one other member.');
+  }
+
+  const groupId = `group_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const nowMs = Date.now();
+  const joinedAt = {};
+  const unread = {};
+  uniqueMembers.forEach((uid, idx) => {
+    joinedAt[uid] = nowMs + idx;
+    unread[uid] = uid === cleanCreator ? 0 : 1;
+  });
+
+  const creationText = `${safeCreatorName} created this group`;
+  const batch = writeBatch(db);
+  batch.set(
+    doc(db, 'chats', groupId),
+    cleanFirestoreData({
+      id: groupId,
+      type: 'group',
+      isGroup: true,
+      name: cleanName,
+      photoURL: String(photoURL || '').trim(),
+      members: uniqueMembers,
+      participants: uniqueMembers,
+      admins: [cleanCreator],
+      createdBy: cleanCreator,
+      joinedAt,
+      settings: {
+        onlyAdminsCanAdd: true,
+        onlyAdminsCanLeave: false
+      },
+      unread,
+      unreadCounts: unread,
+      lastMessageAction: 'created',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      lastMessageAt: serverTimestamp(),
+      lastMessage: creationText,
+      lastMessageText: creationText,
+      lastSenderId: cleanCreator
+    })
+  );
+
+  appendGroupSystemMessage(batch, groupId, cleanCreator, creationText, {
+    systemAction: 'created'
+  });
+
+  await batch.commit();
+  return groupId;
+}
+
+/**
+ * Sends a message to a group chat (members only, checked in app code).
+ * Returns recipients list (other members only) for push delivery via /api/notify.
+ */
+export async function sendGroupMessage({
+  groupId,
+  senderUid,
+  senderName,
+  senderEmail = '',
+  text = '',
+  extraFields = {}
+}) {
+  const cleanGroupId = String(groupId || '').trim();
+  const cleanSender = String(senderUid || '').trim();
+  const trimmedText = typeof text === 'string' ? text.trim() : '';
+
+  const hasMediaAttachment = Boolean(
+    extraFields &&
+      (extraFields.mediaUrl ||
+        extraFields.audioUrl ||
+        extraFields.gifUrl ||
+        extraFields.type === 'sticker' ||
+        extraFields.stickerId ||
+        extraFields.stickerUrl ||
+        (Array.isArray(extraFields.mediaUrls) && extraFields.mediaUrls.length > 0))
+  );
+
+  if (!isGroupChatId(cleanGroupId) || !cleanSender) {
+    throw new Error('Missing group or sender details.');
+  }
+  if (!trimmedText && !hasMediaAttachment) {
+    return null;
+  }
+
+  const groupRef = doc(db, 'chats', cleanGroupId);
+  const groupSnap = await getDoc(groupRef);
+  if (!groupSnap.exists()) {
+    throw new Error('This group no longer exists.');
+  }
+  const groupData = groupSnap.data() || {};
+  const members = Array.isArray(groupData.members) ? groupData.members : [];
+  if (!members.includes(cleanSender)) {
+    throw new Error('Only group members can send messages here.');
+  }
+
+  const recipients = members.filter((uid) => uid && uid !== cleanSender);
+  const previewText = getMessagePreviewText(trimmedText, extraFields);
+  const {
+    id: preferredMsgIdRaw,
+    lastMessagePreview,
+    chatMetaExtra,
+    ...messageExtra
+  } = extraFields || {};
+
+  const expiresAtMs =
+    typeof messageExtra?.expiresAtMs === 'number' && Number.isFinite(messageExtra.expiresAtMs)
+      ? messageExtra.expiresAtMs
+      : null;
+
+  const unreadPatch = {};
+  recipients.forEach((uid) => {
+    unreadPatch[uid] = increment(1);
+  });
+
+  const messagesColRef = collection(db, 'chats', cleanGroupId, 'messages');
+  const preferredMsgId =
+    typeof preferredMsgIdRaw === 'string' && preferredMsgIdRaw.trim()
+      ? preferredMsgIdRaw.trim()
+      : '';
+  const msgDocRef = preferredMsgId ? doc(messagesColRef, preferredMsgId) : doc(messagesColRef);
+
+  const batch = writeBatch(db);
+  batch.set(
+    groupRef,
+    cleanFirestoreData({
+      lastMessage: previewText,
+      lastMessageText: previewText,
+      lastMessageExpiresAtMs: expiresAtMs,
+      lastMessageAction: 'message',
+      lastSenderId: cleanSender,
+      lastMessageAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      ...(recipients.length > 0
+        ? {
+            unread: unreadPatch,
+            unreadCounts: unreadPatch
+          }
+        : {}),
+      ...(chatMetaExtra && typeof chatMetaExtra === 'object' ? chatMetaExtra : {})
+    }),
+    { merge: true }
+  );
+
+  batch.set(
+    msgDocRef,
+    cleanFirestoreData({
+      ...messageExtra,
+      id: msgDocRef.id,
+      chatId: cleanGroupId,
+      from: cleanSender,
+      senderId: cleanSender,
+      senderName: String(senderName || 'Member').trim() || 'Member',
+      senderEmail: String(senderEmail || '').trim(),
+      text: trimmedText,
+      members,
+      participants: members,
+      createdAt: serverTimestamp(),
+      timestamp: serverTimestamp()
+    })
+  );
+
+  await batch.commit();
+  return { msgDocRef, groupData, recipients };
+}
+
+/**
+ * Adds one or more users to a group (enforces `onlyAdminsCanAdd` in app code).
+ */
+export async function addGroupMembers({
+  groupId,
+  actorUid,
+  actorName,
+  usersToAdd = []
+}) {
+  const cleanGroupId = String(groupId || '').trim();
+  const groupRef = doc(db, 'chats', cleanGroupId);
+  const snap = await getDoc(groupRef);
+  if (!snap.exists()) throw new Error('Group not found.');
+
+  const group = snap.data() || {};
+  const members = Array.isArray(group.members) ? group.members : [];
+  const admins = Array.isArray(group.admins) ? group.admins : [];
+  const onlyAdminsCanAdd = group.settings?.onlyAdminsCanAdd !== false;
+
+  if (!members.includes(actorUid)) {
+    throw new Error('Only group members can add people.');
+  }
+  if (onlyAdminsCanAdd && !admins.includes(actorUid)) {
+    throw new Error('Only admins can add people to this group.');
+  }
+
+  const freshUsers = usersToAdd.filter((u) => u && u.id && !members.includes(u.id));
+  if (freshUsers.length === 0) return;
+
+  const nowMs = Date.now();
+  const joinedPatch = {};
+  const newUids = [];
+  freshUsers.forEach((u, i) => {
+    newUids.push(u.id);
+    joinedPatch[u.id] = nowMs + i;
+  });
+
+  const namesList = freshUsers.map((u) => u.name || 'someone').join(', ');
+  const batch = writeBatch(db);
+  batch.set(
+    groupRef,
+    {
+      members: arrayUnion(...newUids),
+      participants: arrayUnion(...newUids),
+      joinedAt: joinedPatch,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+  appendGroupSystemMessage(batch, cleanGroupId, actorUid, `${actorName || 'Someone'} added ${namesList}`, {
+    systemAction: 'member_added'
+  });
+  await batch.commit();
+}
+
+/**
+ * Removes a member from a group (admin only; creator cannot be removed).
+ */
+export async function removeGroupMember({
+  groupId,
+  actorUid,
+  actorName,
+  targetUid,
+  targetName
+}) {
+  const cleanGroupId = String(groupId || '').trim();
+  const groupRef = doc(db, 'chats', cleanGroupId);
+  const snap = await getDoc(groupRef);
+  if (!snap.exists()) throw new Error('Group not found.');
+
+  const group = snap.data() || {};
+  const admins = Array.isArray(group.admins) ? group.admins : [];
+  if (!admins.includes(actorUid)) {
+    throw new Error('Only admins can remove members.');
+  }
+  if (targetUid === group.createdBy) {
+    throw new Error('The group creator cannot be removed.');
+  }
+
+  const batch = writeBatch(db);
+  batch.set(
+    groupRef,
+    {
+      members: arrayRemove(targetUid),
+      participants: arrayRemove(targetUid),
+      admins: arrayRemove(targetUid),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+  appendGroupSystemMessage(
+    batch,
+    cleanGroupId,
+    actorUid,
+    `${actorName || 'Admin'} removed ${targetName || 'a member'}`,
+    { systemAction: 'member_removed' }
+  );
+  await batch.commit();
+}
+
+/**
+ * Grants or revokes admin status for another group member (admin only).
+ */
+export async function toggleGroupAdmin({
+  groupId,
+  actorUid,
+  actorName,
+  targetUid,
+  targetName,
+  makeAdmin
+}) {
+  const cleanGroupId = String(groupId || '').trim();
+  const groupRef = doc(db, 'chats', cleanGroupId);
+  const snap = await getDoc(groupRef);
+  if (!snap.exists()) throw new Error('Group not found.');
+
+  const group = snap.data() || {};
+  const members = Array.isArray(group.members) ? group.members : [];
+  const admins = Array.isArray(group.admins) ? group.admins : [];
+
+  if (!admins.includes(actorUid)) {
+    throw new Error('Only admins can change admin permissions.');
+  }
+  if (!members.includes(targetUid)) {
+    throw new Error('That user is not in this group.');
+  }
+  if (!makeAdmin && targetUid === group.createdBy) {
+    throw new Error('The group creator must stay an admin.');
+  }
+
+  const text = makeAdmin
+    ? `${actorName || 'Admin'} made ${targetName || 'a member'} an admin`
+    : `${actorName || 'Admin'} removed ${targetName || 'a member'} as admin`;
+
+  const batch = writeBatch(db);
+  batch.set(
+    groupRef,
+    {
+      admins: makeAdmin ? arrayUnion(targetUid) : arrayRemove(targetUid),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+  appendGroupSystemMessage(batch, cleanGroupId, actorUid, text, {
+    systemAction: makeAdmin ? 'admin_added' : 'admin_removed'
+  });
+  await batch.commit();
+}
+
+/**
+ * Lets a user leave a group (enforces `onlyAdminsCanLeave` in app code).
+ * If the last admin leaves, promotes the oldest remaining member to admin.
+ */
+export async function leaveGroup({
+  groupId,
+  userUid,
+  userName,
+  resolveName
+}) {
+  const cleanGroupId = String(groupId || '').trim();
+  const groupRef = doc(db, 'chats', cleanGroupId);
+  const snap = await getDoc(groupRef);
+  if (!snap.exists()) throw new Error('Group not found.');
+
+  const group = snap.data() || {};
+  const members = Array.isArray(group.members) ? group.members : [];
+  const admins = Array.isArray(group.admins) ? group.admins : [];
+  const joinedAt = group.joinedAt && typeof group.joinedAt === 'object' ? group.joinedAt : {};
+  const onlyAdminsCanLeave = Boolean(group.settings?.onlyAdminsCanLeave);
+
+  if (!members.includes(userUid)) {
+    throw new Error('You are not a member of this group.');
+  }
+  if (onlyAdminsCanLeave && !admins.includes(userUid)) {
+    throw new Error('Only admins can leave this group.');
+  }
+
+  const remainingMembers = members.filter((uid) => uid !== userUid);
+  const remainingAdmins = admins.filter((uid) => uid !== userUid);
+
+  let promotedUid = '';
+  if (remainingMembers.length > 0 && remainingAdmins.length === 0) {
+    const sorted = [...remainingMembers].sort((a, b) => {
+      const ta = Number(joinedAt[a] ?? Number.MAX_SAFE_INTEGER);
+      const tb = Number(joinedAt[b] ?? Number.MAX_SAFE_INTEGER);
+      return ta - tb;
+    });
+    promotedUid = sorted[0];
+  }
+
+  const batch = writeBatch(db);
+  batch.set(
+    groupRef,
+    {
+      members: remainingMembers,
+      participants: remainingMembers,
+      admins: promotedUid ? [promotedUid] : remainingAdmins,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+
+  appendGroupSystemMessage(batch, cleanGroupId, userUid, `${userName || 'Someone'} left`, {
+    systemAction: 'member_left'
+  });
+
+  if (promotedUid) {
+    const promotedName = typeof resolveName === 'function' ? resolveName(promotedUid) : 'A member';
+    appendGroupSystemMessage(
+      batch,
+      cleanGroupId,
+      userUid,
+      `${promotedName || 'A member'} is now an admin`,
+      { systemAction: 'admin_auto_promoted' }
+    );
+  }
+
+  await batch.commit();
+  return { promotedUid };
+}
+
+/**
+ * Updates group admin settings (admin only in app code).
+ */
+export async function updateGroupSettings({
+  groupId,
+  actorUid,
+  settingsPatch = {}
+}) {
+  const cleanGroupId = String(groupId || '').trim();
+  const groupRef = doc(db, 'chats', cleanGroupId);
+  const snap = await getDoc(groupRef);
+  if (!snap.exists()) throw new Error('Group not found.');
+
+  const group = snap.data() || {};
+  const admins = Array.isArray(group.admins) ? group.admins : [];
+  if (!admins.includes(actorUid)) {
+    throw new Error('Only admins can change group settings.');
+  }
+
+  const nextSettings = {
+    onlyAdminsCanAdd: group.settings?.onlyAdminsCanAdd !== false,
+    onlyAdminsCanLeave: Boolean(group.settings?.onlyAdminsCanLeave),
+    ...settingsPatch
+  };
+
+  await setDoc(
+    groupRef,
+    {
+      settings: nextSettings,
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+  return nextSettings;
+}
+
+export const DISAPPEARING_OPTIONS = [
+  { seconds: 0, label: 'Off' },
+  { seconds: 86400, label: '24 hours' },
+  { seconds: 432000, label: '5 days' },
+  { seconds: 604800, label: '1 week' },
+  { seconds: 2592000, label: '30 days' }
+];
+
+export function getDisappearingLabel(seconds) {
+  const n = Number(seconds || 0);
+  const match = DISAPPEARING_OPTIONS.find((opt) => opt.seconds === n);
+  return match ? match.label : 'Off';
+}
+
+/**
+ * Sets disappearing messages duration for a DM or group chat and logs a centered system line.
+ */
+export async function setDisappearingMessages({
+  chatId,
+  durationSec,
+  actorUid,
+  actorName
+}) {
+  const cleanChatId = String(chatId || '').trim();
+  const cleanActor = String(actorUid || '').trim();
+  if (!cleanChatId || !cleanActor) {
+    throw new Error('Missing chat or user details.');
+  }
+  const safeDuration = DISAPPEARING_OPTIONS.some((o) => o.seconds === Number(durationSec))
+    ? Number(durationSec)
+    : 0;
+  const label = getDisappearingLabel(safeDuration);
+  const who = String(actorName || 'Someone').trim() || 'Someone';
+  const systemText =
+    safeDuration > 0
+      ? `${who} turned on disappearing messages (${label})`
+      : `${who} turned off disappearing messages`;
+
+  const chatRef = doc(db, 'chats', cleanChatId);
+  const batch = writeBatch(db);
+  batch.set(
+    chatRef,
+    {
+      disappearingDurationSec: safeDuration,
+      disappearingUpdatedBy: cleanActor,
+      disappearingUpdatedAt: new Date().toISOString(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+
+  appendGroupSystemMessage(batch, cleanChatId, cleanActor, systemText, {
+    systemAction: 'disappearing_changed'
+  });
+
+  await batch.commit();
+  return safeDuration;
+}
+
+/**
+ * Deletes expired messages (expiresAtMs <= now) from a chat in a bounded batch.
+ * Safe to call when opening a chat or inbox.
+ */
+export async function purgeExpiredMessages(chatId) {
+  const cleanChatId = String(chatId || '').trim();
+  if (!cleanChatId) return 0;
+
+  const nowMs = Date.now();
+  const messagesCol = collection(db, 'chats', cleanChatId, 'messages');
+  let expiredDocs = [];
+
+  try {
+    const q = query(messagesCol, where('expiresAtMs', '<=', nowMs), limit(100));
+    const snap = await getDocs(q);
+    expiredDocs = snap.docs;
+  } catch {
+    // Fallback if field/index isn't ready yet: bounded recent scan
+    try {
+      const snap = await getDocs(query(messagesCol, orderBy('createdAt', 'asc'), limit(100)));
+      expiredDocs = snap.docs.filter((d) => {
+        const data = d.data() || {};
+        const expMs =
+          typeof data.expiresAtMs === 'number'
+            ? data.expiresAtMs
+            : data.expiresAt
+            ? Date.parse(data.expiresAt)
+            : NaN;
+        return Number.isFinite(expMs) && expMs <= nowMs;
+      });
+    } catch {
+      return 0;
+    }
+  }
+
+  if (expiredDocs.length === 0) return 0;
+
+  const batch = writeBatch(db);
+  expiredDocs.slice(0, 100).forEach((d) => {
+    batch.delete(d.ref);
+  });
+  await batch.commit();
+  return Math.min(100, expiredDocs.length);
+}
+

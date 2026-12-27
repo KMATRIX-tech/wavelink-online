@@ -82,8 +82,8 @@ const VOICE_PERSONAS: { id: WelinkVoicePersona; label: string; desc: string; pit
 ];
 
 const LIVE_VOICE_STARTERS = [
-  'Hey WELINK, I have an upgrade idea for Kelyx',
-  'Hey WELINK, give me 3 viral reel ideas!',
+  'Hey Lyx, I have an upgrade idea for Kelyx',
+  'Hey Lyx, give me 3 viral reel ideas!',
   'How do I grow my followers on Kelyx?',
   'Explain Kelyx Pro and Blue Star perks',
   'Help me brainstorm a caption for my Spark',
@@ -173,7 +173,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
   const getWelcomeTurn = (): ChatTurn => ({
     id: 'welcome',
     role: 'model',
-    text: `Hi **${userProfile?.displayName || currentUser?.displayName || 'Friend'}**! I'm **WELINK**, your Kelyx AI Community Guide.\n\n* Ask me anything about Kelyx features\n* Brainstorm post captions and reel ideas\n* Switch tabs above to create AI images or talk live by voice!`,
+    text: `Hi, I'm Lyx. How can I help?`,
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   });
 
@@ -564,7 +564,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
           setChatError(
             fallbackErr.message ||
               streamErr.message ||
-              'WELINK Chat is taking a quick breather. Please try again in a moment.'
+              'Lyx is taking a quick breather. Please try again in a moment.'
           );
         }
       }
@@ -948,7 +948,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
             // Greet user on initial connection if transcript is empty
             if (voiceTranscriptsRef.current.length === 0) {
               const userName = userProfile?.displayName?.split(' ')[0] || currentUser?.displayName?.split(' ')[0] || 'Friend';
-              const greeting = `Hi ${userName}! I'm WELINK, live and ready to talk. Ask me anything about Kelyx, content ideas, or community growth!`;
+              const greeting = `Hi, I'm Lyx. How can I help?`;
               setVoiceTranscripts([
                 {
                   role: 'model',
@@ -1131,7 +1131,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="font-extrabold text-base tracking-tight text-[var(--text-primary,#1C1917)] leading-none truncate">
-                  WELINK AI
+                  Lyx
                 </h2>
                 {isProEffective && (
                   <span className="text-[10px] font-bold text-[#0D9488] bg-[#CCFBF1] px-2 py-0.5 rounded-full shrink-0">
@@ -1151,14 +1151,14 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
             type="button"
             onClick={onClose}
             className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--text-secondary,#78716C)] hover:text-[var(--text-primary,#1C1917)] hover:bg-[var(--bg-canvas,#FAF7F2)] transition active:scale-95 shrink-0"
-            title="Close WELINK"
-            aria-label="Close WELINK"
+            title="Close Lyx"
+            aria-label="Close Lyx"
           >
             <X size={20} />
           </button>
         </div>
 
-        {/* Top-Level Switcher: "Assistant" | "Admin Updates" */}
+        {/* Top-Level Switcher: "Lyx" | "Admin Updates" */}
         <div className="px-3 py-2 bg-[var(--bg-surface,#FFFFFF)] border-b border-[var(--border-hairline,#EFECE6)] flex items-center gap-2 shrink-0">
           <button
             type="button"
@@ -1170,7 +1170,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
             }`}
           >
             <Sparkles size={15} />
-            <span>Assistant</span>
+            <span>Lyx</span>
           </button>
 
           <button
@@ -1555,7 +1555,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
               <div className="px-4 py-2 bg-[var(--bg-subtle,#F5F1EA)] border-b border-[var(--border-hairline,#EFECE6)] flex items-center justify-between gap-2 text-[11px]">
                 <span className="font-bold text-[var(--text-secondary,#78716C)] flex items-center gap-1">
                   <Bot size={13} className="text-[var(--accent-primary,#2563EB)]" />
-                  WELINK Style:
+                  Lyx Style:
                 </span>
                 <div className="flex items-center gap-1">
                   <button
@@ -1596,7 +1596,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                       type="button"
                       onClick={handleClearDrawerChat}
                       className="ml-1 px-2 py-1 rounded-xl text-[var(--text-secondary,#78716C)] hover:text-rose-600 hover:bg-white/60 font-bold flex items-center gap-1 transition"
-                      title="Reset WELINK drawer conversation"
+                      title="Reset Lyx conversation"
                     >
                       <RotateCcw size={11} />
                       <span>Reset</span>
@@ -1623,7 +1623,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                         <div className="flex items-center justify-between gap-2 mb-1.5 text-[11px] font-extrabold text-[var(--accent-primary,#2563EB)] uppercase tracking-wider">
                           <span className="flex items-center gap-1.5">
                             <Waves size={12} />
-                            <span>WELINK Guide</span>
+                            <span>Lyx</span>
                           </span>
                           {turn.fromCache && (
                             <span
@@ -1660,7 +1660,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                   <div className="flex justify-start">
                     <div className="bg-white border border-[var(--border-hairline,#EFECE6)] rounded-2xl rounded-bl-sm px-4 py-3 flex items-center gap-2 text-xs font-bold text-[var(--text-secondary,#78716C)] shadow-2xs">
                       <Loader2 size={14} className="animate-spin text-[var(--accent-primary,#2563EB)]" />
-                      <span>WELINK is thinking...</span>
+                      <span>Lyx is thinking...</span>
                     </div>
                   </div>
                 )}
@@ -1722,14 +1722,14 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                   type="text"
                   value={chatInput}
                   onChange={handleChatInputChange}
-                  placeholder="Ask WELINK anything..."
+                  placeholder="Ask Lyx anything..."
                   className="flex-1 min-h-[46px] px-4 py-2.5 rounded-2xl bg-[var(--bg-canvas,#FAF7F2)] border border-[var(--border-hairline,#EFECE6)] text-sm text-[var(--text-primary,#1C1917)] placeholder:text-[var(--text-secondary,#78716C)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary,#2563EB)]"
                 />
                 <button
                   type="submit"
                   disabled={!chatInput.trim() || isChatLoading}
                   className="min-w-[46px] min-h-[46px] px-4 rounded-2xl bg-[var(--accent-primary,#2563EB)] hover:opacity-95 disabled:opacity-40 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-xs"
-                  title="Send to WELINK"
+                  title="Send to Lyx"
                 >
                   <Send size={17} />
                 </button>
@@ -1869,7 +1869,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                 <div className="bg-white rounded-3xl p-4 border border-[var(--border-hairline,#EFECE6)] shadow-xs space-y-3">
                   <img
                     src={generatedImageUrl}
-                    alt="Created with WELINK"
+                    alt="Created with Lyx"
                     loading="lazy"
                     className="w-full rounded-2xl object-contain max-h-80 bg-[var(--bg-canvas,#FAF7F2)]"
                   />
@@ -1896,7 +1896,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
               <div className="px-4 py-2.5 bg-[var(--bg-subtle,#F5F1EA)] border-b border-[var(--border-hairline,#EFECE6)] flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--text-secondary,#78716C)]">
                   <Radio size={13} className="text-[#0D9488]" />
-                  <span>WELINK Voice:</span>
+                  <span>Lyx Voice:</span>
                 </div>
                 <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
                   {VOICE_PERSONAS.map((persona) => (
@@ -1945,7 +1945,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                           ? isMicMuted
                             ? 'Mic Muted'
                             : isWelinkSpeaking
-                            ? 'WELINK Speaking'
+                            ? 'Lyx Speaking'
                             : 'Live & Listening'
                           : 'Ready to Talk'}
                       </span>
@@ -2021,7 +2021,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                         {isWelinkSpeaking ? <Volume2 size={24} /> : <Waves size={24} />}
                       </div>
                       <span className="text-[11px] font-bold text-[#0D9488]">
-                        WELINK ({selectedVoice})
+                        Lyx ({selectedVoice})
                       </span>
                     </div>
                   </div>
@@ -2030,21 +2030,21 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                   <div>
                     <h3 className="text-base font-extrabold text-[var(--text-primary,#1C1917)]">
                       {isWelinkSpeaking
-                        ? 'WELINK is talking to you...'
+                        ? 'Lyx is talking to you...'
                         : isWelinkThinkingVoice
-                        ? 'WELINK is thinking...'
+                        ? 'Lyx is thinking...'
                         : isVoiceActive
                         ? isMicMuted
                           ? 'Microphone is muted'
                           : 'Listening to your voice...'
                         : isVoiceConnecting
                         ? 'Connecting Live Voice...'
-                        : 'Talk Live with WELINK'}
+                        : 'Talk Live with Lyx'}
                     </h3>
                     <p className="text-xs text-[var(--text-secondary,#78716C)] max-w-xs mx-auto mt-1 leading-relaxed">
                       {isVoiceActive
-                        ? 'Speak naturally into your mic, or tap a topic below to talk with WELINK in real time.'
-                        : 'Start a live two-way voice conversation with WELINK for instant ideas, advice, and community help.'}
+                        ? 'Speak naturally into your mic, or tap a topic below to talk with Lyx in real time.'
+                        : 'Start a live two-way voice conversation with Lyx for instant ideas, advice, and community help.'}
                     </p>
                   </div>
 
@@ -2120,7 +2120,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                       ) : (
                         <>
                           <PhoneCall size={18} />
-                          <span>Start Live Talking with WELINK</span>
+                          <span>Start Live Talking with Lyx</span>
                         </>
                       )}
                     </button>
@@ -2136,11 +2136,11 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                   )}
                 </div>
 
-                {/* Quick Voice Conversation Starters (Tap to say out loud to WELINK) */}
+                {/* Quick Voice Conversation Starters (Tap to say out loud to Lyx) */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between px-1">
                     <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-secondary,#78716C)]">
-                      Tap a topic to talk out loud with WELINK
+                      Tap a topic to talk out loud with Lyx
                     </span>
                   </div>
                   <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
@@ -2197,7 +2197,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                                   t.role === 'user' ? 'text-blue-100' : 'text-[#0D9488]'
                                 }`}
                               >
-                                {t.role === 'user' ? 'You (Voice)' : `WELINK (${selectedVoice})`}
+                                {t.role === 'user' ? 'You (Voice)' : `Lyx (${selectedVoice})`}
                               </span>
                               {t.role === 'model' && (
                                 <button
@@ -2239,7 +2239,7 @@ export const WelinkAssistantDrawer: React.FC<WelinkAssistantDrawerProps> = ({
                   type="text"
                   value={voiceQuickInput}
                   onChange={(e) => setVoiceQuickInput(e.target.value)}
-                  placeholder="Or type something for WELINK to answer out loud..."
+                  placeholder="Or type something for Lyx to answer out loud..."
                   className="flex-1 min-h-[44px] px-3.5 py-2 rounded-2xl bg-[var(--bg-canvas,#FAF7F2)] border border-[var(--border-hairline,#EFECE6)] text-xs sm:text-sm text-[var(--text-primary,#1C1917)] placeholder:text-[var(--text-secondary,#78716C)] focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
                 />
                 <button

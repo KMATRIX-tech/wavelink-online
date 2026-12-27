@@ -19,6 +19,10 @@ html[data-theme="ocean"] {
   --accent-primary: #2563EB;
   --accent-secondary: #0D9488;
   --accent-highlight: #F59E0B;
+  --accent-soft: #EFF6FF;
+  --accent-ring: rgba(37, 99, 235, 0.35);
+  --accent-text: #1D4ED8;
+  --accent-on-primary: #FFFFFF;
   --nav-bg: rgba(15, 23, 42, 0.92);
   --nav-text: #F8FAFC;
   --theme-bg-image: linear-gradient(160deg, #EAF4FF 0%, #F4FBFF 48%, #ECFEFF 100%);
@@ -35,9 +39,13 @@ html[data-theme-mode="dark"] {
   --text-primary: #F8FAFC;
   --text-secondary: #CBD5E1;
   --border-hairline: rgba(148, 163, 184, 0.22);
-  --accent-primary: #3B82F6;
+  --accent-primary: #2563EB;
   --accent-secondary: #14B8A6;
   --accent-highlight: #FBBF24;
+  --accent-soft: #13233F;
+  --accent-ring: rgba(96, 165, 250, 0.45);
+  --accent-text: #60A5FA;
+  --accent-on-primary: #FFFFFF;
   --nav-bg: rgba(9, 13, 22, 0.96);
   --nav-text: #F8FAFC;
   --theme-bg-image: linear-gradient(160deg, #070B14 0%, #0B1222 50%, #09131F 100%);
@@ -235,6 +243,23 @@ html[data-theme-mode="dark"] {
 .wavelink-tab-fade-in {
   animation: wavelink-tab-fade-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: opacity;
+}
+
+@keyframes lyx-watermark-drift {
+  0% {
+    transform: translate3d(-12%, -4%, 0) rotate(-14deg);
+  }
+  50% {
+    transform: translate3d(8%, 6%, 0) rotate(-14deg);
+  }
+  100% {
+    transform: translate3d(-12%, -4%, 0) rotate(-14deg);
+  }
+}
+
+.lyx-watermark-drift {
+  animation: lyx-watermark-drift 14s ease-in-out infinite;
+  will-change: transform;
 }
 
 /* Main viewport column on mobile (< 768px) */
@@ -2768,7 +2793,7 @@ html[data-simple-mode="true"] textarea {
 .wavelink-share-overlay {
   position: fixed;
   inset: 0;
-  z-index: 95;
+  z-index: 9990;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -2776,6 +2801,7 @@ html[data-simple-mode="true"] textarea {
   background-color: rgba(12, 10, 9, 0.42);
   transition: opacity 240ms ease;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .wavelink-comments-sheet {
@@ -2804,7 +2830,7 @@ html[data-simple-mode="true"] textarea {
     top: var(--vv-offset-top, 0px);
     left: 0;
     right: 0;
-    bottom: auto;
+    bottom: 0;
     height: var(--vv-height, 100dvh);
     max-height: var(--vv-height, 100dvh);
   }
@@ -2815,7 +2841,7 @@ html[data-simple-mode="true"] textarea {
   }
 
   html[data-keyboard-open="true"] .wavelink-comments-sheet {
-    height: calc(var(--vv-height, 100dvh) - env(safe-area-inset-top, 0px) - 0.25rem);
+    height: min(75dvh, calc(var(--vv-height, 100dvh) - env(safe-area-inset-top, 0px) - 0.25rem));
     max-height: calc(var(--vv-height, 100dvh) - env(safe-area-inset-top, 0px) - 0.25rem);
   }
 
@@ -6066,6 +6092,196 @@ html.dark .wavelink-home-dark .wavelink-feed-vivid-bg {
 }
 
 /* ============================================================================
+   APP COLOR THEMES (Pure CSS color variables only — zero images/blur/animation)
+   All accents verified >= 5.0:1 against #FFFFFF for buttons, tabs & badges.
+   Christmas theme remains a separate temporary theme that takes precedence.
+   ============================================================================ */
+
+/* Rose */
+html[data-color-theme="rose"]:not([data-christmas="true"]) {
+  --accent-primary: #C81E51;
+  --accent-secondary: #9F1239;
+  --accent-soft: #FFF1F4;
+  --accent-ring: rgba(200, 30, 81, 0.35);
+  --accent-text: #BE123C;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(200, 30, 81, 0.16);
+}
+html[data-color-theme="rose"].dark:not([data-christmas="true"]),
+html[data-color-theme="rose"][data-theme="midnight"]:not([data-christmas="true"]) {
+  --accent-primary: #C81E51;
+  --accent-secondary: #9F1239;
+  --accent-soft: #31121D;
+  --accent-ring: rgba(253, 164, 175, 0.45);
+  --accent-text: #FDA4AF;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(253, 164, 175, 0.2);
+}
+
+/* Lavender */
+html[data-color-theme="lavender"]:not([data-christmas="true"]) {
+  --accent-primary: #6D28D9;
+  --accent-secondary: #5B21B6;
+  --accent-soft: #F5F3FF;
+  --accent-ring: rgba(109, 40, 217, 0.35);
+  --accent-text: #5B21B6;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(109, 40, 217, 0.16);
+}
+html[data-color-theme="lavender"].dark:not([data-christmas="true"]),
+html[data-color-theme="lavender"][data-theme="midnight"]:not([data-christmas="true"]) {
+  --accent-primary: #6D28D9;
+  --accent-secondary: #5B21B6;
+  --accent-soft: #22163B;
+  --accent-ring: rgba(196, 181, 253, 0.45);
+  --accent-text: #C4B5FD;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(196, 181, 253, 0.2);
+}
+
+/* Mint */
+html[data-color-theme="mint"]:not([data-christmas="true"]) {
+  --accent-primary: #047857;
+  --accent-secondary: #0F766E;
+  --accent-soft: #ECFDF5;
+  --accent-ring: rgba(4, 120, 87, 0.35);
+  --accent-text: #065F46;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(4, 120, 87, 0.16);
+}
+html[data-color-theme="mint"].dark:not([data-christmas="true"]),
+html[data-color-theme="mint"][data-theme="midnight"]:not([data-christmas="true"]) {
+  --accent-primary: #047857;
+  --accent-secondary: #0F766E;
+  --accent-soft: #0F2922;
+  --accent-ring: rgba(52, 211, 153, 0.45);
+  --accent-text: #34D399;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(52, 211, 153, 0.2);
+}
+
+/* Ocean */
+html[data-color-theme="ocean"]:not([data-christmas="true"]) {
+  --accent-primary: #0369A1;
+  --accent-secondary: #0E7490;
+  --accent-soft: #F0F9FF;
+  --accent-ring: rgba(3, 105, 161, 0.35);
+  --accent-text: #075985;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(3, 105, 161, 0.16);
+}
+html[data-color-theme="ocean"].dark:not([data-christmas="true"]),
+html[data-color-theme="ocean"][data-theme="midnight"]:not([data-christmas="true"]) {
+  --accent-primary: #0369A1;
+  --accent-secondary: #0E7490;
+  --accent-soft: #0E2638;
+  --accent-ring: rgba(56, 189, 248, 0.45);
+  --accent-text: #38BDF8;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(56, 189, 248, 0.2);
+}
+
+/* Sunset */
+html[data-color-theme="sunset"]:not([data-christmas="true"]) {
+  --accent-primary: #C2410C;
+  --accent-secondary: #B45309;
+  --accent-soft: #FFF7ED;
+  --accent-ring: rgba(194, 65, 12, 0.35);
+  --accent-text: #9A3412;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(194, 65, 12, 0.16);
+}
+html[data-color-theme="sunset"].dark:not([data-christmas="true"]),
+html[data-color-theme="sunset"][data-theme="midnight"]:not([data-christmas="true"]) {
+  --accent-primary: #C2410C;
+  --accent-secondary: #B45309;
+  --accent-soft: #311B10;
+  --accent-ring: rgba(251, 146, 60, 0.45);
+  --accent-text: #FB923C;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(251, 146, 60, 0.2);
+}
+
+/* Peach */
+html[data-color-theme="peach"]:not([data-christmas="true"]) {
+  --accent-primary: #BA4A33;
+  --accent-secondary: #9A3412;
+  --accent-soft: #FFF4EE;
+  --accent-ring: rgba(186, 74, 51, 0.35);
+  --accent-text: #9A3412;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(186, 74, 51, 0.16);
+}
+html[data-color-theme="peach"].dark:not([data-christmas="true"]),
+html[data-color-theme="peach"][data-theme="midnight"]:not([data-christmas="true"]) {
+  --accent-primary: #BA4A33;
+  --accent-secondary: #9A3412;
+  --accent-soft: #2E1B16;
+  --accent-ring: rgba(253, 180, 155, 0.45);
+  --accent-text: #FDB49B;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(253, 180, 155, 0.2);
+}
+
+/* Berry */
+html[data-color-theme="berry"]:not([data-christmas="true"]) {
+  --accent-primary: #86198F;
+  --accent-secondary: #701A75;
+  --accent-soft: #FDF4FF;
+  --accent-ring: rgba(134, 25, 143, 0.35);
+  --accent-text: #701A75;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(134, 25, 143, 0.16);
+}
+html[data-color-theme="berry"].dark:not([data-christmas="true"]),
+html[data-color-theme="berry"][data-theme="midnight"]:not([data-christmas="true"]) {
+  --accent-primary: #86198F;
+  --accent-secondary: #701A75;
+  --accent-soft: #2A1330;
+  --accent-ring: rgba(232, 121, 249, 0.45);
+  --accent-text: #E879F9;
+  --accent-on-primary: #FFFFFF;
+  --border-hairline: rgba(232, 121, 249, 0.2);
+}
+
+/* Keep Home dark surfaces respecting selected app color theme when Christmas is off */
+html[data-color-theme="rose"]:not([data-christmas="true"]) .wavelink-home-dark,
+html[data-color-theme="rose"]:not([data-christmas="true"]) .wavelink-header-home-dark {
+  --accent-primary: #C81E51;
+  --accent-secondary: #9F1239;
+}
+html[data-color-theme="lavender"]:not([data-christmas="true"]) .wavelink-home-dark,
+html[data-color-theme="lavender"]:not([data-christmas="true"]) .wavelink-header-home-dark {
+  --accent-primary: #6D28D9;
+  --accent-secondary: #5B21B6;
+}
+html[data-color-theme="mint"]:not([data-christmas="true"]) .wavelink-home-dark,
+html[data-color-theme="mint"]:not([data-christmas="true"]) .wavelink-header-home-dark {
+  --accent-primary: #047857;
+  --accent-secondary: #0F766E;
+}
+html[data-color-theme="ocean"]:not([data-christmas="true"]) .wavelink-home-dark,
+html[data-color-theme="ocean"]:not([data-christmas="true"]) .wavelink-header-home-dark {
+  --accent-primary: #0369A1;
+  --accent-secondary: #0E7490;
+}
+html[data-color-theme="sunset"]:not([data-christmas="true"]) .wavelink-home-dark,
+html[data-color-theme="sunset"]:not([data-christmas="true"]) .wavelink-header-home-dark {
+  --accent-primary: #C2410C;
+  --accent-secondary: #B45309;
+}
+html[data-color-theme="peach"]:not([data-christmas="true"]) .wavelink-home-dark,
+html[data-color-theme="peach"]:not([data-christmas="true"]) .wavelink-header-home-dark {
+  --accent-primary: #BA4A33;
+  --accent-secondary: #9A3412;
+}
+html[data-color-theme="berry"]:not([data-christmas="true"]) .wavelink-home-dark,
+html[data-color-theme="berry"]:not([data-christmas="true"]) .wavelink-header-home-dark {
+  --accent-primary: #86198F;
+  --accent-secondary: #701A75;
+}
+
+/* ============================================================================
    LIMITED-TIME CHRISTMAS THEME (Until Dec 31, 2026 23:59:59 local time)
    Scoped strictly to html[data-christmas="true"] — removing the attribute
    restores the exact original Light/Dark theme with zero leftover styles.
@@ -6082,6 +6298,10 @@ html[data-christmas="true"]:not(.dark):not([data-theme="midnight"]) {
   --accent-primary: #B3122A;
   --accent-secondary: #14532D;
   --accent-highlight: #F5C542;
+  --accent-soft: #FDF2F4;
+  --accent-ring: rgba(179, 18, 42, 0.35);
+  --accent-text: #991B1B;
+  --accent-on-primary: #FFFFFF;
   --nav-bg: rgba(20, 83, 45, 0.94);
   --nav-text: #FFFDF9;
   --theme-bg-image: linear-gradient(160deg, #FFFDF9 0%, #FBF6EE 55%, #F4F9F5 100%);
@@ -6099,6 +6319,10 @@ html[data-christmas="true"][data-theme-mode="dark"] {
   --accent-primary: #B3122A;
   --accent-secondary: #14532D;
   --accent-highlight: #F5C542;
+  --accent-soft: #2D1518;
+  --accent-ring: rgba(245, 197, 66, 0.45);
+  --accent-text: #FCA5A5;
+  --accent-on-primary: #FFFFFF;
   --nav-bg: rgba(13, 17, 16, 0.96);
   --nav-text: #FAF7F2;
   --theme-bg-image: linear-gradient(160deg, #0D1110 0%, #101A16 55%, #161113 100%);
@@ -6108,6 +6332,7 @@ html[data-christmas="true"][data-theme-mode="dark"] {
 html[data-christmas="true"] .wavelink-header-home-dark {
   --accent-primary: #B3122A;
   --accent-secondary: #14532D;
+  --accent-on-primary: #FFFFFF;
 }
 
 /* Thin repeating CSS Christmas lights strip along bottom edge of top header (zero extra DOM nodes) */

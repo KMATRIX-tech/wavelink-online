@@ -15,6 +15,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { usePresence } from '../context/PresenceContext';
 import { useTheme } from '../context/ThemeContext';
 import { getAvatar, isRealUserPhotoUrl, isPlaceholderAvatarUrl, recordDiscoveredUserAvatar } from '../firebase';
+import { useProfilePhotoViewer } from './ProfilePhotoViewer';
 import type { UserProfile } from '../types';
 
 export type AvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | number;
@@ -64,6 +65,8 @@ export interface AvatarProps {
   targetProfile?: Partial<UserProfile> | null;
   /** Subscribe to RTDB presence only while Avatar is near/in the viewport (default: true) */
   onlyWhenVisible?: boolean;
+  /** Disable tap-to-view full-screen photo viewer on this avatar instance */
+  disableViewer?: boolean;
   children?: React.ReactNode;
 }
 
@@ -115,6 +118,7 @@ export const Avatar: React.FC<AvatarProps> = ({
   priority = false,
   targetProfile,
   onlyWhenVisible = true,
+  disableViewer = false,
   children
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -124,6 +128,7 @@ export const Avatar: React.FC<AvatarProps> = ({
   const [showLongPressHint, setShowLongPressHint] = useState(false);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { isLiteMode } = useTheme();
+  const { openPhotoViewer } = useProfilePhotoViewer();
 
   const effectiveUid = (uid || targetProfile?.id || '').trim();
   const effectiveSrc =
@@ -249,14 +254,28 @@ export const Avatar: React.FC<AvatarProps> = ({
     }
   };
 
+  const canOpenViewer = !disableViewer && hasDisplayablePhoto;
+  const handleAvatarClick = (e: React.MouseEvent) => {
+    if (canOpenViewer) {
+      e.stopPropagation();
+      openPhotoViewer({
+        src: effectiveSrc,
+        alt,
+        displayName: safeLabel === 'User avatar' ? undefined : safeLabel
+      });
+      return;
+    }
+    onClick?.(e);
+  };
+
   return (
     <div
       ref={containerRef}
       className={`relative inline-flex items-center justify-center shrink-0 select-none ${
-        onClick ? 'cursor-pointer' : ''
+        onClick || canOpenViewer ? 'cursor-pointer' : ''
       } ${className}`}
       style={{ width: `${sizePx}px`, height: `${sizePx}px` }}
-      onClick={onClick}
+      onClick={onClick || canOpenViewer ? handleAvatarClick : undefined}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}

@@ -71,3 +71,73 @@ export function deleteMessageForEveryone(
   messageId: string,
   isLastMessage?: boolean
 ): Promise<void>;
+
+export function isGroupChatId(chatId?: string | null): boolean;
+
+export function createGroupChat(params: {
+  creatorUid: string;
+  creatorName: string;
+  groupName: string;
+  memberUids: string[];
+  photoURL?: string;
+}): Promise<string>;
+
+export function sendGroupMessage(params: {
+  groupId: string;
+  senderUid: string;
+  senderName: string;
+  senderEmail?: string;
+  text?: string;
+  extraFields?: Record<string, any>;
+}): Promise<{ msgDocRef: DocumentReference<DocumentData>; groupData: Record<string, any>; recipients: string[] } | null>;
+
+export function addGroupMembers(params: {
+  groupId: string;
+  actorUid: string;
+  actorName: string;
+  usersToAdd: Array<{ id: string; name: string }>;
+}): Promise<void>;
+
+export function removeGroupMember(params: {
+  groupId: string;
+  actorUid: string;
+  actorName: string;
+  targetUid: string;
+  targetName: string;
+}): Promise<void>;
+
+export function toggleGroupAdmin(params: {
+  groupId: string;
+  actorUid: string;
+  actorName: string;
+  targetUid: string;
+  targetName: string;
+  makeAdmin: boolean;
+}): Promise<void>;
+
+export function leaveGroup(params: {
+  groupId: string;
+  userUid: string;
+  userName: string;
+  resolveName?: (uid: string) => string;
+}): Promise<{ promotedUid: string }>;
+
+export function updateGroupSettings(params: {
+  groupId: string;
+  actorUid: string;
+  settingsPatch: { onlyAdminsCanAdd?: boolean; onlyAdminsCanLeave?: boolean };
+}): Promise<{ onlyAdminsCanAdd: boolean; onlyAdminsCanLeave: boolean }>;
+
+export const DISAPPEARING_OPTIONS: Array<{ seconds: number; label: string }>;
+
+export function getDisappearingLabel(seconds?: number | null): string;
+
+export function setDisappearingMessages(params: {
+  chatId: string;
+  durationSec: number;
+  actorUid: string;
+  actorName: string;
+}): Promise<number>;
+
+export function purgeExpiredMessages(chatId: string): Promise<number>;
+

@@ -2985,7 +2985,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                 AI Upgrades &amp; Feature Feedback
               </h2>
               <p className="text-xs sm:text-sm text-amber-100/90 mt-1">
-                Real suggestions, requests, and ideas collected autonomously by AI's Live Talks, WELINK AI Assistant, and Kelyx Support Bot. Review ideas, update their status, and add implementation notes as you ship upgrades!
+                Real suggestions, requests, and ideas collected autonomously by AI's Live Talks, Lyx, and Kelyx Support Bot. Review ideas, update their status, and add implementation notes as you ship upgrades!
               </p>
             </div>
 
@@ -3122,7 +3122,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                   {src === 'all'
                     ? 'All Sources'
                     : src === 'welink_ai'
-                    ? '🤖 WELINK AI'
+                    ? '🤖 Lyx'
                     : src === 'live_talk'
                     ? '🎙️ Live Talk'
                     : src === 'support_bot'
@@ -3176,7 +3176,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                       {/* Source Tag */}
                       <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-[#FAF7F2] border border-[#EFECE6] text-[#57534E] flex items-center gap-1">
                         {item.source === 'live_talk' && '🎙️ Live Voice / Talk'}
-                        {item.source === 'welink_ai' && '🤖 WELINK AI Chat'}
+                        {item.source === 'welink_ai' && '🤖 Lyx Chat'}
                         {item.source === 'support_bot' && '💬 Support Bot DM'}
                         {item.source === 'user_manual' && '✍️ Founder Idea'}
                       </span>
@@ -3351,7 +3351,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onReturnToFeed }
                   No Upgrade Ideas in Feedback Inbox Yet
                 </h3>
                 <p className="text-xs text-[#57534E] max-w-md mx-auto">
-                  When members talk to WELINK AI, speak in Live Talks voice mode, or ask questions to Kelyx Support Bot, platform upgrade ideas and feature suggestions will appear here automatically!
+                  When members talk to Lyx, speak in Live Talks voice mode, or ask questions to Kelyx Support Bot, platform upgrade ideas and feature suggestions will appear here automatically!
                 </p>
                 <button
                   type="button"

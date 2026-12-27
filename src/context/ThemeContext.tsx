@@ -80,6 +80,65 @@ const DARK_THEME_KEYWORDS = new Set([
   'obsidian'
 ]);
 
+export type AppColorThemeId =
+  | 'classic'
+  | 'rose'
+  | 'lavender'
+  | 'mint'
+  | 'ocean'
+  | 'sunset'
+  | 'peach'
+  | 'berry';
+
+export interface AppColorThemeMetadata {
+  id: AppColorThemeId;
+  label: string;
+  swatch: string;
+  secondary: string;
+  softLight: string;
+  softDark: string;
+}
+
+// All swatches maintain >= 5.0:1 contrast with white (#FFFFFF) button/bubble text.
+export const APP_COLOR_THEMES: AppColorThemeMetadata[] = [
+  { id: 'classic', label: 'Classic', swatch: '#2563EB', secondary: '#0D9488', softLight: '#EFF6FF', softDark: '#13233F' },
+  { id: 'rose', label: 'Rose', swatch: '#C81E51', secondary: '#9F1239', softLight: '#FFF1F4', softDark: '#31121D' },
+  { id: 'lavender', label: 'Lavender', swatch: '#6D28D9', secondary: '#5B21B6', softLight: '#F5F3FF', softDark: '#22163B' },
+  { id: 'mint', label: 'Mint', swatch: '#047857', secondary: '#0F766E', softLight: '#ECFDF5', softDark: '#0F2922' },
+  { id: 'ocean', label: 'Ocean', swatch: '#0369A1', secondary: '#0E7490', softLight: '#F0F9FF', softDark: '#0E2638' },
+  { id: 'sunset', label: 'Sunset', swatch: '#C2410C', secondary: '#B45309', softLight: '#FFF7ED', softDark: '#311B10' },
+  { id: 'peach', label: 'Peach', swatch: '#BA4A33', secondary: '#9A3412', softLight: '#FFF4EE', softDark: '#2E1B16' },
+  { id: 'berry', label: 'Berry', swatch: '#86198F', secondary: '#701A75', softLight: '#FDF4FF', softDark: '#2A1330' }
+];
+
+const COLOR_THEME_IDS = new Set<string>(APP_COLOR_THEMES.map((c) => c.id));
+const COLOR_THEME_STORAGE_KEY = 'kelyx_color_theme';
+
+export function normalizeColorTheme(raw?: string | null): AppColorThemeId {
+  const val = String(raw || '').trim().toLowerCase();
+  if (COLOR_THEME_IDS.has(val)) return val as AppColorThemeId;
+  return 'classic';
+}
+
+function readInitialColorTheme(): AppColorThemeId {
+  if (typeof window === 'undefined') return 'classic';
+  try {
+    return normalizeColorTheme(localStorage.getItem(COLOR_THEME_STORAGE_KEY));
+  } catch {
+    return 'classic';
+  }
+}
+
+function applyColorThemeToDocument(colorThemeId: AppColorThemeId): void {
+  if (typeof window === 'undefined') return;
+  const root = window.document.documentElement;
+  if (colorThemeId === 'classic') {
+    root.removeAttribute('data-color-theme');
+  } else {
+    root.setAttribute('data-color-theme', colorThemeId);
+  }
+}
+
 const THEME_STORAGE_KEY = 'wavelink_appearance_theme';
 const MODE_STORAGE_KEY = 'wavelink_theme_mode';
 const CHRISTMAS_STORAGE_KEY = 'wavelink_christmas_theme';
@@ -207,6 +266,9 @@ interface ThemeContextType {
   isAutoLowEffectsDetected: boolean;
   setLiteMode: (enabled: boolean) => void;
   toggleLiteMode: () => void;
+  // App accent color theme (8 solid accessible palettes; kept separate from temporary Christmas theme)
+  colorTheme: AppColorThemeId;
+  saveColorTheme: (colorTheme: AppColorThemeId) => Promise<SaveThemeResult>;
   // Limited-time Christmas theme (available until Dec 31, 2026 23:59:59 local time)
   isChristmasAvailable: boolean;
   isChristmasTheme: boolean;
@@ -288,6 +350,8 @@ const ThemeContext = createContext<ThemeContextType>({
   isAutoLowEffectsDetected: false,
   setLiteMode: noop,
   toggleLiteMode: noop,
+  colorTheme: 'classic',
+  saveColorTheme: okAsync,
   isChristmasAvailable: false,
   isChristmasTheme: false,
   setChristmasTheme: okAsync,
@@ -324,6 +388,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
   const [appearanceTheme, setAppearanceThemeState] = useState<AppearanceTheme>(() =>
     readInitialTheme()
+  );
+  const [colorTheme, setColorThemeState] = useState<AppColorThemeId>(() =>
+    readInitialColorTheme()
   );
   const [previewTheme, setPreviewThemeState] = useState<AppearanceTheme | null>(null);
   const [isSavingTheme, setIsSavingTheme] = useState(false);
@@ -372,6 +439,11 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     applyThemeToDocument(activeTheme);
   }, [activeTheme]);
 
+  // Apply app color theme attribute immediately whenever colorTheme changes
+  useEffect(() => {
+    applyColorThemeToDocument(colorTheme);
+  }, [colorTheme]);
+
   // Apply/remove Christmas attributes cleanly (and force cleanup if expired)
   useEffect(() => {
     if (!isChristmasAvailable && christmasThemePref) {
@@ -393,8 +465,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!user) return;
       try {
         const hasLocalChoice = Boolean(localStorage.getItem(THEME_STORAGE_KEY));
+        const hasLocalColor = localStorage.getItem(COLOR_THEME_STORAGE_KEY) !== null;
         const hasLocalChristmas = localStorage.getItem(CHRISTMAS_STORAGE_KEY) !== null;
-        if (hasLocalChoice && hasLocalChristmas) return;
+        if (hasLocalChoice && hasLocalColor && hasLocalChristmas) return;
         const snap = await getDoc(doc(db, 'users', user.uid));
         const data = snap.data();
         if (!hasLocalChoice) {
@@ -405,6 +478,12 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             localStorage.setItem(THEME_STORAGE_KEY, normalized);
             localStorage.setItem(MODE_STORAGE_KEY, isDarkAppearanceTheme(normalized) ? 'dark' : 'light');
           }
+        }
+        if (!hasLocalColor && typeof data?.accentColorTheme === 'string' && data.accentColorTheme.trim()) {
+          const normalizedColor = normalizeColorTheme(data.accentColorTheme);
+          setColorThemeState(normalizedColor);
+          localStorage.setItem(COLOR_THEME_STORAGE_KEY, normalizedColor);
+          applyColorThemeToDocument(normalizedColor);
         }
         if (isChristmasAvailable && !hasLocalChristmas && typeof data?.christmasThemeEnabled === 'boolean') {
           setChristmasThemePref(data.christmasThemeEnabled);
@@ -537,6 +616,40 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, []);
 
+  const saveColorTheme = useCallback(async (nextId: AppColorThemeId): Promise<SaveThemeResult> => {
+    const normalized = normalizeColorTheme(nextId);
+    applyColorThemeToDocument(normalized);
+    setColorThemeState(normalized);
+    setThemeSaveError(null);
+    try {
+      localStorage.setItem(COLOR_THEME_STORAGE_KEY, normalized);
+    } catch {
+      // ignore storage errors
+    }
+
+    const user = auth.currentUser;
+    if (!user) return { success: true };
+
+    setIsSavingTheme(true);
+    try {
+      await setDoc(
+        doc(db, 'users', user.uid),
+        cleanFirestoreData({
+          accentColorTheme: normalized,
+          updatedAt: new Date().toISOString()
+        }),
+        { merge: true }
+      );
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || 'Could not sync color theme to cloud';
+      setThemeSaveError(msg);
+      return { success: true, error: msg };
+    } finally {
+      setIsSavingTheme(false);
+    }
+  }, []);
+
   const setChristmasTheme = useCallback(
     async (enabled: boolean): Promise<SaveThemeResult> => {
       const nextEnabled = isChristmasAvailable && Boolean(enabled);
@@ -630,6 +743,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isAutoLowEffectsDetected,
       setLiteMode: setBatterySaver,
       toggleLiteMode: toggleBatterySaver,
+      colorTheme,
+      saveColorTheme,
       isChristmasAvailable,
       isChristmasTheme,
       setChristmasTheme,
@@ -668,6 +783,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isAutoLowEffectsDetected,
       setBatterySaver,
       toggleBatterySaver,
+      colorTheme,
+      saveColorTheme,
       isChristmasAvailable,
       isChristmasTheme,
       setChristmasTheme,

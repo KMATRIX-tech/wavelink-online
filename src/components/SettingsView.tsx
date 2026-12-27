@@ -1,6 +1,6 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth, DAILY_REWARD_SCHEDULE, getLocalDateKey, isReauthRequiredError } from '../context/AuthContext';
-import { useTheme, APPEARANCE_THEMES } from '../context/ThemeContext';
+import { useTheme, APPEARANCE_THEMES, APP_COLOR_THEMES } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useSimpleMode } from '../context/SimpleModeContext';
 import { useDataSaver } from '../services/dataSaverService';
@@ -305,7 +305,7 @@ const AGREEMENT_SECTIONS: {
       },
       {
         heading: 'Service Availability & Updates',
-        body: 'Kelyx continually improves features including WELINK AI Guide, Live Voice talking, and real-time messaging. Features may be updated or refined to maintain community safety and performance.'
+        body: 'Kelyx continually improves features including Lyx, Live Voice talking, and real-time messaging. Features may be updated or refined to maintain community safety and performance.'
       }
     ]
   },
@@ -412,6 +412,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     activeTheme,
     isDarkTheme,
     saveAppearanceTheme,
+    colorTheme,
+    saveColorTheme,
     isChristmasAvailable,
     isChristmasTheme,
     setChristmasTheme,
@@ -2118,7 +2120,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Platform Upgrades &amp; Feature Feedback
             </h2>
             <p className="text-xs sm:text-sm text-amber-100/90 mt-1 max-w-2xl">
-              Ideas, requests, and platform improvements collected across WELINK AI Chat, Live Talk voice sessions, and Kelyx Support Bot.
+              Ideas, requests, and platform improvements collected across Lyx Chat, Live Talk voice sessions, and Kelyx Support Bot.
               {isAdmin && " You can also access full roadmap controls in the Admin Panel!"}
             </p>
           </div>
@@ -2243,7 +2245,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </span>
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
                       {item.source === 'live_talk' && '🎙️ Live Voice'}
-                      {item.source === 'welink_ai' && '🤖 WELINK AI'}
+                      {item.source === 'welink_ai' && '🤖 Lyx'}
                       {item.source === 'support_bot' && '💬 Support Bot'}
                       {item.source === 'user_manual' && '✍️ Direct'}
                     </span>
@@ -2275,7 +2277,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="p-8 text-center bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-3xl">
                 <Lightbulb size={24} className="text-amber-500 mx-auto mb-2" />
                 <p className="text-xs text-[var(--text-secondary)]">
-                  No ideas submitted yet. Talk to WELINK AI, speak in Live Talk, or submit an idea above!
+                  No ideas submitted yet. Talk to Lyx, speak in Live Talk, or submit an idea above!
                 </p>
               </div>
             )}
@@ -3401,6 +3403,115 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               </div>
             )}
+
+            {/* Colors section: 8 accessible solid accent themes (kept separate from temporary Christmas theme) */}
+            <div className="pt-4 border-t border-[var(--border-hairline)] space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h4 className="font-extrabold text-[var(--text-primary)] text-sm">
+                    {language === 'sw' ? 'Rangi (Colors)' : 'Colors'}
+                  </h4>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {isChristmasTheme
+                      ? language === 'sw'
+                        ? 'Krismasi imewashwa — rangi hii itatumika Krismasi ikizimwa.'
+                        : 'Christmas is active — your color applies once Christmas is turned off.'
+                      : language === 'sw'
+                      ? 'Chagua rangi ya vitufe, vichupo na ujumbe wako.'
+                      : 'Choose the accent color for buttons, active tabs, badges, and chat bubbles.'}
+                  </p>
+                </div>
+                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--border-hairline)]">
+                  {APP_COLOR_THEMES.find((c) => c.id === colorTheme)?.label || 'Classic'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+                {APP_COLOR_THEMES.map((item) => {
+                  const selected = colorTheme === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        void saveColorTheme(item.id);
+                      }}
+                      aria-pressed={selected}
+                      className={`p-2 rounded-2xl border flex flex-col items-center gap-1.5 cursor-pointer ${
+                        selected
+                          ? 'border-[var(--accent-primary)] ring-2'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]'
+                      }`}
+                      style={
+                        selected
+                          ? {
+                              backgroundColor: isDarkTheme ? item.softDark : item.softLight,
+                              borderColor: item.swatch,
+                              boxShadow: `0 0 0 2px ${item.swatch}40`
+                            }
+                          : undefined
+                      }
+                    >
+                      <span
+                        className="w-7 h-7 rounded-full flex items-center justify-center border border-black/10"
+                        style={{ backgroundColor: item.swatch }}
+                      >
+                        {selected && <Check size={14} className="text-white" strokeWidth={2.8} />}
+                      </span>
+                      <span className="text-[11px] font-bold text-[var(--text-primary)] truncate max-w-full">
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Compact live preview (solid colors only) */}
+              {(() => {
+                const chosen = APP_COLOR_THEMES.find((c) => c.id === colorTheme) || APP_COLOR_THEMES[0];
+                const previewAccent = isChristmasTheme ? '#B3122A' : chosen.swatch;
+                const previewSoft = isChristmasTheme
+                  ? isDarkTheme
+                    ? '#2D1518'
+                    : '#FDF2F4'
+                  : isDarkTheme
+                  ? chosen.softDark
+                  : chosen.softLight;
+                return (
+                  <div
+                    className="rounded-2xl border p-3 flex items-center justify-between gap-2 flex-wrap"
+                    style={{
+                      backgroundColor: previewSoft,
+                      borderColor: `${previewAccent}40`
+                    }}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="px-3 py-1 rounded-xl text-xs font-extrabold text-white"
+                        style={{ backgroundColor: previewAccent }}
+                      >
+                        Button
+                      </span>
+                      <span
+                        className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[var(--bg-surface)] border"
+                        style={{
+                          color: isDarkTheme ? 'var(--text-primary)' : previewAccent,
+                          borderColor: `${previewAccent}55`
+                        }}
+                      >
+                        Active tab
+                      </span>
+                    </div>
+                    <span
+                      className="min-w-[24px] h-6 px-2 rounded-full text-[11px] font-extrabold text-white inline-flex items-center justify-center"
+                      style={{ backgroundColor: previewAccent }}
+                    >
+                      3
+                    </span>
+                  </div>
+                );
+              })()}
+            </div>
           </div>
 
           {/* Pan-African Languages, Country & Region Picker, Local Money, and Kanga/Kitenge Culture Card */}

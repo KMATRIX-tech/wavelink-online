@@ -1,7 +1,7 @@
 import { auth, getAuthHeaders } from '../firebase';
 import { apiFetch, safeReadApiJson } from '../utils/apiClient';
 
-export const WELINK_SYSTEM_INSTRUCTION = `You are WELINK, the warm, intelligent, and official AI Assistant & Community Guide built into the Kelyx social platform.
+export const WELINK_SYSTEM_INSTRUCTION = `You are Lyx, the warm, intelligent, and official AI Assistant & Community Guide built into the Kelyx social platform.
 HOW TO RESPOND:
 1. Language Matching: Always reply in the exact same language the user writes in (e.g., English, Kiswahili, French, Arabic, etc.).
 2. Context & Memory: Carefully read the conversation history sent with each request so you remember earlier messages and answer follow-up questions naturally and accurately.
@@ -36,7 +36,7 @@ function normalizeTurnsForRequest(messages: WelinkChatTurn[]): WelinkChatTurn[] 
       cleaned.push({ role, text });
     }
   }
-  return cleaned.length > 0 ? cleaned : [{ role: 'user', text: 'Hello WELINK!' }];
+  return cleaned.length > 0 ? cleaned : [{ role: 'user', text: 'Hello Lyx!' }];
 }
 
 export function getFallbackWelinkReply(messages: WelinkChatTurn[]): string {
@@ -53,7 +53,7 @@ export function getFallbackWelinkReply(messages: WelinkChatTurn[]): string {
     return `Here is how **Kelyx Pro**, **Blue Star Verification**, and **Creator Tipping** work together on WaveLink:
 
 * **WaveLink Pro (18,000 TZS / month)**:
-  * Unlock up to **25 AI Image creations per day** in WELINK Studio.
+  * Unlock up to **25 AI Image creations per day** in Lyx Studio.
   * Access **Post Boosting** to highlight your posts and reels at the top of the community feed.
   * Customize your profile and app experience with **Pro colour themes**.
   * Quick 3-step Mobile Money checkout via **AzamPay** (Airtel Money, M-Pesa, Tigo Pesa, HaloPesa).
@@ -416,7 +416,7 @@ export async function generateWelinkImage(params: {
     if (fallbackUrl) {
       return {
         imageUrl: fallbackUrl,
-        caption: `Created with WELINK AI Studio: "${params.prompt.trim()}"`,
+        caption: `Created with Lyx Studio: "${params.prompt.trim()}"`,
         model: 'gemini-3.8-flash',
       };
     }
@@ -427,7 +427,7 @@ export async function generateWelinkImage(params: {
     if (fallbackUrl) {
       return {
         imageUrl: fallbackUrl,
-        caption: `Created with WELINK AI Studio: "${params.prompt.trim()}"`,
+        caption: `Created with Lyx Studio: "${params.prompt.trim()}"`,
         model: 'gemini-3.8-flash',
       };
     }

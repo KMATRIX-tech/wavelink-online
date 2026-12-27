@@ -332,8 +332,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onCloseMobile();
                 onOpenWelink();
               }}
-              title="WELINK AI Guide"
-              aria-label="WELINK AI Guide"
+              title="Lyx"
+              aria-label="Lyx"
               className={`w-full min-h-[44px] flex items-center rounded-2xl text-sm font-bold text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition-all duration-150 mt-1 border border-[var(--border-hairline)] bg-[var(--bg-subtle)] cursor-pointer ${
                 collapsedMode ? 'justify-center px-0 py-2.5' : 'justify-between px-3.5 py-2.5'
               }`}
@@ -342,7 +342,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span className="text-[var(--accent-primary)] shrink-0">
                   <Waves size={18} />
                 </span>
-                {!collapsedMode && <span>WELINK AI</span>}
+                {!collapsedMode && <span>Lyx</span>}
               </div>
               {!collapsedMode && (
                 <span
@@ -358,7 +358,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
             {collapsedMode && (
               <div className="pointer-events-none opacity-0 group-hover/nav:opacity-100 transition-opacity duration-150 fixed left-[76px] z-50 px-2.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold whitespace-nowrap shadow-lg -translate-y-9">
-                WELINK AI Guide
+                Lyx
               </div>
             )}
           </div>

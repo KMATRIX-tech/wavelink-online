@@ -492,7 +492,7 @@ export const OnboardingFlowModal: React.FC<OnboardingFlowModalProps> = ({
                 </div>
                 <div>
                   <p className="text-sm font-extrabold text-[var(--text-primary)]">
-                    WELINK Assistant
+                    Lyx
                   </p>
                   <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
                     Tap the floating sparkle button anytime for caption ideas, study help, Swahili/English translation, and tips.

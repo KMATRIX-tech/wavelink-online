@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   collection,
   query,
@@ -103,6 +104,10 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
 
   // UGC Comment Report modal state
   const [reportingComment, setReportingComment] = useState<PostComment | null>(null);
+  const reportingCommentRef = useRef<PostComment | null>(null);
+  reportingCommentRef.current = reportingComment;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [sheetToast, setSheetToast] = useState<string | null>(null);
   const [pinnedCommentId, setPinnedCommentId] = useState<string | null>(post?.pinnedCommentId || null);
 
@@ -162,22 +167,25 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     }
     setVisibleLimit(20);
     setOptimisticComments([]);
-    if (post.allowComments !== false) {
-      const focusTimer = window.setTimeout(() => {
-        inputRef.current?.focus();
-      }, 120);
-      return () => window.clearTimeout(focusTimer);
-    }
-  }, [isOpen, post?.id, post?.allowComments]);
+    // Do not auto-focus the textarea on open: popping the mobile keyboard immediately
+    // shifts the viewport and scrolls the background feed/Reels behind the sheet.
+  }, [isOpen, post?.id]);
 
   useBottomSheetLock(Boolean(isOpen && post), 'comments-sheet');
 
-  // Body scroll lock, visualViewport keyboard tracking & Escape / Focus trap while sheet is open
+  // Body scroll lock (preserving exact scroll position), visualViewport keyboard tracking & Escape / Focus trap
   useEffect(() => {
     if (!isOpen || !post) return;
 
+    const savedScrollY =
+      window.scrollY ||
+      document.documentElement.scrollTop ||
+      document.body.scrollTop ||
+      0;
     const prevOverflow = document.body.style.overflow;
+    const prevOverscroll = document.body.style.overscrollBehavior;
     document.body.style.overflow = 'hidden';
+    document.body.style.overscrollBehavior = 'none';
 
     const updateSheetViewport = () => {
       if (typeof window === 'undefined') return;
@@ -207,10 +215,10 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        if (reportingComment) {
+        if (reportingCommentRef.current) {
           setReportingComment(null);
         } else {
-          onClose();
+          onCloseRef.current();
         }
         return;
       }
@@ -235,13 +243,23 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
+      document.body.style.overscrollBehavior = prevOverscroll;
       document.documentElement.style.removeProperty('--comments-kb-offset');
       vv?.removeEventListener('resize', updateSheetViewport);
       vv?.removeEventListener('scroll', updateSheetViewport);
       window.removeEventListener('resize', updateSheetViewport);
       window.removeEventListener('keydown', handleKeyDown);
+      // Restore exact scroll position if mobile browser/keyboard nudged the background page
+      const currentY =
+        window.scrollY ||
+        document.documentElement.scrollTop ||
+        document.body.scrollTop ||
+        0;
+      if (Math.abs(currentY - savedScrollY) > 1) {
+        window.scrollTo({ top: savedScrollY, behavior: 'instant' as ScrollBehavior });
+      }
     };
-  }, [isOpen, post, reportingComment, onClose]);
+  }, [isOpen, post?.id]);
 
   // Attach Firestore real-time listener ONLY for the currently open comment sheet, detach on close
   useEffect(() => {
@@ -1018,7 +1036,9 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     );
   };
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
       className="wavelink-comments-overlay"
       onClick={onClose}
@@ -1299,6 +1319,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
           }
         />
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
